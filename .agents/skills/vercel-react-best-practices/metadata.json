@@ -1,0 +1,18 @@
+{
+  "version": "1.0.0",
+  "organization": "Vercel Engineering (adapted for Everyfield Studio)",
+  "date": "January 2026",
+  "abstract": "Performance optimization guide for React applications built on TanStack Start, TanStack Router and TanStack Query with a Bun server, adapted from Vercel Engineering's React guide (MIT) and designed for AI agents and LLMs. Contains 70 rules across 8 categories, prioritized by impact from critical (eliminating waterfalls, reducing bundle size) to incremental (advanced patterns). Each rule includes an explanation and examples comparing incorrect vs. correct implementations.",
+  "references": [
+    "https://react.dev",
+    "https://tanstack.com/start/latest",
+    "https://tanstack.com/router/latest",
+    "https://tanstack.com/query/latest",
+    "https://bun.sh/docs",
+    "https://github.com/shuding/better-all",
+    "https://github.com/isaacs/node-lru-cache",
+    "https://vercel.com/blog/how-we-optimized-package-imports-in-next-js",
+    "https://vercel.com/blog/how-we-made-the-vercel-dashboard-twice-as-fast"
+  ],
+  "note": "This document is mainly for agents and LLMs to follow when maintaining,  \n> generating, or refactoring React codebases built on TanStack Start, Router and Query with a Bun server. Humans  \n> may also find it useful, but guidance here is optimized for automation  \n> and consistency by AI-assisted workflows."
+}

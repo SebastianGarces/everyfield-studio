@@ -1,0 +1,95 @@
+# Everyfield Studio
+
+Turns a church's raw sermon recording into published media: an auto-edited master with optional opening and closing
+bumpers, a YouTube upload, a podcast RSS feed, and downloadable 9:16 vertical Reels.
+
+A Bun workspaces monorepo:
+
+```
+apps/
+  api/        Bun HTTP API + job worker (ffmpeg pipeline)
+  web/        TanStack Start (Router + Query) + React 19 + Tailwind v4
+packages/
+  db/         Drizzle ORM schema, migrations, seed, test-database helper
+  shared/     Domain types, job state machine, Zod API contracts
+docker-compose.yml   Local Postgres 17 on 127.0.0.1:54329
+```
+
+## Requirements
+
+- Bun 1.4+
+- Docker (for Postgres)
+- ffmpeg and ffprobe on `PATH` (`brew install ffmpeg`), for the job worker and the pipeline test
+
+## Setup
+
+```sh
+bun install
+cp .env.example .env     # local-only values; every one has a working default
+bun run db:up            # Postgres 17 in Docker on 127.0.0.1:54329 (waits until healthy)
+bun run db:migrate       # apply packages/db/drizzle migrations
+bun run db:seed          # optional: one synthetic demo church with three sermons
+```
+
+Postgres listens on host port **54329**, not 5432, so it doesn't clash with other local Postgres instances. Change it
+with `STUDIO_DB_PORT` and `DATABASE_URL` in `.env`.
+
+## Develop
+
+```sh
+bun run dev              # API on http://localhost:3001 and web on http://localhost:3000
+bun run worker           # job worker: runs auto_edit, podcast_publish, reel_render, youtube_upload
+```
+
+- `GET http://localhost:3001/health` returns 200 with `db.ok: true`, or 503 with the reason when Postgres is down.
+- The web shell at http://localhost:3000 shows API and database status and the sermon list. It reaches the API through
+  TanStack Start server functions (`API_URL`), so the browser never calls the API directly.
+
+## Check, test, build
+
+```sh
+bun run typecheck        # tsc in every workspace
+bun test                 # every test; DB tests skip themselves when Postgres is unreachable
+bun run check            # typecheck + tests with STUDIO_REQUIRE_DB=1 (a missing DB fails) + production build
+bun run build            # api → apps/api/dist, web → apps/web/dist
+bun run start            # run the production builds (API :3001, web :3000)
+```
+
+Database tests never touch your dev rows. Each test file creates a throwaway database (`studio_test_*`), migrates it,
+and drops it at the end (`packages/db/src/testing.ts`). The pipeline test makes a synthetic 4-second clip with ffmpeg
+and runs upload → master edit → podcast RSS → 9:16 reel end to end.
+
+## Database
+
+| Command | What it does |
+|---|---|
+| `bun run db:up` / `db:down` | Start or stop the Postgres container (data stays in the `studio-pgdata` volume) |
+| `bun run db:generate` | Write a new SQL migration after editing `packages/db/src/schema.ts` (commit it) |
+| `bun run db:migrate` | Apply migrations |
+| `bun run db:push` | Push the schema directly, with no migration file (local prototyping only) |
+| `bun run db:seed` | Idempotent demo seed |
+
+Tables: `churches`, `church_settings` (podcast and YouTube defaults), `bumpers`, `sermons`, `clips`,
+`processing_jobs`.
+
+## API (Slice 1)
+
+| Method and path | What it does |
+|---|---|
+| `GET /health` | Status, DB ping and latency |
+| `GET /api/sermons?churchId=` | Latest 50 sermons |
+| `POST /api/sermons` | Create a sermon: `{ churchId, title, preacher?, preachedOn? }` |
+| `POST /api/sermons/:id/upload?openingBumperId=&closingBumperId=` | Request body is the raw video file. Stores it and enqueues `auto_edit` |
+| `GET /api/sermons/:id/jobs` | Pipeline job status |
+| `POST /api/sermons/:id/clips` | `{ title, startSeconds, endSeconds }` (≤180 s). Enqueues a 9:16 `reel_render` |
+| `GET /podcast/:churchSlug/feed.xml` | Podcast RSS with MP3 enclosures |
+| `GET /media/*` | Stored media; reels download as attachments |
+
+The pipeline: `auto_edit` (bumpers + sermon → normalized 1080p master with loudness normalization) enqueues
+`podcast_publish` (MP3 for the feed). It also enqueues `youtube_upload` when the church has a YouTube channel set.
+`reel_render` renders 1080×1920 clips. **`youtube_upload` is not wired yet**: it fails with a named reason until
+OAuth and a sandbox channel exist.
+
+## Agents
+
+See [AGENTS.md](AGENTS.md) for the repo rules and which skill (`.agents/skills`) to use for which task.

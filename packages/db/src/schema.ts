@@ -1,0 +1,166 @@
+import { BUMPER_POSITIONS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
+import { sql } from "drizzle-orm";
+import {
+  check,
+  date,
+  doublePrecision,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+export const sermonStatus = pgEnum("sermon_status", SERMON_STATUSES);
+export const jobKind = pgEnum("job_kind", JOB_KINDS);
+export const jobStatus = pgEnum("job_status", JOB_STATUSES);
+export const clipStatus = pgEnum("clip_status", CLIP_STATUSES);
+export const bumperPosition = pgEnum("bumper_position", BUMPER_POSITIONS);
+
+const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+const updatedAt = () =>
+  timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date());
+
+/** A church (the tenant). Every other row hangs off one. */
+export const churches = pgTable("churches", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+/** Opening/closing bumper videos a church reuses across sermons. */
+export const bumpers = pgTable(
+  "bumpers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    churchId: uuid("church_id")
+      .notNull()
+      .references(() => churches.id, { onDelete: "cascade" }),
+    position: bumperPosition("position").notNull(),
+    name: text("name").notNull(),
+    storageKey: text("storage_key").notNull(),
+    durationSeconds: doublePrecision("duration_seconds"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("bumpers_church_idx").on(t.churchId)],
+);
+
+/** One row per church: publishing defaults and podcast feed metadata. */
+export const churchSettings = pgTable("church_settings", {
+  churchId: uuid("church_id")
+    .primaryKey()
+    .references(() => churches.id, { onDelete: "cascade" }),
+  timezone: text("timezone").notNull().default("America/New_York"),
+  defaultOpeningBumperId: uuid("default_opening_bumper_id").references(() => bumpers.id, { onDelete: "set null" }),
+  defaultClosingBumperId: uuid("default_closing_bumper_id").references(() => bumpers.id, { onDelete: "set null" }),
+  youtubeChannelId: text("youtube_channel_id"),
+  podcastTitle: text("podcast_title"),
+  podcastDescription: text("podcast_description"),
+  podcastAuthor: text("podcast_author"),
+  podcastImageUrl: text("podcast_image_url"),
+  podcastLanguage: text("podcast_language").notNull().default("en-us"),
+  podcastCategory: text("podcast_category").notNull().default("Religion & Spirituality"),
+  updatedAt: updatedAt(),
+});
+
+/** A sermon: the raw upload and everything produced from it. */
+export const sermons = pgTable(
+  "sermons",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    churchId: uuid("church_id")
+      .notNull()
+      .references(() => churches.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    preacher: text("preacher"),
+    preachedOn: date("preached_on", { mode: "string" }),
+    status: sermonStatus("status").notNull().default("uploaded"),
+    /** Bumpers chosen for this sermon (null = none). */
+    openingBumperId: uuid("opening_bumper_id").references(() => bumpers.id, { onDelete: "set null" }),
+    closingBumperId: uuid("closing_bumper_id").references(() => bumpers.id, { onDelete: "set null" }),
+    rawStorageKey: text("raw_storage_key"),
+    masterStorageKey: text("master_storage_key"),
+    audioStorageKey: text("audio_storage_key"),
+    audioBytes: integer("audio_bytes"),
+    durationSeconds: doublePrecision("duration_seconds"),
+    youtubeVideoId: text("youtube_video_id"),
+    podcastPublishedAt: timestamp("podcast_published_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("sermons_church_created_idx").on(t.churchId, t.createdAt)],
+);
+
+/** A 9:16 vertical reel cut from a sermon's master edit. */
+export const clips = pgTable(
+  "clips",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sermonId: uuid("sermon_id")
+      .notNull()
+      .references(() => sermons.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    startSeconds: doublePrecision("start_seconds").notNull(),
+    endSeconds: doublePrecision("end_seconds").notNull(),
+    status: clipStatus("status").notNull().default("pending"),
+    storageKey: text("storage_key"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("clips_sermon_idx").on(t.sermonId),
+    check("clips_range_check", sql`${t.endSeconds} > ${t.startSeconds} AND ${t.startSeconds} >= 0`),
+  ],
+);
+
+/**
+ * Postgres-backed job queue. Workers claim with FOR UPDATE SKIP LOCKED.
+ * `idempotencyKey` makes enqueueing the same work twice a no-op (e.g. `youtube_upload:<sermonId>`).
+ */
+export const processingJobs = pgTable(
+  "processing_jobs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sermonId: uuid("sermon_id")
+      .notNull()
+      .references(() => sermons.id, { onDelete: "cascade" }),
+    clipId: uuid("clip_id").references(() => clips.id, { onDelete: "cascade" }),
+    kind: jobKind("kind").notNull(),
+    status: jobStatus("status").notNull().default("queued"),
+    idempotencyKey: text("idempotency_key").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(3),
+    runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),
+    lockedBy: text("locked_by"),
+    lockedAt: timestamp("locked_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("processing_jobs_idempotency_key_idx").on(t.idempotencyKey),
+    index("processing_jobs_claim_idx").on(t.status, t.runAfter),
+    index("processing_jobs_sermon_idx").on(t.sermonId),
+  ],
+);
+
+export type Church = typeof churches.$inferSelect;
+export type ChurchSettings = typeof churchSettings.$inferSelect;
+export type Bumper = typeof bumpers.$inferSelect;
+export type Sermon = typeof sermons.$inferSelect;
+export type NewSermon = typeof sermons.$inferInsert;
+export type Clip = typeof clips.$inferSelect;
+export type ProcessingJob = typeof processingJobs.$inferSelect;
+export type NewProcessingJob = typeof processingJobs.$inferInsert;

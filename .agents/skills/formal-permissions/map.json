@@ -1,0 +1,41 @@
+{
+	"_status": "Template. Everyfield Studio's permissions code and model do not exist yet. Replace every '<TBD once repo scaffolded>' value when they do, and delete this key.",
+	"model": "formal/permissions",
+	"generated": ["formal/permissions/outcomes.json", "formal/permissions/traces.json"],
+	"tests": [
+		"<TBD once repo scaffolded: tests dir>/formal-permissions.test.ts",
+		"<TBD once repo scaffolded: tests dir>/formal-permissions-replay.test.ts"
+	],
+	"actions": [
+		{ "name": "SignIn", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "EndSession", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "MembershipAction", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "Invite", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "Revoke", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "Expire", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "Accept", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "Resolve", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "Run", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "Enqueue", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "Act", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] }
+	],
+	"rules": [
+		{ "name": "MayChangeMembership", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "MayPublish", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] },
+		{ "name": "LiveCheck", "code": [{ "file": "<TBD once repo scaffolded>", "function": "<TBD once repo scaffolded>" }], "ids": [] }
+	],
+	"properties": [
+		{ "name": "OneLiveOwner", "code": [], "ids": [] },
+		{ "name": "OwnerMembershipFixed", "code": [], "ids": [] },
+		{ "name": "NoInvitationGrantsOwner", "code": [], "ids": [] },
+		{ "name": "OnlyAdministratorsChangeMemberships", "code": [], "ids": [] },
+		{ "name": "NoActionOnEndedMembership", "code": [], "ids": [] },
+		{ "name": "TenantAccessNeedsMembership", "code": [], "ids": [] },
+		{ "name": "StatementSeesLiveAccess", "code": [], "ids": [] },
+		{ "name": "JobSeesLiveAccess", "code": [], "ids": [] },
+		{ "name": "NoChangeWithoutAccess", "code": [], "ids": [] },
+		{ "name": "InvitationAcceptedOnce", "code": [], "ids": [] },
+		{ "name": "AcceptOnlyPending", "code": [], "ids": [] },
+		{ "name": "OneMembershipPerAcceptance", "code": [], "ids": [] }
+	]
+}

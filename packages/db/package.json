@@ -1,0 +1,27 @@
+{
+  "name": "@studio/db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "db:generate": "bun --env-file=../../.env run drizzle-kit generate",
+    "db:push": "bun --env-file=../../.env run drizzle-kit push --force",
+    "db:migrate": "bun --env-file=../../.env src/migrate.ts",
+    "db:seed": "bun --env-file=../../.env src/seed.ts",
+    "db:studio": "bun --env-file=../../.env run drizzle-kit studio"
+  },
+  "dependencies": {
+    "@studio/shared": "workspace:*",
+    "drizzle-orm": "^0.45.0",
+    "postgres": "^3.4.7"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31.0"
+  }
+}

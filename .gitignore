@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.output/
+.vinxi/
+.tanstack/
+.nitro/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.media/
+studio-evidence/
+.DS_Store
+*.log
+coverage/

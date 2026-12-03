@@ -1,0 +1,30 @@
+{
+  "name": "everyfield-studio",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run --filter '@studio/api' --filter '@studio/web' dev",
+    "dev:api": "bun run --filter '@studio/api' dev",
+    "dev:web": "bun run --filter '@studio/web' dev",
+    "worker": "bun run --filter '@studio/api' worker",
+    "build": "bun run --filter '*' build",
+    "start": "bun run --filter '@studio/api' --filter '@studio/web' start",
+    "typecheck": "bun run --filter '*' typecheck",
+    "test": "bun test",
+    "check": "bun run typecheck && STUDIO_REQUIRE_DB=1 bun test && bun run build",
+    "db:up": "docker compose up -d --wait postgres",
+    "db:down": "docker compose down",
+    "db:generate": "bun run --filter '@studio/db' db:generate",
+    "db:push": "bun run --filter '@studio/db' db:push",
+    "db:migrate": "bun run --filter '@studio/db' db:migrate",
+    "db:seed": "bun run --filter '@studio/db' db:seed"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^6.0.3"
+  }
+}
