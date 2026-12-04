@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Sentence } from "../clips/pick.ts";
+import { acceptCorrections, type Correction } from "./corrections.ts";
 import { type AiModel, failureReason, jsonSchemaOf, oneLine } from "./model.ts";
 
 /**
@@ -43,10 +44,19 @@ const CopyAnswer = z.strictObject({
       title: z.string().min(1).max(200),
       caption: z.string().min(1).max(1000),
       hashtags: z.array(z.string().min(1).max(60)).max(10),
+      corrections: z.array(z.strictObject({ heard: z.string().max(60), meant: z.string().max(60) })).max(20).optional(),
     }),
   ),
 });
-export const COPY_JSON_SCHEMA = jsonSchemaOf(CopyAnswer);
+/**
+ * What the model is given: every clip must answer `corrections` (an empty list is fine), so it looks at each
+ * clip's words. Parsing stays lenient: an answer without the list is not worth a retry.
+ */
+export const COPY_JSON_SCHEMA = (() => {
+  const schema = jsonSchemaOf(CopyAnswer) as { properties: { clips: { items: { required: string[] } } } };
+  schema.properties.clips.items.required.push("corrections");
+  return schema as unknown as Record<string, unknown>;
+})();
 
 export const COPY_SYSTEM = `You write publishing copy for a church sermon: the YouTube post for the full sermon video, and a post for each short vertical clip. You get the sermon transcript as numbered sentences ([id] start-end seconds, then the text; from speech-to-text, so ignore small slips), the sermon's details, and the clips.
 
@@ -60,6 +70,7 @@ Each clip (by its id):
 - title: 3-8 words, true to what is said, no emoji, no hashtags.
 - caption: 1-2 sentences for Instagram/TikTok/Shorts that invite people in; may quote a line from the clip. No hashtags in the caption.
 - hashtags: 3 to 5 relevant hashtags (e.g. "#faith", "#Micah"), no spaces.
+- corrections: each clip's text is burned into the video as captions exactly as written, so read it word by word for speech-to-text mistakes: a word that does not fit its sentence because it was misheard as a different word that sounds the same or nearly so (e.g. {"heard": "prey", "meant": "pray"} in "let's prey together", or "their" written for "there"). Use the sermon to decide what was said. One word for one word, "heard" spelled as in the clip. Never reword, rephrase, fix grammar, or change a name or word you are not sure of. An empty list when there is nothing to fix.
 
 Write warmly and plainly, like the church's own media team. Never invent things the sermon does not say.`;
 
@@ -76,8 +87,10 @@ export function copyPrompt(req: CopyRequest): string {
 
 export interface PublishingCopy {
   youtube: { title: string; description: string; scripture: string[]; chapters: { seconds: number; label: string }[] };
-  /** By clip id: a title and a ready-to-paste social caption with hashtags. */
-  clips: Map<string, { title: string; socialCaption: string }>;
+  /** By clip id: a title, a ready-to-paste social caption with hashtags, and accepted caption corrections. */
+  clips: Map<string, { title: string; socialCaption: string; corrections: Correction[] }>;
+  /** Corrections the rules refused (for the log; they never cause a retry). */
+  refusedCorrections: string[];
 }
 
 /** Checks an answer against the transcript; returns the copy, or the problems phrased for the retry. */
@@ -130,7 +143,8 @@ export function validateCopy(raw: unknown, req: CopyRequest): { copy: Publishing
   if (sorted.length && sorted[0]!.startSentence !== 0) problems.push("The first chapter must start at sentence 0.");
   if (chapters.length < MIN_CHAPTERS) problems.push(`Write at least ${MIN_CHAPTERS} chapters (there are ${chapters.length} usable).`);
 
-  const byId = new Map<string, { title: string; socialCaption: string }>();
+  const byId = new Map<string, { title: string; socialCaption: string; corrections: Correction[] }>();
+  const refusedCorrections: string[] = [];
   const want = new Set(req.clips.map((c) => c.id));
   for (const c of clips) {
     if (!want.has(c.id)) {
@@ -143,13 +157,15 @@ export function validateCopy(raw: unknown, req: CopyRequest): { copy: Publishing
     const clipTitle = oneLine(c.title.replace(/#\w+/g, ""), 120).replace(/^["'“”]+|["'“”]+$/g, "");
     if (clipTitle.length > 80) problems.push(`Clip "${c.id}"'s title is too long (${clipTitle.length} characters).`);
     const caption = c.caption.replace(/(^|\s)#[\p{L}\p{N}_]+/gu, "").trim();
-    byId.set(c.id, { title: clipTitle, socialCaption: `${caption}\n\n${tags.join(" ")}` });
+    const fixes = acceptCorrections(c.corrections ?? [], req.clips.find((x) => x.id === c.id)!.text);
+    refusedCorrections.push(...fixes.refused.map((r) => `${c.id}: ${r}`));
+    byId.set(c.id, { title: clipTitle, socialCaption: `${caption}\n\n${tags.join(" ")}`, corrections: fixes.accepted });
   }
   const missing = [...want].filter((id) => !byId.has(id));
   if (missing.length) problems.push(`Write copy for every clip; missing: ${missing.join(", ")}.`);
 
   if (problems.length) return { copy: null, problems };
-  return { copy: { youtube: { title, description: describe(summary, scripture, chapters, req.sermon), scripture, chapters }, clips: byId }, problems };
+  return { copy: { youtube: { title, description: describe(summary, scripture, chapters, req.sermon), scripture, chapters }, clips: byId, refusedCorrections }, problems };
 }
 
 /** The YouTube description: summary, scripture, chapters, then who preached it where. */

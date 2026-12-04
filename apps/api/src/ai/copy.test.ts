@@ -27,7 +27,7 @@ const good = {
     scripture: ["Micah 6:8"],
     chapters: [{ startSentence: 0, label: "Welcome" }, { startSentence: 12, label: "What God wants" }, { startSentence: 25, label: "Walk humbly" }],
   },
-  clips: [{ id: "clip1", title: "What God Wants From You", caption: "Justice, mercy, humility. #bonus", hashtags: ["#faith", "Micah", "#church"] }],
+  clips: [{ id: "clip1", title: "What God Wants From You", caption: "Justice, mercy, humility. #bonus", hashtags: ["#faith", "Micah", "#church"], corrections: [] }],
 };
 
 function scripted(...answers: unknown[]): AiModel & { prompts: string[] } {
@@ -79,7 +79,7 @@ describe("AI publishing copy", () => {
         "Pastor Sam · Grace Church · 2026-11-29",
     );
     // Hashtags are normalised and kept out of the caption body.
-    expect(got.copy!.clips.get("clip1")).toEqual({ title: "What God Wants From You", socialCaption: "Justice, mercy, humility.\n\n#faith #Micah #church" });
+    expect(got.copy!.clips.get("clip1")).toEqual({ title: "What God Wants From You", socialCaption: "Justice, mercy, humility.\n\n#faith #Micah #church", corrections: [] });
   });
 
   test("falls back (no copy, the usual titles stay) when the model fails or answers badly twice", async () => {
@@ -88,6 +88,19 @@ describe("AI publishing copy", () => {
     const twice = await writeCopy(req, scripted({ youtube: {} }, { youtube: {} }));
     expect(twice.copy).toBeNull();
     expect(twice.note).toMatch(/^AI copy unavailable \(The answer did not match the JSON schema/);
+  });
+
+  test("caption corrections: sound-alike one-word fixes pass through; the rest are refused without a retry", async () => {
+    const clipText = "It's this naval gazing as if what we do is all about us.";
+    const ask = { ...req, clips: [{ ...req.clips[0]!, text: clipText }] };
+    const answer = {
+      ...good,
+      clips: [{ ...good.clips[0]!, corrections: [{ heard: "naval", meant: "navel" }, { heard: "gazing", meant: "staring" }, { heard: "us", meant: "ourselves" }] }],
+    };
+    const got = await writeCopy(ask, scripted(answer));
+    expect(got.attempts).toBe(1);
+    expect(got.copy!.clips.get("clip1")!.corrections).toEqual([{ heard: "naval", meant: "navel" }]);
+    expect(got.copy!.refusedCorrections).toHaveLength(2);
   });
 });
 
