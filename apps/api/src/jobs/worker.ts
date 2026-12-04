@@ -1,7 +1,8 @@
 import { type Db, processingJobs } from "@studio/db";
 import { and, eq } from "drizzle-orm";
 import type { MediaStorage } from "../media/storage.ts";
-import { claimNextJob, completeJob, failJob } from "./queue.ts";
+import { reapOrphans } from "../media/children.ts";
+import { claimNextJob, completeJob, failJob, releaseJobs } from "./queue.ts";
 import { stepTracker } from "./steps.ts";
 import type { JobContext, JobHandlers } from "./types.ts";
 
@@ -10,13 +11,19 @@ export const HEARTBEAT_MS = 20_000;
 export const STALE_AFTER_SECONDS = 120;
 
 /** Claim and run one job. Returns false when the queue is empty. */
-export async function runOnce(db: Db, storage: MediaStorage, handlers: JobHandlers, workerId: string): Promise<boolean> {
+export async function runOnce(
+  db: Db,
+  storage: MediaStorage,
+  handlers: JobHandlers,
+  workerId: string,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<boolean> {
   const job = await claimNextJob(db, workerId, STALE_AFTER_SECONDS);
   if (!job) return false;
   const log: JobContext["log"] = (message, fields) =>
     console.log(JSON.stringify({ at: new Date().toISOString(), worker: workerId, job: job.id, kind: job.kind, message, ...fields }));
   const step = stepTracker(db, job, workerId);
-  const ctx: JobContext = { db, storage, log, step };
+  const ctx: JobContext = { db, storage, log, step, signal };
   log("claimed", { attempt: job.attempts });
 
   const heartbeat = setInterval(() => {
@@ -31,6 +38,12 @@ export async function runOnce(db: Db, storage: MediaStorage, handlers: JobHandle
     log("succeeded", result);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (signal.aborted) {
+      // Shutting down: the job did not fail. Hand it back so the next worker starts it fresh.
+      await releaseJobs(db, workerId, job.id);
+      log("released on shutdown", { error: message });
+      return true;
+    }
     // Show where it broke: the step that was running is marked failed.
     const running = step.steps.find((s) => s.status === "running");
     if (running) await step(running.key, "failed", message).catch(() => {});
@@ -51,8 +64,13 @@ export async function runWorker(opts: {
   pollMs?: number;
   signal: AbortSignal;
 }): Promise<void> {
+  // A restart in place (`bun --watch`) or a crash leaves ffmpeg running and the job claimed: stop the
+  // orphans, then requeue this worker id's jobs so they start over now instead of after the stale timeout.
+  const reaped = await reapOrphans();
+  const released = await releaseJobs(opts.db, opts.workerId);
+  if (reaped.length || released) console.log(JSON.stringify({ worker: opts.workerId, message: "recovered", reapedPids: reaped, releasedJobs: released }));
   while (!opts.signal.aborted) {
-    const worked = await runOnce(opts.db, opts.storage, opts.handlers, opts.workerId).catch((err) => {
+    const worked = await runOnce(opts.db, opts.storage, opts.handlers, opts.workerId, opts.signal).catch((err) => {
       console.error("worker loop error", err);
       return false;
     });

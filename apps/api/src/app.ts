@@ -62,6 +62,8 @@ export function createApp(deps: AppDeps): (req: Request) => Promise<Response> {
       let key: string;
       try {
         key = parts.slice(1).map(decodeURIComponent).join("/");
+        // Dot folders hold process bookkeeping (e.g. `.run/children`), never media.
+        if (key.split("/").some((p) => p.startsWith("."))) return error(404, "not found");
         if (!(await deps.storage.exists(key))) return error(404, "not found");
       } catch {
         return error(400, "bad media path");

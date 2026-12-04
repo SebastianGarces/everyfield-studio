@@ -18,6 +18,8 @@ export interface MediaStorage {
   write(key: string, data: ReadableStream<Uint8Array> | Blob | Uint8Array | string): Promise<{ bytes: number }>;
   exists(key: string): Promise<boolean>;
   remove(key: string): Promise<void>;
+  /** Move a finished file into place (same filesystem: atomic). */
+  move(fromKey: string, toKey: string): Promise<void>;
   file(key: string): Bun.BunFile;
   publicUrl(key: string): string;
 }
@@ -76,6 +78,7 @@ export function createLocalStorage(root: string, publicBaseUrl: string): MediaSt
     // A fresh BunFile each time: a BunFile caches what it learned about the file.
     exists: (key) => Bun.file(pathFor(key)).exists(), // false for directories
     remove: (key) => removeFile(pathFor(key)),
+    move: async (fromKey, toKey) => rename(pathFor(fromKey), await prepareWrite(toKey)),
     file: (key) => Bun.file(pathFor(key)),
     publicUrl: (key) => `${publicBaseUrl}/media/${key.split("/").map(encodeURIComponent).join("/")}`,
   };

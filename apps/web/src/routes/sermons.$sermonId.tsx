@@ -146,7 +146,7 @@ function EditProgress({ steps, job }: { steps: JobStep[]; job: NonNullable<Sermo
 }
 
 const METHOD_TEXT: Record<NonNullable<SermonDetail["boundaryMethod"]>, string> = {
-  audio: "found by listening for speech and music",
+  audio: "found by listening for speech and music, without a transcript",
   "audio+transcript": "found from speech, music and the transcript",
   "whole-recording": "no clear sermon found, so the whole recording is used",
   manual: "set by you",
@@ -179,6 +179,7 @@ function Nudge({ s, disabled, onRender }: { s: SermonDetail; disabled: boolean; 
   const [end, setEnd] = useState(s.sermonEndSeconds!);
   const raw = useRef<HTMLVideoElement>(null);
   const rawPanel = useRef<HTMLDetailsElement>(null);
+  const [rawUnplayable, setRawUnplayable] = useState(false);
   const max = s.rawDurationSeconds ?? end;
   const changed = Math.abs(start - s.sermonStartSeconds!) > 0.05 || Math.abs(end - s.sermonEndSeconds!) > 0.05;
   const tooShort = end - start < 5;
@@ -200,6 +201,12 @@ function Nudge({ s, disabled, onRender }: { s: SermonDetail; disabled: boolean; 
         Times are in the original recording. Move either end, listen to check it, then render again. Long pauses at
         either end are still shortened.
       </p>
+      {s.boundaryMethod === "audio" && (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="check-start">
+          Check the start: no transcript was used, so announcements spoken right before the sermon may still be in.
+          Listen to the first few seconds.
+        </p>
+      )}
 
       {s.timeline.length > 0 && <Timeline regions={s.timeline} total={max} start={start} end={end} />}
 
@@ -231,7 +238,20 @@ function Nudge({ s, disabled, onRender }: { s: SermonDetail; disabled: boolean; 
       {s.rawUrl && (
         <details ref={rawPanel} className="mt-4">
           <summary className="cursor-pointer text-sm text-muted hover:text-ink">Original recording</summary>
-          <video ref={raw} src={s.rawUrl} controls preload="metadata" className="mt-2 aspect-video w-full rounded-lg bg-black" />
+          {rawUnplayable ? (
+            <p className="mt-2 rounded-lg bg-canvas px-3 py-2 text-sm text-muted" data-testid="raw-unplayable">
+              This browser can't play the original recording's format. Check the start and end in the edited video above.
+            </p>
+          ) : (
+            <video
+              ref={raw}
+              src={s.rawUrl}
+              controls
+              preload="metadata"
+              onError={() => setRawUnplayable(true)}
+              className="mt-2 aspect-video w-full rounded-lg bg-black"
+            />
+          )}
         </details>
       )}
 

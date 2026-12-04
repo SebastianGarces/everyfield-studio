@@ -8,9 +8,11 @@ export interface JobContext {
   log: (message: string, fields?: Record<string, unknown>) => void;
   /** Record a step's status on the job row (the UI polls it). Progress-only updates are throttled. */
   step: (key: EditStepKey, status: StepStatus, detail?: string | null) => Promise<void>;
+  /** Aborted when the worker shuts down: pass it to every child process so none outlives the job. */
+  signal: AbortSignal;
 }
 
-/** A handler does the work and returns a JSON result stored on the job row. Throw to fail/retry. */
+/** A handler does the work and returns a JSON result stored on the job row. Throw to fail/retry; throw a NonRetryableError to fail at once. */
 export type JobHandler = (job: ProcessingJob, ctx: JobContext) => Promise<Record<string, unknown>>;
 
 /** Runs once a job has failed for good (no attempts left), e.g. to mark its sermon failed. */

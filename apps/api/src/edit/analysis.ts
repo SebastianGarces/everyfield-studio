@@ -129,36 +129,8 @@ export function analyzeLevels({ db }: FrameLevels, opts: AnalyzeOptions = {}): A
   const durationSeconds = db.length * FRAME_SECONDS;
   const thresholdDb = silenceThreshold(db);
 
-  // Silences: runs of quiet frames, tolerating short blips.
-  const silences: AudioAnalysis["silences"] = [];
+  const silences = findSilences(db, thresholdDb, minSilence, blipFrames);
   const quiet = (i: number) => db[i]! < thresholdDb;
-  let i = 0;
-  while (i < db.length) {
-    if (!quiet(i)) {
-      i++;
-      continue;
-    }
-    const start = i;
-    let end = i; // one past the last quiet frame
-    let j = i;
-    while (j < db.length) {
-      if (quiet(j)) {
-        end = ++j;
-        continue;
-      }
-      let k = j;
-      while (k < db.length && !quiet(k) && k - j < blipFrames) k++;
-      if (k < db.length && quiet(k)) {
-        j = k; // a blip: the silence goes on
-        continue;
-      }
-      break;
-    }
-    if ((end - start) * FRAME_SECONDS >= minSilence) {
-      silences.push({ startSeconds: round(start * FRAME_SECONDS), endSeconds: round(end * FRAME_SECONDS) });
-    }
-    i = end;
-  }
 
   // Quiet runs of 0.3 s or more are real silence; shorter dips are the gaps between syllables and words.
   const longSilence = new Uint8Array(db.length);
@@ -219,6 +191,61 @@ export function analyzeLevels({ db }: FrameLevels, opts: AnalyzeOptions = {}): A
   }
   return { durationSeconds: round(durationSeconds), thresholdDb: round(thresholdDb), timeline, silences };
 }
+
+/** Runs of frames below the threshold, tolerating loud blips shorter than `blipFrames`. Frame 0 is at `offsetSeconds`. */
+function findSilences(db: Float32Array, thresholdDb: number, minSilence: number, blipFrames: number, offsetSeconds = 0): AudioAnalysis["silences"] {
+  const silences: AudioAnalysis["silences"] = [];
+  const quiet = (i: number) => db[i]! < thresholdDb;
+  let i = 0;
+  while (i < db.length) {
+    if (!quiet(i)) {
+      i++;
+      continue;
+    }
+    const start = i;
+    let end = i; // one past the last quiet frame
+    let j = i;
+    while (j < db.length) {
+      if (quiet(j)) {
+        end = ++j;
+        continue;
+      }
+      let k = j;
+      while (k < db.length && !quiet(k) && k - j < blipFrames) k++;
+      if (k < db.length && quiet(k)) {
+        j = k; // a blip: the silence goes on
+        continue;
+      }
+      break;
+    }
+    if ((end - start) * FRAME_SECONDS >= minSilence) {
+      silences.push({ startSeconds: round(offsetSeconds + start * FRAME_SECONDS), endSeconds: round(offsetSeconds + end * FRAME_SECONDS) });
+    }
+    i = end;
+  }
+  return silences;
+}
+
+/**
+ * The pauses inside [start, end], with a threshold from the sermon's own levels. The whole-service threshold
+ * sits between the room's floor and the band, so soft-spoken preaching can fall under it; the sermon's own
+ * floor and speech level put the line where its pauses are.
+ */
+export function sermonSilences(levels: FrameLevels, startSeconds: number, endSeconds: number, opts: AnalyzeOptions = {}): {
+  thresholdDb: number;
+  silences: AudioAnalysis["silences"];
+} {
+  const a = Math.max(0, Math.floor(startSeconds / FRAME_SECONDS));
+  const b = Math.min(levels.db.length, Math.ceil(endSeconds / FRAME_SECONDS));
+  const window = levels.db.subarray(a, b);
+  const thresholdDb = silenceThreshold(window);
+  const blipFrames = Math.round((opts.blipSeconds ?? 0.08) / FRAME_SECONDS);
+  return { thresholdDb: round(thresholdDb), silences: findSilences(window, thresholdDb, opts.minSilenceSeconds ?? 0.5, blipFrames, a * FRAME_SECONDS) };
+}
+
+/** Frame levels as a little-endian float32 file next to analysis.json, so a re-render can re-measure pauses. */
+export const encodeLevels = (levels: FrameLevels) => new Uint8Array(levels.db.buffer, levels.db.byteOffset, levels.db.byteLength);
+export const decodeLevels = (bytes: ArrayBuffer): FrameLevels => ({ db: new Float32Array(bytes) });
 
 /** Majority vote over ±radius neighbours, so one odd window does not split a region. */
 function medianSmooth<T extends string>(labels: T[], radius: number): T[] {

@@ -7,18 +7,21 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { churches, churchSettings, processingJobs } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
 import { type JobSummary, type SermonDetail, SermonListResponse } from "@studio/shared";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
 import { handlers } from "../src/jobs/handlers/index.ts";
-import { claimNextJob, enqueueJob } from "../src/jobs/queue.ts";
+import { NonRetryableError } from "../src/jobs/errors.ts";
+import { claimNextJob, enqueueJob, failJob, releaseJobs } from "../src/jobs/queue.ts";
 import { runOnce } from "../src/jobs/worker.ts";
 import { probe } from "../src/media/ffmpeg.ts";
 import { createLocalStorage } from "../src/media/storage.ts";
 import { makeBumpers, makeService, serviceLayout } from "./fixtures.ts";
 
+// Boundaries from audio alone, whatever transcriber this machine has: the synthetic speech has no words.
+process.env.STUDIO_TRANSCRIBER = "none";
 const tdb = await createTestDatabase();
 const hasFfmpeg = Bun.which("ffmpeg") !== null && Bun.which("ffprobe") !== null;
 const mediaDir = await mkdtemp(join(tmpdir(), "studio-media-"));
@@ -65,6 +68,19 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
     expect([a.created, b.created, b.job.id === a.job.id]).toEqual([true, false, true]);
     const [w1, w2] = await Promise.all([claimNextJob(db, "w1"), claimNextJob(db, "w2")]);
     expect([w1, w2].filter(Boolean)).toHaveLength(1);
+
+    // A worker shutting down hands its job back without spending an attempt.
+    const owner = w1 ? "w1" : "w2";
+    expect(await releaseJobs(db, owner)).toBe(1);
+    const back = await claimNextJob(db, "w3");
+    expect(back).toMatchObject({ id: a.job.id, attempts: 1 });
+
+    // A failure that repeats every time fails at once, with attempts left; any other failure retries.
+    expect(await failJob(db, back!, new Error("disk hiccup"))).toBe("retrying");
+    await db.update(processingJobs).set({ runAfter: sql`now()` }).where(eq(processingJobs.id, a.job.id));
+    const again = await claimNextJob(db, "w3");
+    expect(again!.attempts).toBeLessThan(again!.maxAttempts);
+    expect(await failJob(db, again!, new NonRetryableError("ffmpeg cannot decode the closing clip"))).toBe("failed");
     await db.delete(processingJobs).where(eq(processingJobs.id, a.job.id));
   });
 
@@ -74,8 +90,9 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
       const [church] = await db.insert(churches).values({ name: "Demo & Co", slug: "demo" }).returning();
       await db.insert(churchSettings).values({ churchId: church!.id, podcastTitle: "Demo Sermons", youtubeChannelId: "UC-test" });
 
-      // A short raw service: song, announcements, song, a 3-part sermon with 2.5 s pauses, closing song.
-      const layout = serviceLayout({ songSeconds: 12, announcementSeconds: 5, segments: 3, segmentSeconds: 5, outroSeconds: 8 });
+      // A short raw service: song, announcements, song, a 3-part sermon with 2.5 s pauses, closing song. Songs
+      // are over a minute: shorter music between speech is treated as an interlude inside the sermon.
+      const layout = serviceLayout({ songSeconds: 70, announcementSeconds: 5, segments: 3, segmentSeconds: 5, outroSeconds: 8 });
       const raw = join(mediaDir, "service.mp4");
       await makeService(raw, layout, "640x360");
       const clips = await makeBumpers(mediaDir, { opening: 2, closing: 1.5 });

@@ -11,18 +11,26 @@ import type { TranscriptSegment } from "./transcriber.ts";
  * announcements that a song separates from the sermon fall outside it.
  *
  * Transcript pass (when a local transcriber is available): snap both ends to whole sentences so the first and
- * last sentences are kept, and move the start past announcements spoken in the same block.
+ * last sentences are kept, and move the start past announcements spoken in the same block (see
+ * `refineWithTranscript` for how a cue phrase inside the sermon is kept from cutting it).
  */
 
 export interface Boundaries {
   startSeconds: number;
   endSeconds: number;
   method: BoundaryMethod;
+  /** Things a person should check, shown in the step detail (e.g. two speech stretches were joined). */
+  notes?: string[];
 }
 
 export interface DetectOptions {
   musicBreakSeconds?: number;
   silenceBreakSeconds?: number;
+  /**
+   * Music no longer than this between the sermon and another mostly-speech stretch is joined into the sermon
+   * (a video illustration, a keys pad under prayer, a unison reading). Worship songs run minutes.
+   */
+  mergeGapSeconds?: number;
   /** Silence kept before the first word and after the last one. */
   leadSeconds?: number;
   tailSeconds?: number;
@@ -31,6 +39,7 @@ export interface DetectOptions {
 export function detectSermon(analysis: AudioAnalysis, opts: DetectOptions = {}): Boundaries {
   const musicBreak = opts.musicBreakSeconds ?? 8;
   const silenceBreak = opts.silenceBreakSeconds ?? 45;
+  const mergeGap = opts.mergeGapSeconds ?? 60;
   const lead = opts.leadSeconds ?? 0.5;
   const tail = opts.tailSeconds ?? 0.75;
   const { timeline, durationSeconds } = analysis;
@@ -55,11 +64,23 @@ export function detectSermon(analysis: AudioAnalysis, opts: DetectOptions = {}):
     }
   }
   if (blocks.length === 0) return whole;
-  const best = blocks.reduce((a, b) => (b.speech > a.speech ? b : a));
-  const first = timeline[best.first]!;
-  const last = timeline[best.last]!;
-  const before = timeline[best.first - 1];
-  const after = timeline[best.last + 1];
+  const bestIndex = blocks.reduce((a, b, i) => (b.speech > blocks[a]!.speech ? i : a), 0);
+
+  // Join neighbours across short music: a sermon is never split in two by a 20 s video illustration, and the
+  // shorter half is never silently dropped. Only mostly-speech neighbours join, so a worship set never does.
+  const span = (b: Block) => timeline[b.last]!.endSeconds - timeline[b.first]!.startSeconds;
+  const gap = (a: Block, b: Block) => timeline[b.first]!.startSeconds - timeline[a.last]!.endSeconds;
+  const mostlySpeech = (b: Block) => b.speech >= 0.6 * span(b);
+  let lo = bestIndex;
+  let hi = bestIndex;
+  const joined: number[] = [];
+  while (lo > 0 && gap(blocks[lo - 1]!, blocks[lo]!) <= mergeGap && mostlySpeech(blocks[lo - 1]!)) joined.push(gap(blocks[lo - 1]!, blocks[--lo]!));
+  while (hi < blocks.length - 1 && gap(blocks[hi]!, blocks[hi + 1]!) <= mergeGap && mostlySpeech(blocks[hi + 1]!)) joined.push(gap(blocks[hi]!, blocks[++hi]!));
+
+  const first = timeline[blocks[lo]!.first]!;
+  const last = timeline[blocks[hi]!.last]!;
+  const before = timeline[blocks[lo]!.first - 1];
+  const after = timeline[blocks[hi]!.last + 1];
 
   // Next to silence, keep a short lead-in/tail. Next to music, give a little extra so a word that overlaps the
   // label boundary is not clipped; the transcript pass tightens this when it can.
@@ -69,6 +90,9 @@ export function detectSermon(analysis: AudioAnalysis, opts: DetectOptions = {}):
     startSeconds: clamp(round(startSeconds), 0, durationSeconds),
     endSeconds: clamp(round(endSeconds), 0, durationSeconds),
     method: "audio",
+    notes: joined.length
+      ? [`Joined ${joined.length + 1} speech stretches across ${joined.map((g) => `${Math.round(g)} s`).join(", ")} of music`]
+      : [],
   };
 }
 
@@ -100,43 +124,96 @@ const AFTER_SERMON_CUES = [
   "have a great week", "as the band comes", "as the team comes", "announcement", "announcements",
 ];
 
+
 const hasCue = (text: string, cues: string[]) => {
   const t = ` ${text.toLowerCase().replace(/[^a-z' ]+/g, " ").replace(/\s+/g, " ")} `;
   return cues.some((c) => t.includes(` ${c} `));
 };
 
 export interface RefineOptions {
-  /** How far into the sermon to look for announcements, and how far from the end for closing remarks. */
+  /** How far into the sermon to look for announcements. */
   headSeconds?: number;
+  /** Announcements are contiguous from the block start: this long without a cue ends them. */
+  announcementGapSeconds?: number;
+  /** Announcement cues in at least two sentences this close together before the start moves. */
+  clusterSeconds?: number;
+  /** Closing remarks are looked for only this close to the end, and only after a pause this long. */
   tailWindowSeconds?: number;
+  tailPauseSeconds?: number;
+  /** The most the transcript may move a boundary inward from the audio pass; a larger move is not made. */
+  maxInwardSeconds?: number;
   /** The most a sentence snap may move a boundary outward. */
   maxSnapSeconds?: number;
+  /** Silences from the audio pass, to confirm the pause before closing remarks. */
+  silences?: { startSeconds: number; endSeconds: number }[];
 }
 
+/**
+ * Cue phrases such as "this week" or "before you go" also occur inside sermons, so a single one never moves a
+ * boundary: announcements must be a run of cues from the block start, and closing remarks must follow a real
+ * pause in the last minute and a half. Every move inward is capped. When in doubt, keep more: a person can
+ * nudge a boundary in seconds, but cut sermon minutes are gone from the master.
+ */
 export function refineWithTranscript(audio: Boundaries, segments: TranscriptSegment[], opts: RefineOptions = {}): Boundaries {
   const head = opts.headSeconds ?? 600;
-  const tailWindow = opts.tailWindowSeconds ?? 300;
+  const announcementGap = opts.announcementGapSeconds ?? 60;
+  const cluster = opts.clusterSeconds ?? 30;
+  const tailWindow = opts.tailWindowSeconds ?? 90;
+  const tailPause = opts.tailPauseSeconds ?? 2;
+  const maxInward = opts.maxInwardSeconds ?? 180;
   const maxSnap = opts.maxSnapSeconds ?? 5;
   const segs = segments.filter((s) => s.text.trim() && s.endSeconds > s.startSeconds).sort((a, b) => a.startSeconds - b.startSeconds);
   const inside = segs.filter((s) => s.endSeconds > audio.startSeconds && s.startSeconds < audio.endSeconds);
   if (inside.length === 0) return audio;
 
+  const notes = [...(audio.notes ?? [])];
   let start = audio.startSeconds;
   let end = audio.endSeconds;
 
-  // Announcements in the same block as the sermon: start after the last one, at a sermon cue if there is one.
+  // Announcements in the same block as the sermon: a run of cues from the block start, ended by a minute with
+  // no cue or by a sermon-start cue. The sermon starts at that cue, or after the last announcement.
   const headSegs = inside.filter((s) => s.startSeconds < audio.startSeconds + head);
-  const firstSermonCue = headSegs.findIndex((s) => hasCue(s.text, SERMON_START_CUES));
-  const searchUntil = firstSermonCue >= 0 ? firstSermonCue : headSegs.length;
-  let lastAnnouncement = -1;
-  for (let i = 0; i < searchUntil; i++) if (hasCue(headSegs[i]!.text, ANNOUNCEMENT_CUES)) lastAnnouncement = i;
-  if (firstSermonCue >= 0 && lastAnnouncement >= 0) start = headSegs[firstSermonCue]!.startSeconds - 0.25;
-  else if (lastAnnouncement >= 0 && headSegs[lastAnnouncement + 1]) start = headSegs[lastAnnouncement + 1]!.startSeconds - 0.25;
+  const cues: number[] = [];
+  let lastCueEnd = audio.startSeconds;
+  let sermonCue = -1;
+  for (let i = 0; i < headSegs.length; i++) {
+    const s = headSegs[i]!;
+    if (hasCue(s.text, SERMON_START_CUES)) {
+      sermonCue = i;
+      break;
+    }
+    if (s.startSeconds - lastCueEnd > announcementGap) break;
+    if (hasCue(s.text, ANNOUNCEMENT_CUES)) {
+      cues.push(i);
+      lastCueEnd = s.endSeconds;
+    }
+  }
+  const clustered = cues.some((c, k) => k > 0 && headSegs[c]!.startSeconds - headSegs[cues[k - 1]!]!.startSeconds <= cluster);
+  if (clustered) {
+    const lastCue = cues.at(-1)!;
+    const from = sermonCue >= 0 ? headSegs[sermonCue] : headSegs[lastCue + 1];
+    if (from) {
+      const proposed = from.startSeconds - 0.25;
+      if (proposed - audio.startSeconds <= maxInward) start = proposed;
+      else notes.push(`Announcements may run until ${fmt(proposed)}; kept the start at ${fmt(audio.startSeconds)}`);
+    }
+  }
 
-  // Closing remarks after the sermon: end before the first one in the last few minutes.
-  const tailSegs = inside.filter((s) => s.startSeconds > audio.endSeconds - tailWindow && s.startSeconds > start + head / 2);
-  const closing = tailSegs.findIndex((s) => hasCue(s.text, AFTER_SERMON_CUES));
-  if (closing > 0) end = tailSegs[closing - 1]!.endSeconds + 0.4;
+  // Closing remarks after the sermon: a cue in the last minute and a half, after a real pause.
+  const paused = (prev: TranscriptSegment, cue: TranscriptSegment) =>
+    cue.startSeconds - prev.endSeconds >= tailPause ||
+    (opts.silences ?? []).some(
+      (x) => x.endSeconds - x.startSeconds >= tailPause && x.startSeconds >= prev.startSeconds && x.endSeconds <= cue.startSeconds + 1,
+    );
+  for (let i = 1; i < segs.length; i++) {
+    const cue = segs[i]!;
+    const prev = segs[i - 1]!;
+    if (cue.startSeconds < audio.endSeconds - tailWindow || cue.startSeconds >= audio.endSeconds) continue;
+    if (prev.endSeconds <= start + 60 || !hasCue(cue.text, AFTER_SERMON_CUES) || !paused(prev, cue)) continue;
+    const proposed = prev.endSeconds + 0.4;
+    if (audio.endSeconds - proposed <= maxInward) end = proposed;
+    break;
+  }
 
   // Whole sentences: never start or end inside a segment.
   const firstSeg = segs.find((s) => s.endSeconds > start);
@@ -144,8 +221,10 @@ export function refineWithTranscript(audio: Boundaries, segments: TranscriptSegm
   const lastSeg = [...segs].reverse().find((s) => s.startSeconds < end);
   if (lastSeg && lastSeg.endSeconds > end && lastSeg.endSeconds - end <= maxSnap) end = lastSeg.endSeconds + 0.4;
 
-  return { startSeconds: Math.max(0, round(start)), endSeconds: round(end), method: "audio+transcript" };
+  return { startSeconds: Math.max(0, round(start)), endSeconds: round(end), method: "audio+transcript", notes };
 }
+
+const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
 /** The timeline clipped for display, unchanged regions otherwise. */
 export function regionsBetween(timeline: TimelineRegion[], a: number, b: number): TimelineRegion[] {

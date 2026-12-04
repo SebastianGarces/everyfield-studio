@@ -1,4 +1,5 @@
 import { EDIT_RULES, REEL_ASPECT } from "@studio/shared";
+import { spawnTracked } from "./children.ts";
 
 /** Pure ffmpeg/ffprobe argument builders (unit-tested) plus a thin runner on Bun.spawn. */
 
@@ -10,10 +11,13 @@ export function probeArgs(input: string): string[] {
   ];
 }
 
-/** 16 kHz mono 16-bit WAV: the input for speech/music/silence analysis and for a local transcriber. */
+/**
+ * 16 kHz mono 16-bit WAV: the input for speech/music/silence analysis and for a local transcriber. Always the
+ * first audio stream, the same one the render uses (ffmpeg's default pick is the stream with most channels).
+ */
 export function extractAudioArgs(input: string, output: string, range?: { startSeconds: number; endSeconds: number }): string[] {
   const seek = range ? ["-ss", range.startSeconds.toFixed(3), "-to", range.endSeconds.toFixed(3)] : [];
-  return ["-y", ...seek, "-i", input, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", output];
+  return ["-y", ...seek, "-i", input, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", output];
 }
 
 export interface Keep {
@@ -45,6 +49,9 @@ function keepChains(n: number, keeps: Keep[], withVideo: boolean): { filter: str
 
 const LOUDNORM = `I=${EDIT_RULES.loudnessLufs}:TP=-1.5:LRA=11`;
 
+/** Every audio part of the master is 48 kHz stereo; loudness is measured on exactly that. */
+const AUDIO_FMT = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
+
 /**
  * Evens out slow level changes (a pastor stepping away from the mic) over a ~6 s window before loudnorm sets
  * the overall level. On the synthetic service, loud and quiet stretches 9 dB apart end 0.2 dB apart; with
@@ -52,12 +59,15 @@ const LOUDNORM = `I=${EDIT_RULES.loudnessLufs}:TP=-1.5:LRA=11`;
  */
 const EVEN_VOLUME = "dynaudnorm=f=400:g=15:p=0.9:m=10";
 
-/** First loudness pass: measure the edited sermon audio (audio-only decode, fast). Prints JSON to stderr. */
+/**
+ * First loudness pass: measure the edited sermon audio (audio-only decode, fast). Prints JSON to stderr. The
+ * chain matches the render's up to loudnorm, so a mono or 5.1 raw is measured as the stereo it becomes.
+ */
 export function measureLoudnessArgs(raw: string, plan: { startSeconds: number; endSeconds: number; keeps: Keep[] }): string[] {
   const chains = keepChains(0, plan.keeps, false);
   return [
     "-y", "-ss", plan.startSeconds.toFixed(3), "-to", plan.endSeconds.toFixed(3), "-i", raw,
-    "-vn", "-filter_complex", `${chains.filter};${chains.a}${EVEN_VOLUME},loudnorm=${LOUDNORM}:print_format=json[out]`,
+    "-vn", "-filter_complex", `${chains.filter};${chains.a}${AUDIO_FMT},${EVEN_VOLUME},loudnorm=${LOUDNORM}:print_format=json[out]`,
     "-map", "[out]", "-f", "null", "-",
   ];
 }
@@ -129,7 +139,7 @@ export function renderEditArgs(opts: {
   const frame =
     `scale=${target.width}:${target.height}:force_original_aspect_ratio=decrease,` +
     `pad=${target.width}:${target.height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${target.fps},format=yuv420p`;
-  const audioFmt = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
+  const audioFmt = AUDIO_FMT;
 
   const inputs: string[] = ["-ss", opts.plan.startSeconds.toFixed(3), "-to", opts.plan.endSeconds.toFixed(3), "-i", opts.raw];
   const graph: string[] = [];
@@ -203,11 +213,28 @@ export function reelArgs(input: string, output: string, startSeconds: number, en
 export interface RunOptions {
   /** Called with the output position in seconds while ffmpeg works (`-progress`). */
   onProgress?: (seconds: number) => void;
+  /** Aborting kills the process; `run` then rejects with the signal's reason. */
+  signal?: AbortSignal;
+}
+
+/** A tool exited non-zero (`exitCode`) or was killed (`signalCode`). */
+export class ProcessError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: number | null,
+    readonly signalCode: string | null,
+  ) {
+    super(message);
+    this.name = "ProcessError";
+  }
 }
 
 export async function run(bin: "ffmpeg" | "ffprobe", args: string[], opts: RunOptions = {}): Promise<{ stdout: string; stderr: string }> {
+  opts.signal?.throwIfAborted();
   const progress = bin === "ffmpeg" && opts.onProgress ? ["-progress", "pipe:1", "-nostats"] : [];
-  const proc = Bun.spawn([bin, "-hide_banner", ...progress, ...args], { stdout: "pipe", stderr: "pipe" });
+  const proc = await spawnTracked(() =>
+    Bun.spawn([bin, "-hide_banner", ...progress, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", signal: opts.signal, killSignal: "SIGKILL" }),
+  );
   const readStdout = async () => {
     if (!opts.onProgress) return new Response(proc.stdout).text();
     const decoder = new TextDecoder();
@@ -227,7 +254,11 @@ export async function run(bin: "ffmpeg" | "ffprobe", args: string[], opts: RunOp
     return "";
   };
   const [stdout, stderr, code] = await Promise.all([readStdout(), new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) throw new Error(`${bin} exited ${code}: ${stderr.trim().split("\n").slice(-5).join(" | ")}`);
+  opts.signal?.throwIfAborted();
+  if (code !== 0) {
+    const tail = stderr.trim().split("\n").slice(-5).join(" | ");
+    throw new ProcessError(`${bin} ${proc.signalCode ? `killed by ${proc.signalCode}` : `exited ${code}`}: ${tail}`, proc.signalCode ? null : code, proc.signalCode ? String(proc.signalCode) : null);
+  }
   return { stdout, stderr };
 }
 

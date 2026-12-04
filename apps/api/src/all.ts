@@ -1,8 +1,10 @@
 import { createDb } from "@studio/db";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import { env } from "./env.ts";
 import { handlers } from "./jobs/handlers/index.ts";
 import { runWorker } from "./jobs/worker.ts";
+import { killChildren, useChildRegistry } from "./media/children.ts";
 import { createLocalStorage } from "./media/storage.ts";
 import { startServer } from "./server.ts";
 
@@ -12,6 +14,7 @@ import { startServer } from "./server.ts";
  */
 const { db, close } = createDb(env.databaseUrl);
 const storage = createLocalStorage(env.mediaDir, env.publicBaseUrl);
+await useChildRegistry(join(env.mediaDir, ".run", "children"));
 const server = startServer(db, storage);
 const controller = new AbortController();
 const workerId = `${hostname()}:${process.pid}`;
@@ -20,7 +23,8 @@ const worker = runWorker({ db, storage, handlers, workerId, signal: controller.s
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {
-    controller.abort();
+    controller.abort(); // kills the running job's ffmpeg and hands the job back to the queue
+    killChildren();
     await server.stop();
     await Promise.race([worker, Bun.sleep(2000)]);
     await close();

@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { spawnTracked } from "../media/children.ts";
 import { extractAudioArgs, run } from "../media/ffmpeg.ts";
 
 /**
@@ -14,7 +15,12 @@ export interface TranscriptSegment {
 export interface Transcriber {
   readonly name: string;
   /** Transcribe [startSeconds, endSeconds] of a 16 kHz WAV. Times in the result are seconds of the whole file. */
-  transcribe(wavPath: string, range: { startSeconds: number; endSeconds: number }, workDir: string): Promise<TranscriptSegment[]>;
+  transcribe(
+    wavPath: string,
+    range: { startSeconds: number; endSeconds: number },
+    workDir: string,
+    signal?: AbortSignal,
+  ): Promise<TranscriptSegment[]>;
 }
 
 /**
@@ -24,13 +30,16 @@ export interface Transcriber {
 export function whisperCpp(bin: string, model: string): Transcriber {
   return {
     name: `whisper.cpp (${model.split("/").at(-1)})`,
-    async transcribe(wavPath, range, workDir) {
+    async transcribe(wavPath, range, workDir, signal) {
       const tag = `${Math.round(range.startSeconds)}-${Math.round(range.endSeconds)}`;
       const clip = join(workDir, `transcribe-${tag}.wav`);
       const outPrefix = join(workDir, `transcribe-${tag}`);
-      await run("ffmpeg", extractAudioArgs(wavPath, clip, range));
-      const proc = Bun.spawn([bin, "-m", model, "-f", clip, "-oj", "-of", outPrefix, "-np"], { stdout: "ignore", stderr: "pipe" });
+      await run("ffmpeg", extractAudioArgs(wavPath, clip, range), { signal });
+      const proc = await spawnTracked(() =>
+        Bun.spawn([bin, "-m", model, "-f", clip, "-oj", "-of", outPrefix, "-np"], { stdin: "ignore", stdout: "ignore", stderr: "pipe", signal, killSignal: "SIGKILL" }),
+      );
       const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+      signal?.throwIfAborted();
       if (code !== 0) throw new Error(`whisper-cli exited ${code}: ${stderr.trim().split("\n").slice(-3).join(" | ")}`);
       return parseWhisperCppJson(await Bun.file(`${outPrefix}.json`).json(), range.startSeconds);
     },

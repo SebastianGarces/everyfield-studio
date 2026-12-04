@@ -32,7 +32,7 @@ export interface ServiceLayout {
 }
 
 export function serviceLayout(opts: { songSeconds?: number; announcementSeconds?: number; segments?: number; segmentSeconds?: number; pauseSeconds?: number; outroSeconds?: number } = {}): ServiceLayout {
-  const song = opts.songSeconds ?? 30;
+  const song = opts.songSeconds ?? 75; // worship songs run minutes; under a minute counts as an interlude
   const segs = opts.segments ?? 8;
   const segLen = opts.segmentSeconds ?? 10;
   const pause = opts.pauseSeconds ?? 2.5;
