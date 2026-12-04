@@ -53,6 +53,9 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   clips are off. A failing transcriber falls back to audio only.
 - **Clips** start 0.4 s before their first word and end 0.4 s after their last (judge, rule picks and Trim alike),
   less when another word is closer: the pad stops 0.05 s short of the neighbouring word and never leaves the sermon.
+  whisper's word times touch (a pause hides inside the word before it), so Make clips first moves each word
+  boundary onto the pause the audio shows there (`clips/align.ts`). `bun scripts/repad-clips.ts --sermon=<id>`
+  (from `apps/api`, app running) re-cuts a sermon's existing clips this way, same picks, no AI call.
 - **Clips** need the same whisper.cpp model for their captions (word times from `-ml 1 -sow`; `-dtw` was measured later, see `transcriber.ts`).
   **Trim** on a clip previews a new start and end live from the edited master (the clip's 9:16 crop as CSS, the
   captions it will get) on a zoomable timeline; only Save renders. It reads the words Make clips cached, so it needs
