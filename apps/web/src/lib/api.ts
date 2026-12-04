@@ -9,6 +9,7 @@ import {
   JoinResult,
   type OrderPartsInput,
   type PostClipYouTubeInput,
+  type PublishYouTubeInput,
   PartsOrder,
   SermonDetail,
   SermonListResponse,
@@ -161,7 +162,7 @@ export function editClipPost(clipId: string, input: { title: string; socialCapti
   return request(`/api/clips/${clipId}/post`, ClipSummary, { method: "PUT", body: JSON.stringify(input) });
 }
 
-export function publishYouTube(sermonId: string, input: { editRevision: number; title: string; description: string }) {
+export function publishYouTube(sermonId: string, input: PublishYouTubeInput) {
   return request(`/api/sermons/${sermonId}/youtube`, JobResponse, { method: "POST", body: JSON.stringify(input) });
 }
 
@@ -169,7 +170,7 @@ export function publishPodcast(sermonId: string, editRevision: number) {
   return request(`/api/sermons/${sermonId}/podcast`, z.object({ jobId: z.string() }), { method: "POST", body: JSON.stringify({ editRevision }) });
 }
 
-/** Post one render of a clip to YouTube (Private). The title and description are saved as the clip's post text. */
+/** Post one render of a clip to YouTube as he chose. The title and description are saved as the clip's post text. */
 export function postClipYouTube(clipId: string, input: PostClipYouTubeInput) {
   return request(`/api/clips/${clipId}/youtube`, JobResponse, { method: "POST", body: JSON.stringify(input) });
 }

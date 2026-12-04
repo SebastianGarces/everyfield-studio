@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AiFeature, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus, YouTubeConnectProblem } from "./domain.ts";
+import { AiFeature, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus, YouTubeConnectProblem, YouTubeVisibility } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -198,6 +198,13 @@ export type SermonDetail = z.infer<typeof SermonDetail>;
 export const CaptionLine = z.object({ startSeconds: z.number(), endSeconds: z.number(), text: z.string() });
 export type CaptionLine = z.infer<typeof CaptionLine>;
 
+/**
+ * A video Studio posted. `visibility` is what it was posted as; `publishAt` (ISO) is when YouTube makes a scheduled
+ * post public (it is Private until then), or null.
+ */
+export const PostedVideo = z.object({ id: z.string(), url: z.string(), title: z.string(), visibility: YouTubeVisibility, publishAt: z.string().nullable() });
+export type PostedVideo = z.infer<typeof PostedVideo>;
+
 export const ClipSummary = z.object({
   id: z.string().uuid(),
   sermonId: z.string().uuid(),
@@ -219,8 +226,8 @@ export const ClipSummary = z.object({
   /** The 9:16 framing kept for every render of this clip: a crop at `cropX` source pixels, or `fit`. Null until the first render finds it. */
   framing: z.enum(CLIP_FRAMINGS).nullable(),
   cropX: z.number().nullable(),
-  /** The clip on YouTube (always Private for now), once Post to YouTube finished. */
-  youtube: z.object({ id: z.string(), url: z.string(), title: z.string() }).nullable(),
+  /** The clip on YouTube, once Post to YouTube finished. */
+  youtube: PostedVideo.nullable(),
   /** The latest Post to YouTube job for this clip, if one was started. */
   youtubeJob: JobSummary.nullable(),
 });
@@ -286,7 +293,7 @@ export const YouTubeState = z.object({
   redirectUri: z.string().nullable(),
   channel: z.object({ id: z.string(), title: z.string() }).nullable(),
   job: JobSummary.nullable(),
-  video: z.object({ id: z.string(), url: z.string(), title: z.string(), privacy: z.literal("private") }).nullable(),
+  video: PostedVideo.nullable(),
   /** AI-written title and description for the current edit, or null (the form starts from the sermon's details). */
   suggestion: YouTubeSuggestion.pick({ title: true, description: true, by: true }).nullable(),
   /** Google stopped accepting the stored connection (revoked, or 7 days old in Testing mode): connect again. */
@@ -309,6 +316,10 @@ export const PublishYouTubeInput = z.object({
     .default("")
     .transform(withoutAngles)
     .refine((d) => utf8Bytes(d) <= 5000, "The description is too long for YouTube (5,000 bytes)."),
+  /** Who can see it. Private unless the pastor picks otherwise. Ignored when `publishAt` is set (scheduled posts go up Private). */
+  visibility: YouTubeVisibility.default("private"),
+  /** Publish on: when YouTube makes it public (ISO with offset). Must be in the future; the API checks. */
+  publishAt: z.iso.datetime({ offset: true }).nullable().default(null),
 });
 export type PublishYouTubeInput = z.infer<typeof PublishYouTubeInput>;
 

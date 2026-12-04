@@ -5,6 +5,7 @@ import { aiUsageQuery, publishPodcast, publishYouTube, sermonQuery, youtubeConne
 import { formatPreachedOn } from "../lib/format";
 import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
 import { JobLine } from "./ui";
+import { PostedVideoNote, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
 
 export const isRunning = (j: JobSummary | null) => j != null && (j.status === "queued" || j.status === "running");
 
@@ -80,15 +81,6 @@ export function Publishing({ s, youtubeNotice }: { s: SermonDetail; youtubeNotic
   );
 }
 
-/** Google keeps uploads from an app it hasn't reviewed Private, so every post is Private for now. */
-export function PrivateNote() {
-  return (
-    <p className="text-xs text-muted" data-testid="posts-as-private">
-      Posts as <span className="font-medium text-ink">Private</span>. Only you can see it until you make it public on YouTube.
-    </p>
-  );
-}
-
 const Badge = ({ className }: { className: string }) => <span aria-hidden className={`grid size-7 place-items-center rounded-lg ${className}`} />;
 
 const FEATURE_LABEL: Record<AiFeature, string> = { clip_judge: "Clip judge", publishing_copy: "Titles and captions" };
@@ -148,7 +140,9 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
       setDescription(suggestion.description);
     }
   }
-  const publish = useMutation({ mutationFn: () => publishYouTube(s.id, { editRevision: s.editRevision, title, description }), onSettled: refresh });
+  const choice = useYouTubeChoice();
+  const { visibility, publishAt } = choice.choice;
+  const publish = useMutation({ mutationFn: () => publishYouTube(s.id, { editRevision: s.editRevision, title, description, visibility, publishAt }), onSettled: refresh });
   const running = isRunning(yt.job);
   const failed = yt.job?.status === "failed";
   const returnTo = `/sermons/${s.id}?tab=publish`;
@@ -166,15 +160,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
               Reconnect
             </a>
           </p>
-          {yt.video && (
-            <p className="note-ok" data-testid="youtube-published">
-              On YouTube as <span className="font-medium">Private</span>:{" "}
-              <a href={yt.video.url} target="_blank" rel="noreferrer" className="font-medium underline">
-                {yt.video.title}
-              </a>
-              . Google keeps videos from apps it hasn't reviewed Private.
-            </p>
-          )}
+          {yt.video && <PostedVideoNote video={yt.video} testId="youtube-published" />}
           {running && yt.job && <RunningJob job={yt.job} />}
           {failed && yt.job && yt.needsReconnect ? (
             <div className="note-danger" data-testid="youtube-needs-reconnect">
@@ -231,12 +217,15 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
                   Title and description written by AI from the transcript. Check them and change anything before you post.
                 </p>
               )}
-              <div className="flex flex-wrap items-center gap-3">
-                <button type="submit" className="btn-primary" disabled={disabled || publish.isPending || !title.trim()} data-testid="publish-youtube">
-                  Post to YouTube
-                </button>
-                <PrivateNote />
-              </div>
+              <YouTubeChoiceFields state={choice} disabled={publish.isPending} />
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={disabled || publish.isPending || !title.trim() || choice.choice.problem != null}
+                data-testid="publish-youtube"
+              >
+                Post to YouTube
+              </button>
             </form>
           )}
           <ErrorNote error={publish.error} />

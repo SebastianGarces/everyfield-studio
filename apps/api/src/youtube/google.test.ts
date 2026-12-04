@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { GoogleError, refreshAccessToken, YOUTUBE_RECONNECT_MESSAGE, type YouTubeApi } from "./google.ts";
+import { GoogleError, refreshAccessToken, startUpload, YOUTUBE_RECONNECT_MESSAGE, type YouTubeApi } from "./google.ts";
 
 /** Google's token endpoint after a refresh token was revoked or (Testing mode) turned 7 days old. */
 const server = Bun.serve({ port: 0, fetch: () => Response.json({ error: "invalid_grant", error_description: "Token has been expired or revoked." }, { status: 400 }) });
@@ -26,5 +26,33 @@ describe("Google failures", () => {
   test("only answers that repeat are permanent: not 401 (token), 408, 429 or 5xx", () => {
     for (const s of [400, 403, 404]) expect(new GoogleError("x", s).permanent).toBe(true);
     for (const s of [401, 408, 429, 500, 503]) expect(new GoogleError("x", s).permanent).toBe(false);
+  });
+});
+
+/** A fake videos.insert that records the metadata Studio sends. */
+const inserts: unknown[] = [];
+const uploads: Bun.Server<undefined> = Bun.serve({
+  port: 0,
+  async fetch(req): Promise<Response> {
+    inserts.push(await req.json());
+    return new Response(null, { status: 200, headers: { location: `${uploads.url}session/1` } });
+  },
+});
+afterAll(() => uploads.stop(true));
+
+describe("who can see an upload", () => {
+  test("AC:YT-VISIBILITY each choice is sent as status.privacyStatus; Publish on goes up private with publishAt", async () => {
+    const at = "2026-12-13T14:00:00.000Z";
+    const cases = [
+      [{ visibility: "private", publishAt: null }, { privacyStatus: "private" }],
+      [{ visibility: "unlisted", publishAt: null }, { privacyStatus: "unlisted" }],
+      [{ visibility: "public", publishAt: null }, { privacyStatus: "public" }],
+      // YouTube only schedules a private video; a scheduled pick of Public still goes up private until then.
+      [{ visibility: "public", publishAt: at }, { privacyStatus: "private", publishAt: at }],
+    ] as const;
+    for (const [choice] of cases) {
+      await startUpload({ ...api, uploadUrl: `${uploads.url}upload` }, "at", { title: "t", description: "d", ...choice }, 1000);
+    }
+    expect(inserts.map((b) => (b as { status: unknown }).status)).toEqual(cases.map(([, status]) => ({ ...status, selfDeclaredMadeForKids: false })));
   });
 });

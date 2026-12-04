@@ -20,7 +20,7 @@ export const JOB_KINDS = [
   "podcast_publish", // extract audio, add an item to the church's podcast RSS feed
   "reel_render", // render a 9:16 vertical clip for download
   "make_clips", // transcribe the edited sermon, pick the strongest moments, queue one reel_render per clip
-  "clip_youtube_upload", // post one rendered clip to YouTube (Private)
+  "clip_youtube_upload", // post one rendered clip to YouTube
 ] as const;
 export const JobKind = z.enum(JOB_KINDS);
 export type JobKind = z.infer<typeof JobKind>;
@@ -92,6 +92,15 @@ export const JOB_STEPS: Record<JobKind, readonly { key: string; label: string }[
   reel_render: [{ key: "render", label: "Render the clip" }],
   clip_youtube_upload: YOUTUBE_STEPS,
 };
+
+/**
+ * Who can see a video posted to YouTube (`status.privacyStatus`). Studio defaults to `private`: the pastor makes a
+ * post Unlisted or Public on purpose. A scheduled post (Publish on) goes up `private` and YouTube makes it public
+ * at that time.
+ */
+export const YOUTUBE_VISIBILITIES = ["private", "unlisted", "public"] as const;
+export const YouTubeVisibility = z.enum(YOUTUBE_VISIBILITIES);
+export type YouTubeVisibility = z.infer<typeof YouTubeVisibility>;
 
 /**
  * Why the last Connect YouTube attempt did not connect. Kept on the church until a connect succeeds or the pastor

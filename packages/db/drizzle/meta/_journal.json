@@ -50,6 +50,13 @@
       "when": 1796417728119,
       "tag": "0006_connections",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796420876361,
+      "tag": "0007_youtube_visibility",
+      "breakpoints": true
     }
   ]
 }

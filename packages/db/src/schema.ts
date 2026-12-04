@@ -1,4 +1,4 @@
-import { AI_FEATURES, BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
+import { AI_FEATURES, BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES, YOUTUBE_VISIBILITIES } from "@studio/shared";
 import { sql } from "drizzle-orm";
 import type { CaptionLine, EditReport, JobStep, TimelineRegion, YouTubeConnectProblem, YouTubeSuggestion } from "@studio/shared";
 import {
@@ -25,6 +25,7 @@ export const clipStatus = pgEnum("clip_status", CLIP_STATUSES);
 export const bumperPosition = pgEnum("bumper_position", BUMPER_POSITIONS);
 export const clipFraming = pgEnum("clip_framing", CLIP_FRAMINGS);
 export const aiFeature = pgEnum("ai_feature", AI_FEATURES);
+export const youtubeVisibility = pgEnum("youtube_visibility", YOUTUBE_VISIBILITIES);
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () =>
@@ -128,6 +129,9 @@ export const sermons = pgTable(
     durationSeconds: doublePrecision("duration_seconds"),
     youtubeVideoId: text("youtube_video_id"),
     youtubeTitle: text("youtube_title"),
+    /** What the video was posted as, and (Publish on) when YouTube makes it public. Saved with the upload session. */
+    youtubeVisibility: youtubeVisibility("youtube_visibility"),
+    youtubePublishAt: timestamp("youtube_publish_at", { withTimezone: true }),
     /** AI-written YouTube title and description (made with the clips); prefills the publish form for its revision. */
     youtubeSuggestion: jsonb("youtube_suggestion").$type<YouTubeSuggestion>(),
     /** The edit revision that went to YouTube. */
@@ -180,9 +184,11 @@ export const clips = pgTable(
     /** Left edge of the steady 9:16 crop in master pixels, when `framing` is `crop`. */
     cropX: integer("crop_x"),
     lastError: text("last_error"),
-    /** The clip on YouTube (Private), once posted. */
+    /** The clip on YouTube, once posted. */
     youtubeVideoId: text("youtube_video_id"),
     youtubeTitle: text("youtube_title"),
+    youtubeVisibility: youtubeVisibility("youtube_visibility"),
+    youtubePublishAt: timestamp("youtube_publish_at", { withTimezone: true }),
     /** The caption revision (render) that was posted, or is being posted. */
     youtubeCaptionRevision: integer("youtube_caption_revision"),
     /** The resumable upload session in flight, saved before any bytes go out so a retry resumes it. */

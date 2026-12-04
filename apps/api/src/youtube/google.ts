@@ -1,3 +1,4 @@
+import type { YouTubeVisibility } from "@studio/shared";
 import { timingSafeEqual } from "node:crypto";
 
 /**
@@ -5,7 +6,8 @@ import { timingSafeEqual } from "node:crypto";
  *
  * Endpoints are fields, not constants, so tests point them at a local fake of Google. Credentials come from
  * the process environment (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`); this module never reads `.env`.
- * The Google Cloud project stays in Testing mode, so uploads are private (spec criterion 5).
+ * Who can see an upload is the pastor's choice (`VideoMetadata.visibility`, Private by default); since Nov 2026
+ * Google no longer forces uploads from unverified projects to Private.
  */
 
 export interface YouTubeApi {
@@ -205,6 +207,14 @@ export async function myChannel(api: YouTubeApi, accessToken: string, signal?: A
 export interface VideoMetadata {
   title: string;
   description: string;
+  visibility: YouTubeVisibility;
+  /** Publish on (ISO): the video goes up Private and YouTube makes it public at this time. */
+  publishAt: string | null;
+}
+
+/** `status` for videos.insert: a scheduled post must be `private` with `publishAt`, or YouTube rejects it. */
+export function uploadStatusFields(meta: Pick<VideoMetadata, "visibility" | "publishAt">) {
+  return meta.publishAt ? { privacyStatus: "private" as const, publishAt: meta.publishAt } : { privacyStatus: meta.visibility };
 }
 
 /** Start a resumable upload session. Returns the session URI that the bytes go to. */
@@ -220,8 +230,7 @@ export async function startUpload(api: YouTubeApi, accessToken: string, meta: Vi
     },
     body: JSON.stringify({
       snippet: { title: meta.title, description: meta.description, categoryId: "29" /* Nonprofits & Activism */ },
-      // Private until the pastor makes it public on YouTube (spec criterion 5).
-      status: { privacyStatus: "private", selfDeclaredMadeForKids: false },
+      status: { ...uploadStatusFields(meta), selfDeclaredMadeForKids: false },
     }),
   });
   if (!res.ok) throw await googleError(res, "Starting the upload");

@@ -357,10 +357,12 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect((await send("POST", `/api/sermons/${id}/youtube`, pub)).status).toBe(200); // double click: same job
       await work();
       d = await detail(id);
-      expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord? Micah 7", privacy: "private" });
+      expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord? Micah 7", visibility: "private", publishAt: null });
       const starts = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload"));
       expect(starts).toHaveLength(1); // one video, though the upload was interrupted and resumed
+      // No visibility picked: Private.
       expect(starts[0]!.body).toMatchObject({ snippet: { title: "Who is Like the Lord? Micah 7", description: "Micah 7" }, status: { privacyStatus: "private" } });
+      expect((starts[0]!.body as { status: object }).status).not.toHaveProperty("publishAt");
       expect(google.received()).toBe(Bun.file(storage.pathFor(decodeURIComponent(d.masterUrl!.slice(7)))).size);
       expect(google.chunks()).toBeGreaterThan(2); // sent in chunks, so the page shows progress
       // The 401 mid-upload forced a refresh instead of resending the rejected token.
@@ -374,8 +376,8 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, church!.id));
       expect(conn!.refreshToken).toBe("rt-1");
 
-      // ── Connections 8: a clip's Post tab posts that render to YouTube as Private, with the edited title and description ──
-      const clipPost = { captionRevision: 2, title: "Not alone <short>", description: "You were never meant to carry this alone. #grace" };
+      // ── Connections 8: a clip's Post tab posts that render to YouTube as he chose (Unlisted here), with the edited title and description ──
+      const clipPost = { captionRevision: 2, title: "Not alone <short>", description: "You were never meant to carry this alone. #grace", visibility: "unlisted" };
       expect((await send("POST", `/api/clips/${trimmed.id}/youtube`, { ...clipPost, captionRevision: 1 })).status).toBe(409); // an older render
       expect((await send("POST", `/api/clips/${trimmed.id}/youtube`, clipPost)).status).toBe(202);
       expect((await send("POST", `/api/clips/${trimmed.id}/youtube`, clipPost)).status).toBe(200); // double click: same job
@@ -384,17 +386,29 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(posted).toMatchObject({
         title: "Not alone short", // saved as the clip's post text too
         socialCaption: clipPost.description,
-        youtube: { id: "vid-s2", url: "https://www.youtube.com/watch?v=vid-s2", title: "Not alone short" },
+        youtube: { id: "vid-s2", url: "https://www.youtube.com/watch?v=vid-s2", title: "Not alone short", visibility: "unlisted", publishAt: null },
         youtubeJob: { kind: "clip_youtube_upload", status: "succeeded" },
       });
       const clipStart = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload")).at(-1)!;
-      expect(clipStart.body).toMatchObject({ snippet: { title: "Not alone short", description: clipPost.description }, status: { privacyStatus: "private" } });
+      expect(clipStart.body).toMatchObject({ snippet: { title: "Not alone short", description: clipPost.description }, status: { privacyStatus: "unlisted" } });
       expect(google.received("s2")).toBe(Bun.file(storage.pathFor(decodeURIComponent(trimmed.url!.slice(7)))).size);
       // Posting the same render again does not upload again; the sermon's own video is untouched.
       await send("POST", `/api/clips/${trimmed.id}/youtube`, clipPost);
       await work();
       expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload"))).toHaveLength(2);
       expect((await detail(id)).publishing.youtube.video?.id).toBe("vid-123");
+
+      // ── Publish on: another clip, scheduled. It goes up private with publishAt, and the page shows the time. ──
+      const other = (await detail(id)).publishing.clips.clips.find((c) => c.id !== trimmed.id && c.status === "ready")!;
+      const soon = { captionRevision: other.captionRevision, title: other.title, description: "", visibility: "public", publishAt: new Date(Date.now() + 60_000).toISOString() };
+      const tooSoon = await send("POST", `/api/clips/${other.id}/youtube`, soon);
+      expect([tooSoon.status, ((await tooSoon.json()) as { error: string }).error]).toEqual([422, "Pick a Publish on time at least 5 minutes from now."]);
+      const publishAt = new Date(Date.now() + 3 * 86_400_000).toISOString(); // days away: no clock race
+      expect((await send("POST", `/api/clips/${other.id}/youtube`, { ...soon, publishAt })).status).toBe(202);
+      expect(await work()).toBe(1);
+      const scheduled = (await detail(id)).publishing.clips.clips.find((c) => c.id === other.id)!;
+      expect(scheduled.youtube).toMatchObject({ visibility: "private", publishAt });
+      expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload")).at(-1)!.body).toMatchObject({ status: { privacyStatus: "private", publishAt } });
 
       // ── Criterion 6: podcast ──
       expect((await send("POST", `/api/sermons/${id}/podcast`, { editRevision: d.editRevision })).status).toBe(202);
@@ -452,7 +466,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
 
       const kinds = (await db.select({ kind: processingJobs.kind }).from(processingJobs).where(eq(processingJobs.sermonId, id))).map((j) => j.kind);
       expect(kinds.filter((k) => k === "youtube_upload")).toHaveLength(1);
-      expect(kinds.filter((k) => k === "clip_youtube_upload")).toHaveLength(1);
+      expect(kinds.filter((k) => k === "clip_youtube_upload")).toHaveLength(2);
       expect(kinds.filter((k) => k === "podcast_publish")).toHaveLength(1);
 
       // Renaming the show keeps the old feed and episode URLs working: a 301 to the new slug.
