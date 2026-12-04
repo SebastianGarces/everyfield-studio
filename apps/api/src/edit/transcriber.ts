@@ -17,6 +17,12 @@ export interface TranscribeOptions {
   signal?: AbortSignal;
   /** "word": one segment per word with its own timing (captions need it). Default "segment". */
   granularity?: "segment" | "word";
+  /**
+   * false: each 30 s window is decoded on its own (`-mc 0`). On a full service, carried context let a sung line
+   * repeat for 48 minutes over everything after it (base.en, seen twice on real recordings); sermon boundaries
+   * must not depend on that. Captions keep the default.
+   */
+  carryContext?: boolean;
 }
 
 export interface Transcriber {
@@ -48,14 +54,15 @@ export function whisperCpp(bin: string, model: string): Transcriber {
     async transcribe(wavPath, range, workDir, opts = {}) {
       const { signal } = opts;
       const words = opts.granularity === "word";
-      const tag = `${Math.round(range.startSeconds)}-${Math.round(range.endSeconds)}${words ? "-words" : ""}`;
+      const noContext = opts.carryContext === false;
+      const tag = `${Math.round(range.startSeconds)}-${Math.round(range.endSeconds)}${words ? "-words" : ""}${noContext ? "-mc0" : ""}`;
       const clip = join(workDir, `transcribe-${tag}.wav`);
       const outPrefix = join(workDir, `transcribe-${tag}`);
       await run("ffmpeg", extractAudioArgs(wavPath, clip, range), { signal });
       // -ml 1 -sow: one segment per word, split on word boundaries, so punctuation stays on its word.
       // No -dtw: measured on real sermon audio (base.en, whisper.cpp 1.9), these word starts sit a median 0.09 s
       // from the speech onset and DTW's 0.25 s, always late. DTW also needs -nfa and -ojf to have any effect.
-      const wordArgs = words ? ["-ml", "1", "-sow"] : [];
+      const wordArgs = [...(words ? ["-ml", "1", "-sow"] : []), ...(noContext ? ["-mc", "0"] : [])];
       const proc = await spawnTracked(() =>
         Bun.spawn([bin, "-m", model, "-f", clip, "-oj", "-of", outPrefix, "-np", "--prompt", STYLE_PROMPT, ...wordArgs], {
           stdin: "ignore",

@@ -74,8 +74,14 @@ export function detectSermon(analysis: AudioAnalysis, opts: DetectOptions = {}):
   let lo = bestIndex;
   let hi = bestIndex;
   const joined: number[] = [];
-  while (lo > 0 && gap(blocks[lo - 1]!, blocks[lo]!) <= mergeGap && mostlySpeech(blocks[lo - 1]!)) joined.push(gap(blocks[lo - 1]!, blocks[--lo]!));
-  while (hi < blocks.length - 1 && gap(blocks[hi]!, blocks[hi + 1]!) <= mergeGap && mostlySpeech(blocks[hi + 1]!)) joined.push(gap(blocks[hi]!, blocks[++hi]!));
+  while (lo > 0 && gap(blocks[lo - 1]!, blocks[lo]!) <= mergeGap && mostlySpeech(blocks[lo - 1]!)) {
+    joined.push(gap(blocks[lo - 1]!, blocks[lo]!));
+    lo--;
+  }
+  while (hi < blocks.length - 1 && gap(blocks[hi]!, blocks[hi + 1]!) <= mergeGap && mostlySpeech(blocks[hi + 1]!)) {
+    joined.push(gap(blocks[hi]!, blocks[hi + 1]!));
+    hi++;
+  }
 
   const first = timeline[blocks[lo]!.first]!;
   const last = timeline[blocks[hi]!.last]!;
@@ -231,7 +237,13 @@ export function refineWithTranscript(audio: Boundaries, segments: TranscriptSegm
   return { startSeconds: Math.max(0, round(start)), endSeconds: round(end), method: "audio+transcript", notes };
 }
 
-const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+const fmt = (s: number) => {
+  const t = Math.max(0, Math.round(s));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const sec = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+};
 
 /** The timeline clipped for display, unchanged regions otherwise. */
 export function regionsBetween(timeline: TimelineRegion[], a: number, b: number): TimelineRegion[] {
@@ -240,3 +252,139 @@ export function regionsBetween(timeline: TimelineRegion[], a: number, b: number)
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const round = (n: number) => Math.round(n * 1000) / 1000;
+
+/**
+ * Narrow the audio pass's speech block to the preacher's voice (see `voice.ts`). On a full service the block
+ * holds the announcements, the offering, the introduction and the host's closing as well as the sermon. A span
+ * that keeps less than a quarter of the block or under five minutes is not trusted: the block stays.
+ */
+export function narrowToVoice(audio: Boundaries, span: { startSeconds: number; endSeconds: number } | null): Boundaries {
+  if (!span) return audio;
+  const block = audio.endSeconds - audio.startSeconds;
+  const kept = span.endSeconds - span.startSeconds;
+  if (kept < 300 || kept < 0.25 * block) {
+    return { ...audio, notes: [...(audio.notes ?? []), "The preacher's voice was not clear enough to narrow the sermon"] };
+  }
+  const startSeconds = Math.max(audio.startSeconds, span.startSeconds);
+  const endSeconds = Math.min(audio.endSeconds, span.endSeconds);
+  const moved = startSeconds - audio.startSeconds > 5 || audio.endSeconds - endSeconds > 5;
+  return {
+    ...audio,
+    startSeconds: round(startSeconds),
+    endSeconds: round(endSeconds),
+    notes: moved ? [...(audio.notes ?? []), `Another voice speaks from ${fmt(audio.startSeconds)} to ${fmt(startSeconds)} and from ${fmt(endSeconds)} to ${fmt(audio.endSeconds)}`] : audio.notes,
+  };
+}
+
+/** A sentence from word timings. */
+export interface Sentence {
+  startSeconds: number;
+  endSeconds: number;
+  text: string;
+  words: number;
+  /** Whisper's word starts are reliable; its word ends stretch toward the next word. */
+  lastWordStartSeconds: number;
+}
+
+/**
+ * Whole sentences from one-word transcript segments: a sentence ends at . ? ! or at a pause of `pauseSeconds`
+ * (whisper sometimes drops punctuation). Non-speech tokens such as "(audience applauding)" or ♪ are dropped.
+ * A word's end is capped at `maxWordSeconds` after its start: whisper stretches the last word before a pause
+ * up to the next word.
+ */
+export function sentencesFromWords(words: TranscriptSegment[], pauseSeconds = 0.8, maxWordSeconds = 1.2): Sentence[] {
+  const out: Sentence[] = [];
+  let cur: { start: number; end: number; lastStart: number; parts: string[] } | null = null;
+  let inAside = false;
+  const close = () => {
+    if (cur && cur.parts.length) out.push({ startSeconds: cur.start, endSeconds: cur.end, text: cur.parts.join(" "), words: cur.parts.length, lastWordStartSeconds: cur.lastStart });
+    cur = null;
+  };
+  for (const w of [...words].sort((a, b) => a.startSeconds - b.startSeconds)) {
+    const t = w.text.trim();
+    if (!t) continue;
+    if (/^[[(]/.test(t)) inAside = true;
+    if (inAside || /^[♪*-]+$/.test(t) || !/[a-z0-9]/i.test(t)) {
+      if (/[\])]$/.test(t)) inAside = false;
+      continue;
+    }
+    const end = Math.min(w.endSeconds, w.startSeconds + maxWordSeconds);
+    if (cur && w.startSeconds - cur.end >= pauseSeconds) close();
+    if (!cur) cur = { start: w.startSeconds, end, lastStart: w.startSeconds, parts: [] };
+    cur.lastStart = w.startSeconds;
+    cur.parts.push(t.replace(/^[-"“]+/, ""));
+    cur.end = Math.max(cur.end, end);
+    if (/[.?!]["”]?$/.test(t)) close();
+  }
+  close();
+  return out;
+}
+
+/** Courtesies before the sermon proper: greeting the room, thanking whoever introduced you, "be seated". */
+const COURTESY =
+  /\b(good (morning|afternoon|evening)|thank you|thanks|be seated|maybe seated|have a seat|take a seat|welcome|good to see you|great to see you|we see you|how are (you|we) doing|hello|you did (good|great|well)|amen|hallelujah|praise the lord|online family)\b/i;
+
+export interface SnapOptions {
+  /** Courtesy sentences are skipped only this far into the sermon. */
+  courtesySeconds?: number;
+  /** Silence kept before the first word and after the last one. */
+  leadSeconds?: number;
+  tailSeconds?: number;
+  /** The most a snap may move a boundary outward, and inward (a greeting skipped, a sentence near its edge). */
+  maxOutwardSeconds?: number;
+  maxInwardSeconds?: number;
+}
+
+/**
+ * Put both ends on whole sentences from a word-level transcript of the two edges. The start is the first
+ * sentence the preacher's span reaches into, past any greeting or thanks ("Good morning, good morning", "Thank
+ * you, be seated": the spec starts at the first sentence of the sermon itself). The end is after the last
+ * sentence the span reaches into. Each boundary moves at most `maxOutwardSeconds` out and `maxInwardSeconds` in, so
+ * an edge whose words are missing stays where the voice put it.
+ */
+export function snapToSentences(b: Boundaries, words: TranscriptSegment[], opts: SnapOptions = {}): Boundaries {
+  const courtesyFor = opts.courtesySeconds ?? 45;
+  const lead = opts.leadSeconds ?? 0.3;
+  const tail = opts.tailSeconds ?? 0.5;
+  const maxOut = opts.maxOutwardSeconds ?? 15;
+  const maxIn = opts.maxInwardSeconds ?? 60;
+  const sentences = sentencesFromWords(words);
+  if (sentences.length === 0) return b;
+  const notes = [...(b.notes ?? [])];
+  let start = b.startSeconds;
+  let end = b.endSeconds;
+
+  let i = sentences.findIndex((s) => s.endSeconds > b.startSeconds + 0.5);
+  if (i >= 0) {
+    const skipped: string[] = [];
+    while (
+      i + 1 < sentences.length &&
+      sentences[i]!.startSeconds < b.startSeconds + courtesyFor &&
+      sentences[i]!.words <= 12 &&
+      COURTESY.test(sentences[i]!.text)
+    ) {
+      skipped.push(sentences[i]!.text);
+      i++;
+    }
+    const first = sentences[i]!;
+    const before = sentences[i - 1];
+    // Not into the sentence before, but its last word's end is not trusted: a stretched "seated." ended where
+    // the next word began and clipped 0.2 s of it on a real service.
+    const floor = before ? Math.min(before.endSeconds, before.lastWordStartSeconds + 0.5) : -Infinity;
+    const proposed = Math.max(first.startSeconds - lead, floor);
+    if (b.startSeconds - proposed <= maxOut && proposed - b.startSeconds <= maxIn) {
+      start = proposed;
+      if (skipped.length) notes.push(`Starts after the greeting ("${skipped.join(" ").slice(0, 80)}")`);
+    }
+  }
+
+  const lastIndex = sentences.findLastIndex((s) => s.startSeconds < b.endSeconds - 0.5);
+  if (lastIndex >= 0) {
+    const last = sentences[lastIndex]!;
+    const after = sentences[lastIndex + 1];
+    const proposed = Math.min(last.endSeconds + tail, after ? after.startSeconds - 0.1 : Infinity);
+    if (proposed - b.endSeconds <= maxOut && b.endSeconds - proposed <= maxIn) end = proposed;
+  }
+  if (!(end - start > 60)) return b;
+  return { ...b, startSeconds: round(start), endSeconds: round(end), notes };
+}
