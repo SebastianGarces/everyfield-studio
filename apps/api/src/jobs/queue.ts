@@ -94,3 +94,18 @@ export async function releaseJobs(db: Db, workerId: string, jobId?: string): Pro
     .returning({ id: processingJobs.id });
   return rows.length;
 }
+
+/**
+ * Enqueue, or, when the job under this key already failed for good, queue it again from the start: the
+ * explicit "try again" click. A queued, running or succeeded job is returned as it is.
+ */
+export async function enqueueOrRetry(db: Db | DbTx, input: EnqueueInput): Promise<{ job: ProcessingJob; created: boolean }> {
+  const out = await enqueueJob(db, input);
+  if (out.created || out.job.status !== "failed") return out;
+  const [again] = await db
+    .update(processingJobs)
+    .set({ status: "queued", attempts: 0, lastError: null, finishedAt: null, lockedBy: null, lockedAt: null, runAfter: new Date(), steps: input.steps ?? [], payload: input.payload ?? out.job.payload })
+    .where(and(eq(processingJobs.id, out.job.id), eq(processingJobs.status, "failed")))
+    .returning();
+  return { job: again ?? out.job, created: Boolean(again) };
+}

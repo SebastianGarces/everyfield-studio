@@ -1,25 +1,114 @@
 import { clips, sermons } from "@studio/db";
-import { REEL_ASPECT } from "@studio/shared";
-import { eq } from "drizzle-orm";
+import { CLIP_RULES, REEL_ASPECT } from "@studio/shared";
+import { and, eq } from "drizzle-orm";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { blankStripPng, CAPTION_STRIP, captionConcatList, captionFont, renderCaptionPng } from "../../clips/captions.ts";
+import { cropWidth, findCropX } from "../../clips/framing.ts";
 import { probe, reelArgs, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
 import type { JobKindHandler } from "../types.ts";
 
-/** Render a downloadable 9:16 vertical reel for a clip range of the master edit. */
-export const reelRender: JobKindHandler = { run: async (job, { db, storage }) => {
-  if (!job.clipId) throw new Error("reel_render job has no clipId");
-  const [clip] = await db.select().from(clips).where(eq(clips.id, job.clipId));
-  if (!clip) throw new Error(`clip ${job.clipId} not found`);
-  const [sermon] = await db.select().from(sermons).where(eq(sermons.id, clip.sermonId));
-  if (!sermon?.masterStorageKey) throw new Error("sermon has no master edit yet");
+export interface ReelRenderPayload {
+  captionRevision: number;
+}
 
-  await db.update(clips).set({ status: "rendering" }).where(eq(clips.id, clip.id));
-  const key = sermonKey(sermon.churchId, sermon.id, `reels/${clip.id}.mp4`);
-  await run("ffmpeg", reelArgs(storage.pathFor(sermon.masterStorageKey), await storage.prepareWrite(key), clip.startSeconds, clip.endSeconds));
-  const probed = await probe(storage.pathFor(key));
-  if (probed.video?.width !== REEL_ASPECT.width || probed.video?.height !== REEL_ASPECT.height) {
-    throw new Error(`reel rendered at ${probed.video?.width}x${probed.video?.height}, expected 1080x1920`);
-  }
-  await db.update(clips).set({ status: "ready", storageKey: key }).where(eq(clips.id, clip.id));
-  return { key, durationSeconds: probed.durationSeconds };
-} };
+/**
+ * Render one 9:16 clip with burned-in captions (spec criteria 7 and 8). The crop is found once per clip and
+ * kept, so re-rendering after a caption fix frames it the same way.
+ *
+ * Safe to run twice: the output key is fixed per caption revision. The result is committed only while the
+ * clip still exists at this caption revision; a clip removed or re-captioned mid-render discards its output.
+ */
+export const reelRender: JobKindHandler = {
+  async run(job, { db, storage, step }) {
+    const payload = job.payload as unknown as ReelRenderPayload;
+    if (!job.clipId) throw new Error("reel_render job has no clipId");
+    const [clip] = await db.select().from(clips).where(eq(clips.id, job.clipId));
+    if (!clip) return { removed: true };
+    if (clip.captionRevision !== payload.captionRevision) return { superseded: true };
+    const [sermon] = await db.select().from(sermons).where(eq(sermons.id, clip.sermonId));
+    if (!sermon?.masterStorageKey || sermon.editRevision !== clip.editRevision) {
+      throw new Error("This clip was cut from an earlier edit of the sermon, which is gone. Make clips again.");
+    }
+    await step("render", "running");
+    await db.update(clips).set({ status: "rendering", lastError: null }).where(eq(clips.id, clip.id));
+
+    const master = storage.pathFor(sermon.masterStorageKey);
+    const source = (await probe(master)).video;
+    if (!source) throw new Error("the edited sermon has no video track");
+    const duration = clip.endSeconds - clip.startSeconds;
+    let cropX = clip.cropX;
+    if (cropX == null) {
+      cropX = await findCropX(master, source, clip.startSeconds, duration);
+      await db.update(clips).set({ cropX }).where(eq(clips.id, clip.id));
+    }
+
+    const base = `reels/${clip.id}-c${payload.captionRevision}`;
+    const outKey = sermonKey(sermon.churchId, sermon.id, `${base}.mp4`);
+    const workDir = await storage.prepareWrite(sermonKey(sermon.churchId, sermon.id, `work/${base}/x`)).then((p) => p.replace(/\/x$/, ""));
+    try {
+      const lines = clip.captions.filter((l) => l.text.trim());
+      let captions: { list: string; top: number } | null = null;
+      if (lines.length) {
+        const font = await captionFont();
+        const files = await Promise.all(
+          lines.map(async (l, i) => {
+            const path = join(workDir, `cap-${String(i).padStart(3, "0")}.png`);
+            await Bun.write(path, renderCaptionPng(l.text, font));
+            return path;
+          }),
+        );
+        const blank = join(workDir, "blank.png");
+        await Bun.write(blank, blankStripPng());
+        const list = join(workDir, "captions.ffconcat");
+        await Bun.write(list, captionConcatList(lines, files, blank, duration));
+        captions = { list, top: CAPTION_STRIP.top };
+      }
+      await run(
+        "ffmpeg",
+        reelArgs({
+          input: master,
+          output: await storage.prepareWrite(outKey),
+          startSeconds: clip.startSeconds,
+          endSeconds: clip.endSeconds,
+          crop: { x: cropX, width: cropWidth(source.width, source.height), height: source.height },
+          captions,
+        }),
+        { onProgress: (t) => void step("render", "running", `${Math.min(99, Math.floor((t / duration) * 100))}%`).catch(() => {}) },
+      );
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+
+    const out = await probe(storage.pathFor(outKey));
+    if (out.video?.width !== REEL_ASPECT.width || out.video?.height !== REEL_ASPECT.height) {
+      throw new Error(`clip rendered at ${out.video?.width}x${out.video?.height}, expected 1080x1920`);
+    }
+    if (!out.hasAudio) throw new Error("the rendered clip has no sound");
+    if (Math.abs(out.durationSeconds - duration) > 0.5 || out.durationSeconds < CLIP_RULES.minSeconds - 0.5) {
+      throw new Error(`clip rendered ${out.durationSeconds.toFixed(1)} s, expected ${duration.toFixed(1)} s`);
+    }
+
+    const committed = await db
+      .update(clips)
+      .set({ status: "ready", storageKey: outKey, lastError: null })
+      .where(and(eq(clips.id, clip.id), eq(clips.captionRevision, payload.captionRevision)))
+      .returning({ id: clips.id });
+    if (committed.length === 0) {
+      await storage.remove(outKey);
+      return { superseded: true };
+    }
+    if (clip.storageKey && clip.storageKey !== outKey) await storage.remove(clip.storageKey);
+    await step("render", "done", `${out.durationSeconds.toFixed(1)} s, 1080x1920`);
+    return { key: outKey, durationSeconds: out.durationSeconds, cropX, captions: clip.captions.length };
+  },
+  async onFailed(job, { db }, message) {
+    if (!job.clipId) return;
+    const payload = job.payload as unknown as ReelRenderPayload;
+    await db
+      .update(clips)
+      .set({ status: "failed", lastError: message })
+      .where(and(eq(clips.id, job.clipId), eq(clips.captionRevision, payload.captionRevision)));
+  },
+};

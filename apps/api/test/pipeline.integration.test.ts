@@ -35,7 +35,7 @@ const BASE = "http://studio.test";
 describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
   const db = tdb!.db;
   const storage = createLocalStorage(mediaDir, BASE);
-  const app = createApp({ db, storage, publicBaseUrl: BASE, version: "test" });
+  const app = createApp({ db, storage, publicBaseUrl: BASE, version: "test", youtube: null });
   const call = (path: string, init?: RequestInit) => app(new Request(`${BASE}${path}`, init));
   const post = (path: string, body: unknown) => call(path, { method: "POST", body: JSON.stringify(body) });
   const upload = async (path: string) => {

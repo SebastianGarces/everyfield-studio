@@ -52,7 +52,7 @@ of a job-backed feature is not done until you have seen the job reach its termin
 - `ffmpeg`/`ffprobe` read a produced file directly: duration, codec, resolution and audio track are evidence; a job
   row saying `done` is not.
 - Publishing targets external platforms. Verify against a sandbox or test account, or a local fake of the platform
-  API, never a real channel (none yet: `youtube_upload` fails with a named "not wired yet" error; podcast RSS and Reels are local files).
+  API, never a real channel. `apps/api/test/publish.integration.test.ts` runs YouTube OAuth and the resumable upload against a local fake of Google; the podcast feed is checked against Apple's rules in `apps/api/test/podcast-feed-rules.ts`; clips are local files.
 
 ## Fast checks before push
 

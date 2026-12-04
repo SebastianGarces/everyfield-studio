@@ -1,11 +1,11 @@
 import { type Db, type ProcessingJob, processingJobs } from "@studio/db";
-import { EDIT_STEPS, type JobStep } from "@studio/shared";
+import { JOB_STEPS, type JobKind, type JobStep } from "@studio/shared";
 import { and, eq } from "drizzle-orm";
 import type { JobContext } from "./types.ts";
 
-/** Every step pending: what a freshly enqueued (or retried) edit job shows. */
-export function pendingSteps(): JobStep[] {
-  return EDIT_STEPS.map((s) => ({ key: s.key, status: "pending", detail: null }));
+/** Every step pending: what a freshly enqueued (or retried) job of this kind shows. */
+export function pendingSteps(kind: JobKind): JobStep[] {
+  return JOB_STEPS[kind].map((s) => ({ key: s.key, status: "pending", detail: null }));
 }
 
 /**
@@ -13,10 +13,11 @@ export function pendingSteps(): JobStep[] {
  * Writes are guarded by `locked_by`, so a worker that lost its claim cannot overwrite the new owner's steps.
  */
 export function stepTracker(db: Db, job: ProcessingJob, workerId: string, minIntervalMs = 1000): JobContext["step"] & { steps: JobStep[] } {
-  const steps = pendingSteps();
+  const steps = pendingSteps(job.kind);
   let lastWrite = 0;
   const step = (async (key, status, detail = null) => {
-    const s = steps.find((x) => x.key === key)!;
+    const s = steps.find((x) => x.key === key);
+    if (!s) throw new Error(`${job.kind} has no step "${key}"`);
     const progressOnly = s.status === status && status === "running";
     s.status = status;
     s.detail = detail;

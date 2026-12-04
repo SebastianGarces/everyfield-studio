@@ -1,35 +1,50 @@
 import { describe, expect, test } from "bun:test";
-import { buildPodcastRss, formatDuration } from "./rss.ts";
+import { feedProblems } from "../../test/podcast-feed-rules.ts";
+import { buildPodcastRss, type PodcastChannel } from "./rss.ts";
 
-const channel = {
+const channel: PodcastChannel = {
   title: "Grace & Truth <Sermons>",
   description: "Weekly sermons",
   author: "Demo Church",
-  link: "http://localhost:3000",
-  feedUrl: "http://localhost:3001/podcast/demo/feed.xml",
+  link: "https://studio.example.org",
+  feedUrl: "https://studio.example.org/podcast/demo/feed.xml",
+  imageUrl: "https://studio.example.org/media/churches/c/podcast/cover.jpg",
   language: "en-us",
   category: "Religion & Spirituality",
+  subcategory: "Christianity",
+  ownerEmail: "pastor@example.org",
 };
+const ep = (guid: string, title: string, at: string) => ({
+  guid,
+  title,
+  audioUrl: `https://studio.example.org/media/${guid}.mp3`,
+  audioBytes: 1234567,
+  durationSeconds: 2658.4,
+  publishedAt: new Date(at),
+});
 
 describe("podcast RSS", () => {
-  test("escapes XML special characters in titles", () => {
-    const xml = buildPodcastRss(channel, []);
+  test("AC:PODCAST-6 a feed with episodes meets Apple's requirements and carries Spotify's owner email", () => {
+    const xml = buildPodcastRss(channel, [ep("a", "Older", "2026-11-22T15:00:00Z"), ep("b", "Who is Like the Lord?", "2026-11-29T15:00:00Z")]);
+    expect(feedProblems(xml, { requireOwnerEmail: true })).toEqual([]);
+    expect(xml.indexOf("Who is Like the Lord?")).toBeLessThan(xml.indexOf("Older")); // newest first
+    expect(xml).toContain('<enclosure url="https://studio.example.org/media/b.mp3" length="1234567" type="audio/mpeg"/>');
+    expect(xml).toContain("<itunes:duration>2658</itunes:duration>");
+  });
+
+  test("escapes XML special characters, so a title with & or < still parses", () => {
+    const xml = buildPodcastRss(channel, [ep("c", "Faith & <Works>", "2026-11-29T15:00:00Z")]);
     expect(xml).toContain("<title>Grace &amp; Truth &lt;Sermons&gt;</title>");
-    expect(xml).not.toContain("<Sermons>");
+    expect(feedProblems(xml)).toEqual([]);
   });
 
-  test("lists episodes newest first with an audio/mpeg enclosure", () => {
-    const xml = buildPodcastRss(channel, [
-      { guid: "a", title: "Older", audioUrl: "http://x/a.mp3", audioBytes: 10, durationSeconds: 60, publishedAt: new Date("2026-11-22T15:00:00Z") },
-      { guid: "b", title: "Newer", audioUrl: "http://x/b.mp3", audioBytes: 20, durationSeconds: 3725, publishedAt: new Date("2026-11-29T15:00:00Z") },
-    ]);
-    expect(xml.indexOf("Newer")).toBeLessThan(xml.indexOf("Older"));
-    expect(xml).toContain('<enclosure url="http://x/b.mp3" length="20" type="audio/mpeg"/>');
-    expect(xml).toContain("<itunes:duration>01:02:05</itunes:duration>");
-  });
-
-  test("formats durations as HH:MM:SS", () => {
-    expect(formatDuration(0)).toBe("00:00:00");
-    expect(formatDuration(2460.4)).toBe("00:41:00");
+  test("the rules catch what Apple rejects", () => {
+    const bad = buildPodcastRss({ ...channel, imageUrl: "cover", category: "Sermons", ownerEmail: null }, [{ ...ep("d", "", "2026-11-29T15:00:00Z"), audioBytes: 0 }]);
+    const problems = feedProblems(bad, { requireOwnerEmail: true });
+    expect(problems.some((p) => p.includes("itunes:image"))).toBe(true);
+    expect(problems.some((p) => p.includes('"Sermons" is not an Apple category'))).toBe(true);
+    expect(problems.some((p) => p.includes("enclosure length"))).toBe(true);
+    expect(problems.some((p) => p.includes("<title> missing"))).toBe(true);
+    expect(problems.some((p) => p.includes("itunes:owner"))).toBe(true);
   });
 });

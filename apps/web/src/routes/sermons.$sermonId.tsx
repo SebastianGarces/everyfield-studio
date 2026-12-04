@@ -2,11 +2,15 @@ import { EDIT_RULES, EDIT_STEPS, type JobStep, type SermonDetail, type StepStatu
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { Publishing } from "../components/publishing";
 import { SermonStatusBadge } from "../components/status";
 import { sermonQuery, startEdit } from "../lib/api";
 import { formatDuration, formatPreachedOn, formatTimestamp, missingClipsNote, parseTimestamp } from "../lib/format";
 
 export const Route = createFileRoute("/sermons/$sermonId")({
+  // `?youtube=connected|denied|error`: where Google's consent screen sent the pastor back.
+  validateSearch: (search: Record<string, unknown>): { youtube?: string } =>
+    typeof search.youtube === "string" ? { youtube: search.youtube } : {},
   loader: ({ context, params }) => context.queryClient.ensureQueryData(sermonQuery(params.sermonId)),
   component: SermonPage,
   errorComponent: ({ error }) => (
@@ -22,6 +26,7 @@ export const Route = createFileRoute("/sermons/$sermonId")({
 
 function SermonPage() {
   const { sermonId } = Route.useParams();
+  const { youtube } = Route.useSearch();
   const { data: s } = useQuery({ ...sermonQuery(sermonId), initialData: Route.useLoaderData() });
   const queryClient = useQueryClient();
   const edit = useMutation({
@@ -96,7 +101,7 @@ function SermonPage() {
               onRender={(times) => edit.mutate(times)}
             />
           )}
-          <PublishPlaceholder />
+          <Publishing s={s} youtubeNotice={youtube} />
         </section>
       )}
     </div>
@@ -395,25 +400,5 @@ function Timeline({ regions, total, start, end }: { regions: TimelineRegion[]; t
         </span>
       </figcaption>
     </figure>
-  );
-}
-
-/** Part 2 wires these. Until then nothing leaves Studio: publishing always waits for an explicit click. */
-function PublishPlaceholder() {
-  return (
-    <section aria-labelledby="publish-heading" className="rounded-xl border border-line bg-white p-5">
-      <h2 id="publish-heading" className="font-medium">
-        Publish
-      </h2>
-      <p className="mt-0.5 text-sm text-muted">Nothing goes to YouTube or the podcast feed until you click Publish.</p>
-      <div className="mt-3 flex flex-wrap gap-3">
-        {["Publish to YouTube", "Publish to podcast", "Make clips"].map((label) => (
-          <button key={label} type="button" className="btn-secondary" disabled title="Coming soon">
-            {label}
-          </button>
-        ))}
-      </div>
-      <p className="mt-2 text-xs text-muted">Coming soon.</p>
-    </section>
   );
 }

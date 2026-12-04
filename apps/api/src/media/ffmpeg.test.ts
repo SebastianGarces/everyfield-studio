@@ -2,11 +2,21 @@ import { describe, expect, test } from "bun:test";
 import { extractAudioArgs, measureLoudnessArgs, reelArgs, renderEditArgs, renderTarget } from "./ffmpeg.ts";
 
 describe("ffmpeg argument builders", () => {
-  test("reel cuts the requested range and crops to 1080x1920", () => {
-    const args = reelArgs("in.mp4", "out.mp4", 12.5, 57.25);
+  test("reel cuts the requested range, crops steadily at the given x and overlays the captions", () => {
+    const args = reelArgs({
+      input: "in.mp4",
+      output: "out.mp4",
+      startSeconds: 12.5,
+      endSeconds: 57.25,
+      crop: { x: 640, width: 608, height: 1080 },
+      captions: { list: "captions.ffconcat", top: 1260 },
+    });
     expect(args[args.indexOf("-ss") + 1]).toBe("12.500");
     expect(args[args.indexOf("-t") + 1]).toBe("44.750");
-    expect(args.join(" ")).toContain("crop=1080:1920");
+    const graph = args[args.indexOf("-filter_complex") + 1]!;
+    expect(graph).toContain("crop=608:1080:640:0,scale=1080:1920");
+    expect(graph).toContain("overlay=0:1260");
+    expect(args).toContain("captions.ffconcat");
   });
 
   test("INV-render: the edit keeps the recording's frame (never upscales) and caps 4K at 1080p", () => {

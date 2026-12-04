@@ -33,7 +33,7 @@ const server = Bun.serve({
   idleTimeout: 0,
   async fetch(req) {
     const url = new URL(req.url);
-    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/media/")) return proxy(req, url);
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/media/") || url.pathname.startsWith("/podcast/")) return proxy(req, url);
     if (req.method === "GET" && url.pathname.startsWith("/assets/")) {
       const path = normalize(join(clientDir, decodeURIComponent(url.pathname)));
       const file = Bun.file(path);

@@ -1,5 +1,6 @@
 import {
   ChurchListResponse,
+  ClipSummary,
   type CreateSermonInput,
   HealthResponse,
   JobSummary,
@@ -80,9 +81,50 @@ export const sermonQuery = (id: string) =>
   queryOptions({
     queryKey: ["studio", "sermon", id],
     queryFn: () => request(`/api/sermons/${id}`, SermonDetail),
-    // Poll every second while an edit runs, so each step shows as it happens.
-    refetchInterval: (q) => (q.state.data?.status === "processing" ? 1000 : false),
+    // Poll every second while an edit, clip render or publish runs, so each step shows as it happens.
+    refetchInterval: (q) => (q.state.data && isBusy(q.state.data) ? 1000 : false),
   });
+
+const running = (j: { status: string } | null) => j != null && (j.status === "queued" || j.status === "running");
+
+export function isBusy(s: SermonDetail): boolean {
+  const p = s.publishing;
+  return (
+    s.status === "processing" ||
+    running(p.clips.job) ||
+    running(p.youtube.job) ||
+    running(p.podcast.job) ||
+    p.clips.clips.some((c) => c.status === "pending" || c.status === "rendering")
+  );
+}
+
+const JobResponse = z.object({ job: JobSummary });
+
+export function makeClips(sermonId: string, editRevision: number) {
+  return request(`/api/sermons/${sermonId}/clips`, JobResponse, { method: "POST", body: JSON.stringify({ editRevision }) });
+}
+
+export async function removeClip(clipId: string) {
+  const res = await fetch(`/api/clips/${clipId}`, { method: "DELETE" });
+  if (!res.ok) throw new ApiError(`Couldn't remove the clip (${res.status})`, res.status);
+}
+
+export function editCaptions(clipId: string, captionRevision: number, texts: string[]) {
+  return request(`/api/clips/${clipId}/captions`, ClipSummary, { method: "PUT", body: JSON.stringify({ captionRevision, texts }) });
+}
+
+export function publishYouTube(sermonId: string, input: { editRevision: number; title: string; description: string }) {
+  return request(`/api/sermons/${sermonId}/youtube`, JobResponse, { method: "POST", body: JSON.stringify(input) });
+}
+
+export function publishPodcast(sermonId: string, editRevision: number) {
+  return request(`/api/sermons/${sermonId}/podcast`, z.object({ jobId: z.string() }), { method: "POST", body: JSON.stringify({ editRevision }) });
+}
+
+/** A full-page navigation to Google's consent screen; the API redirects back to `returnTo`. */
+export function youtubeConnectHref(churchId: string, returnTo: string): string {
+  return `/api/youtube/connect?${new URLSearchParams({ churchId, returnTo })}`;
+}
 
 export function createSermon(input: CreateSermonInput) {
   return request("/api/sermons", SermonSummary, { method: "POST", body: JSON.stringify(input) });

@@ -1,0 +1,104 @@
+import { describe, expect, test } from "bun:test";
+import { captionConcatList, captionLines } from "./captions.ts";
+import { bestWindow, motionColumns } from "./framing.ts";
+import { pickClips, type Word } from "./pick.ts";
+
+/** Words at 2.5 a second from sentences; `gap` seconds of silence after each sentence. */
+function speak(sentences: string[], gap = 0.6, from = 0): Word[] {
+  const out: Word[] = [];
+  let t = from;
+  for (const s of sentences) {
+    for (const w of s.split(" ")) {
+      out.push({ startSeconds: t, endSeconds: t + 0.3, text: w });
+      t += 0.4;
+    }
+    t += gap;
+  }
+  return out;
+}
+
+const filler = (n: number) =>
+  Array.from({ length: n }, (_, i) => (i % 2 ? `and then we kept going with point number ${i} here.` : `We looked at point number ${i} of the passage today.`));
+
+describe("clip picking", () => {
+  test("AC:CLIPS-7 picks 3–5 non-overlapping 30–60 s clips that start and end on sentence edges", () => {
+    const words = speak([
+      ...filler(6),
+      "What does God want from you?",
+      "He has told you what is good, to act justly and love mercy.",
+      ...filler(20),
+      "You were never meant to carry this alone.",
+      ...filler(20),
+    ]);
+    const clips = pickClips(words);
+    expect(clips.length).toBeGreaterThanOrEqual(3);
+    expect(clips.length).toBeLessThanOrEqual(5);
+    for (const c of clips) {
+      expect(c.endSeconds - c.startSeconds).toBeGreaterThanOrEqual(30);
+      expect(c.endSeconds - c.startSeconds).toBeLessThanOrEqual(60);
+      expect(c.words.at(-1)!.text).toMatch(/[.!?]$/);
+    }
+    for (let i = 1; i < clips.length; i++) expect(clips[i]!.startSeconds).toBeGreaterThanOrEqual(clips[i - 1]!.endSeconds);
+    // The question is a strong opening line, so a clip starts on it.
+    const q = clips.find((c) => c.openingLine.startsWith("What does God want"));
+    expect(q?.reasons).toContain("Opens with a question");
+    // No clip opens on a word that leans on what came before.
+    for (const c of clips) expect(c.openingLine).not.toMatch(/^and /i);
+  });
+
+  test("stays inside the sermon (not the opening or closing clip) and returns none when speech is too short", () => {
+    const words = speak(filler(40), 0.6, 10);
+    for (const c of pickClips(words, { withinStartSeconds: 20, withinEndSeconds: 100 })) {
+      expect(c.startSeconds).toBeGreaterThanOrEqual(20);
+      expect(c.endSeconds).toBeLessThanOrEqual(100);
+    }
+    expect(pickClips(speak(filler(3)))).toEqual([]);
+  });
+});
+
+describe("captions", () => {
+  test("groups words into short timed lines, in capitals, timed from the clip start", () => {
+    const words = speak(["You were never meant to carry this alone.", "God is near."], 0.6, 100);
+    // The clip ends 0.35 s after "alone." and just before "God": "God" must not become a caption.
+    expect(captionLines(words, 99.85, words[8]!.startSeconds - 0.05).map((l) => l.text).join(" ")).not.toContain("GOD");
+    const lines = captionLines(words, 99.85, 106);
+    expect(lines[0]).toMatchObject({ startSeconds: 0.15, text: "YOU WERE NEVER MEANT" });
+    expect(lines.map((l) => l.text)).toContain("GOD IS NEAR.");
+    for (const l of lines) expect(l.text.length).toBeLessThanOrEqual(24);
+    for (let i = 1; i < lines.length; i++) expect(lines[i]!.startSeconds).toBeGreaterThanOrEqual(lines[i - 1]!.endSeconds);
+  });
+
+  test("the concat list covers the whole clip, blank between captions", () => {
+    const list = captionConcatList([{ startSeconds: 1, endSeconds: 2, text: "A" }], ["a.png"], "blank.png", 5);
+    expect(list).toBe("ffconcat version 1.0\nfile 'blank.png'\nduration 1.000\nfile 'a.png'\nduration 1.000\nfile 'blank.png'\nduration 3.000\nfile 'blank.png'\n");
+  });
+});
+
+describe("framing", () => {
+  const W = 64;
+  const H = 36;
+  /** A static scene with a bright block (the preacher) moving around column `at`, and a cut in the middle. */
+  function frames(at: number): Uint8Array[] {
+    return Array.from({ length: 20 }, (_, f) => {
+      const img = new Uint8Array(W * H).fill(f === 10 ? 200 : 40); // frame 10: a cut to a bright slide
+      const x0 = at + (f % 4) - 2;
+      for (let y = 10; y < 30; y++) for (let x = x0; x < x0 + 4; x++) img[y * W + x] = 230;
+      return img;
+    });
+  }
+
+  test("the steady crop centres on where the motion is, ignoring a cut", () => {
+    // 20.3: a 9:16 window rarely spans a whole number of analysis columns.
+    const left = bestWindow(motionColumns(frames(16), W, H), 20.3)!;
+    expect(left + 10).toBeGreaterThan(13);
+    expect(left + 10).toBeLessThan(20);
+    const right = bestWindow(motionColumns(frames(52), W, H), 20)!;
+    expect(right + 10).toBeGreaterThan(50); // near the right edge, never past it
+    expect(right).toBeLessThanOrEqual(W - 20);
+  });
+
+  test("no motion → no opinion (the caller centres the crop)", () => {
+    const still = Array.from({ length: 6 }, () => new Uint8Array(W * H).fill(50));
+    expect(bestWindow(motionColumns(still, W, H), 20)).toBeNull();
+  });
+});

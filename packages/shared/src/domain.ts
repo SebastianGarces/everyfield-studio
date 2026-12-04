@@ -19,6 +19,7 @@ export const JOB_KINDS = [
   "youtube_upload", // publish the master edit to YouTube
   "podcast_publish", // extract audio, add an item to the church's podcast RSS feed
   "reel_render", // render a 9:16 vertical clip for download
+  "make_clips", // transcribe the edited sermon, pick the strongest moments, queue one reel_render per clip
 ] as const;
 export const JobKind = z.enum(JOB_KINDS);
 export type JobKind = z.infer<typeof JobKind>;
@@ -67,6 +68,37 @@ export const EDIT_STEPS = [
 ] as const;
 export type EditStepKey = (typeof EDIT_STEPS)[number]["key"];
 export const EditStepKey = z.enum(EDIT_STEPS.map((s) => s.key) as [EditStepKey, ...EditStepKey[]]);
+
+/** Steps of a make_clips job. Each clip then renders in its own reel_render job. */
+export const CLIP_STEPS = [
+  { key: "transcribe", label: "Transcribe the sermon" },
+  { key: "pick_moments", label: "Pick the strongest moments" },
+] as const;
+
+/** One video post to YouTube. */
+export const YOUTUBE_STEPS = [{ key: "upload", label: "Upload to YouTube" }] as const;
+
+/** One podcast episode. */
+export const PODCAST_STEPS = [{ key: "extract_mp3", label: "Make the episode audio" }] as const;
+
+/** The steps each job kind reports, in order. */
+export const JOB_STEPS: Record<JobKind, readonly { key: string; label: string }[]> = {
+  auto_edit: EDIT_STEPS,
+  make_clips: CLIP_STEPS,
+  youtube_upload: YOUTUBE_STEPS,
+  podcast_publish: PODCAST_STEPS,
+  reel_render: [{ key: "render", label: "Render the clip" }],
+};
+
+/** Clip rules (spec criterion 7). */
+export const CLIP_RULES = {
+  minSeconds: 30,
+  maxSeconds: 60,
+  /** The length a clip aims for when several would fit. */
+  idealSeconds: 45,
+  minCount: 3,
+  maxCount: 5,
+} as const;
 
 export const STEP_STATUSES = ["pending", "running", "done", "skipped", "failed"] as const;
 export const StepStatus = z.enum(STEP_STATUSES);

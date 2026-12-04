@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ClipStatus, EditStepKey, JobKind, JobStatus, SermonStatus, StepStatus } from "./domain.ts";
+import { ClipStatus, JobKind, JobStatus, SermonStatus, StepStatus } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -77,7 +77,8 @@ export const StartEditInput = z
   .refine((v) => v.startSeconds === undefined || v.endSeconds! - v.startSeconds >= 5, { message: "the sermon must be at least 5 seconds long" });
 export type StartEditInput = z.infer<typeof StartEditInput>;
 
-export const JobStep = z.object({ key: EditStepKey, status: StepStatus, detail: z.string().nullable() });
+/** `key` is one of the job kind's steps in `JOB_STEPS`. */
+export const JobStep = z.object({ key: z.string(), status: StepStatus, detail: z.string().nullable() });
 export type JobStep = z.infer<typeof JobStep>;
 
 export const JobSummary = z.object({
@@ -141,28 +142,83 @@ export const SermonDetail = SermonSummary.extend({
   report: EditReport.nullable(),
   /** The job for the current edit revision, if one was started. */
   editJob: JobSummary.nullable(),
+  /** Clips, YouTube and podcast state. Nothing in here happens without an explicit click. */
+  publishing: z.lazy(() => SermonPublishing),
 });
 export type SermonDetail = z.infer<typeof SermonDetail>;
 
-/** A clip range in seconds within the master edit. */
-export const ClipRange = z
-  .object({
-    startSeconds: z.number().nonnegative(),
-    endSeconds: z.number().positive(),
-  })
-  .refine((r) => r.endSeconds > r.startSeconds, { message: "endSeconds must be after startSeconds" })
-  .refine((r) => r.endSeconds - r.startSeconds <= 180, { message: "reels are at most 180 seconds" });
-export type ClipRange = z.infer<typeof ClipRange>;
+/** One caption on screen, in seconds from the start of the clip. */
+export const CaptionLine = z.object({ startSeconds: z.number(), endSeconds: z.number(), text: z.string() });
+export type CaptionLine = z.infer<typeof CaptionLine>;
 
 export const ClipSummary = z.object({
   id: z.string().uuid(),
   sermonId: z.string().uuid(),
   title: z.string(),
+  /** Where the clip sits in the edited sermon it was cut from. */
   startSeconds: z.number(),
   endSeconds: z.number(),
+  editRevision: z.number().int(),
   status: ClipStatus,
+  /** Why it was picked, in words a pastor can check ("Opens with a question, ends on a full sentence"). */
+  reason: z.string().nullable(),
+  captions: z.array(CaptionLine),
+  /** Bumped by each caption edit; the clip re-renders for the new revision. */
+  captionRevision: z.number().int(),
+  url: z.string().nullable(),
+  lastError: z.string().nullable(),
 });
 export type ClipSummary = z.infer<typeof ClipSummary>;
+
+/** `POST /api/sermons/:id/clips`: pick and render clips from the edit the user is looking at. */
+export const MakeClipsInput = z.object({ editRevision: z.number().int().positive() });
+export type MakeClipsInput = z.infer<typeof MakeClipsInput>;
+
+/** `PUT /api/clips/:id/captions`: new text for each caption (timings stay). */
+export const EditCaptionsInput = z.object({
+  captionRevision: z.number().int().nonnegative(),
+  texts: z.array(z.string().trim().max(80)).min(1),
+});
+export type EditCaptionsInput = z.infer<typeof EditCaptionsInput>;
+
+export const ClipsState = z.object({
+  /** The local speech-to-text this machine runs, or null: clips need it for captions. */
+  transcriber: z.string().nullable(),
+  job: JobSummary.nullable(),
+  clips: z.array(ClipSummary),
+});
+export type ClipsState = z.infer<typeof ClipsState>;
+
+export const YouTubeState = z.object({
+  /** Client id and secret are set in the environment. */
+  configured: z.boolean(),
+  /** The redirect URI to register in the Google Cloud console. */
+  redirectUri: z.string().nullable(),
+  channel: z.object({ id: z.string(), title: z.string() }).nullable(),
+  job: JobSummary.nullable(),
+  video: z.object({ id: z.string(), url: z.string(), title: z.string(), privacy: z.literal("private") }).nullable(),
+});
+export type YouTubeState = z.infer<typeof YouTubeState>;
+
+export const PublishYouTubeInput = z.object({
+  editRevision: z.number().int().positive(),
+  title: z.string().trim().min(1).max(100),
+  description: z.string().max(5000).default(""),
+});
+export type PublishYouTubeInput = z.infer<typeof PublishYouTubeInput>;
+
+export const PodcastState = z.object({
+  feedUrl: z.string(),
+  job: JobSummary.nullable(),
+  episode: z.object({ title: z.string(), audioUrl: z.string(), publishedAt: z.string(), editRevision: z.number().int() }).nullable(),
+});
+export type PodcastState = z.infer<typeof PodcastState>;
+
+export const PublishPodcastInput = z.object({ editRevision: z.number().int().positive() });
+export type PublishPodcastInput = z.infer<typeof PublishPodcastInput>;
+
+export const SermonPublishing = z.object({ clips: ClipsState, youtube: YouTubeState, podcast: PodcastState });
+export type SermonPublishing = z.infer<typeof SermonPublishing>;
 
 export const ApiError = z.object({ error: z.string(), details: z.unknown().optional() });
 export type ApiError = z.infer<typeof ApiError>;
