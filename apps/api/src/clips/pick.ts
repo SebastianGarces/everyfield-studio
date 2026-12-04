@@ -1,22 +1,11 @@
-import { CLIP_RULES } from "@studio/shared";
+import { CLIP_RULES, ENDS_SENTENCE, LEAD_IN_SECONDS, type Sentence, TAIL_SECONDS, toSentences, type Word } from "@studio/shared";
+
+export { MAX_SENTENCE_SECONDS, type Sentence, toSentences, type Word } from "@studio/shared";
 
 /**
  * Picks the clips a pastor would post: 30–60 s stretches that start on a strong opening line and end on a
  * finished sentence. Pure: words in, ranked windows out.
  */
-
-export interface Word {
-  startSeconds: number;
-  endSeconds: number;
-  text: string;
-}
-
-export interface Sentence {
-  words: Word[];
-  startSeconds: number;
-  endSeconds: number;
-  text: string;
-}
 
 export interface Candidate {
   startSeconds: number;
@@ -26,52 +15,6 @@ export interface Candidate {
   /** Short reasons, best first, e.g. ["Opens with a question", "Ends on a full sentence"]. */
   reasons: string[];
   openingLine: string;
-}
-
-const ENDS_SENTENCE = /[.!?]["'”’)\]]*$/;
-/** A pause this long ends a sentence even if the transcriber left out the full stop. */
-const SENTENCE_GAP_SECONDS = 0.9;
-
-/**
- * A "sentence" longer than this was split by neither punctuation nor a long pause (whisper sometimes drops
- * punctuation for a stretch). It is cut at its largest internal pause, again until every piece fits, so a
- * fast talker still gives 30–60 s windows.
- */
-export const MAX_SENTENCE_SECONDS = 20;
-
-export function toSentences(words: Word[], maxSentenceSeconds = MAX_SENTENCE_SECONDS): Sentence[] {
-  return punctuatedSentences(words).flatMap((s) => splitLong(s, maxSentenceSeconds));
-}
-
-function sentenceOf(words: Word[]): Sentence {
-  return { words, startSeconds: words[0]!.startSeconds, endSeconds: words.at(-1)!.endSeconds, text: words.map((w) => w.text.trim()).join(" ") };
-}
-
-function splitLong(s: Sentence, max: number): Sentence[] {
-  if (s.endSeconds - s.startSeconds <= max || s.words.length < 2) return [s];
-  let at = 1;
-  let widest = -Infinity;
-  for (let i = 1; i < s.words.length; i++) {
-    const gap = s.words[i]!.startSeconds - s.words[i - 1]!.endSeconds;
-    if (gap > widest) [widest, at] = [gap, i];
-  }
-  return [...splitLong(sentenceOf(s.words.slice(0, at)), max), ...splitLong(sentenceOf(s.words.slice(at)), max)];
-}
-
-function punctuatedSentences(words: Word[]): Sentence[] {
-  const out: Sentence[] = [];
-  let cur: Word[] = [];
-  const flush = () => {
-    if (!cur.length) return;
-    out.push(sentenceOf(cur));
-    cur = [];
-  };
-  words.forEach((w, i) => {
-    cur.push(w);
-    const next = words[i + 1];
-    if (ENDS_SENTENCE.test(w.text.trim()) || !next || next.startSeconds - w.endSeconds >= SENTENCE_GAP_SECONDS) flush();
-  });
-  return out;
 }
 
 const norm = (w: string) => w.toLowerCase().replace(/[^a-z']/g, "");
@@ -102,9 +45,8 @@ export interface PickOptions {
   spacingSeconds?: number;
 }
 
-/** Padding around the words so a clip never clips the first consonant or the last breath of a sentence. */
-const LEAD_IN = 0.15;
-const TAIL = 0.35;
+const LEAD_IN = LEAD_IN_SECONDS;
+const TAIL = TAIL_SECONDS;
 
 export function scoreWindow(sentences: Sentence[], nextWordStart: number | null, prevWordEnd: number | null): Omit<Candidate, "startSeconds" | "endSeconds"> {
   const words = sentences.flatMap((s) => s.words);

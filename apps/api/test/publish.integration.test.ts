@@ -7,7 +7,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { churches, churchSettings, processingJobs, youtubeConnections } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
-import type { ClipSummary, SermonDetail } from "@studio/shared";
+import type { ClipSummary, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -145,7 +145,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
   };
 
   test(
-    "AC:CLIPS-7 AC:CAPTION-8 AC:YOUTUBE-5 AC:PODCAST-6 make clips, fix a caption, publish to YouTube and the podcast, each only on click",
+    "AC:CLIPS-7 AC:CAPTION-8 AC:CLIP-TRIM-1 AC:YOUTUBE-5 AC:PODCAST-6 make clips, fix a caption, trim a clip, publish to YouTube and the podcast, each only on click",
     async () => {
       const [church] = await db.insert(churches).values({ name: "Vertical Test Church", slug: "vertical-test" }).returning();
       await db.insert(churchSettings).values({ churchId: church!.id });
@@ -219,6 +219,25 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(after.captions[0]!.text).toBe("MICAH SAYS");
       expect(after.url).not.toBe(first.url);
       expect((await call(first.url!)).status).toBe(404); // the old render is replaced
+
+      // ── Trim: the editor reads the transcript and waveform, then a save re-renders once at the new range ──
+      const transcript = (await (await call(`/api/sermons/${id}/transcript?revision=${d.editRevision}`)).json()) as TranscriptResponse;
+      expect(transcript.words.length).toBeGreaterThan(50);
+      const wave = (await (await call(`/api/sermons/${id}/waveform?revision=${d.editRevision}`)).json()) as WaveformResponse;
+      expect(Buffer.from(wave.peaks, "base64").length).toBeCloseTo(d.durationSeconds! * wave.peaksPerSecond, -2);
+      expect(after.framing).not.toBeNull();
+      const tooShort = await send("PUT", `/api/clips/${first.id}/window`, { captionRevision: 1, startSeconds: after.startSeconds, endSeconds: after.startSeconds + 10 });
+      expect(tooShort.status).toBe(422);
+      const window = { startSeconds: after.startSeconds + 2, endSeconds: after.startSeconds + 32 };
+      expect((await send("PUT", `/api/clips/${first.id}/window`, { captionRevision: 1, ...window })).status).toBe(202);
+      const trimTwice = await send("PUT", `/api/clips/${first.id}/window`, { captionRevision: 1, ...window }); // double click
+      expect(((await trimTwice.json()) as ClipSummary).captionRevision).toBe(2);
+      expect(await work()).toBe(1);
+      const trimmed = (await detail(id)).publishing.clips.clips.find((c) => c.id === first.id)!;
+      expect(trimmed).toMatchObject({ status: "ready", captionRevision: 2, ...window, framing: after.framing, cropX: after.cropX });
+      expect(trimmed.captions.at(-1)!.endSeconds).toBeLessThanOrEqual(30);
+      const trimmedFile = await probe(storage.pathFor(decodeURIComponent(trimmed.url!.slice(7))));
+      expect(trimmedFile.durationSeconds).toBeCloseTo(30, 0);
 
       // ── Criterion 5: YouTube ──
       const connect = await call(`/api/youtube/connect?churchId=${church!.id}&returnTo=${encodeURIComponent(`/sermons/${id}`)}`);

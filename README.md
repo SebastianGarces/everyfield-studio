@@ -51,6 +51,9 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   ggml model (e.g. `ggml-base.en.bin`) in the shell that starts the app. Without it, sermon boundaries come from the
   audio alone and the sermon page says "Check the start". A failing transcriber falls back to audio only.
 - **Clips** need the same whisper.cpp model for their captions (word times from `-ml 1 -sow`; `-dtw` was measured later, see `transcriber.ts`).
+  **Trim** on a clip previews a new start and end live from the edited master (the clip's 9:16 crop as CSS, the
+  captions it will get) on a zoomable timeline; only Save renders. It reads the words Make clips cached, so it needs
+  no transcriber of its own.
 - **Podcast feed:** the API serves the feed, its episode MP3s and its cover on a second listener,
   `STUDIO_PUBLIC_PORT` (default 3002), and nothing else (`/api` and `/media` answer 404 there). Point the tunnel at
   that port, never at the API (3001) or the web app (3000), which both listen on localhost only and have no sign-in.

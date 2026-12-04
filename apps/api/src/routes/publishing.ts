@@ -1,20 +1,26 @@
 import { churches, type Clip, clips, type Db, processingJobs, type Sermon, sermons, youtubeConnections, churchSettings } from "@studio/db";
 import {
+  captionLines,
+  checkWindow,
   type ClipSummary,
   EditCaptionsInput,
   MakeClipsInput,
   PublishYouTubeInput,
   type SermonPublishing,
+  TrimClipInput,
+  trimBounds,
+  type Word,
 } from "@studio/shared";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { displayText } from "../clips/captions.ts";
 import type { TranscriberSource } from "../edit/transcriber.ts";
 import { error, json, readJson } from "../http.ts";
-import { enqueueReel, type MakeClipsPayload } from "../jobs/handlers/make-clips.ts";
+import { enqueueReel, type MakeClipsPayload, wordsKey } from "../jobs/handlers/make-clips.ts";
 import type { YouTubeUploadPayload } from "../jobs/handlers/youtube-upload.ts";
 import { enqueueOrRetry } from "../jobs/queue.ts";
 import { pendingSteps } from "../jobs/steps.ts";
-import type { MediaStorage } from "../media/storage.ts";
+import { run } from "../media/ffmpeg.ts";
+import { type MediaStorage, sermonKey } from "../media/storage.ts";
 import { authorizeUrl, exchangeCode, myChannel, signState, verifyState, watchUrl, YOUTUBE_RECONNECT_MESSAGE, type YouTubeApi } from "../youtube/google.ts";
 import { feedUrl, podcastJobKey } from "./podcast.ts";
 import { mediaPath, toJobSummary } from "./sermons.ts";
@@ -47,6 +53,8 @@ export function toClipSummary(c: Clip): ClipSummary {
     captionRevision: c.captionRevision,
     url,
     lastError: c.lastError,
+    framing: c.framing,
+    cropX: c.cropX,
   };
 }
 
@@ -170,6 +178,108 @@ export async function editCaptions(db: Db, clipId: string, req: Request): Promis
     return json(toClipSummary(next!), { status: 202 });
   });
   return out;
+}
+
+/**
+ * `PUT /api/clips/:id/window`: the Save in the trim editor. A new start and end, captions rebuilt from the
+ * transcript for the new range, then one re-render (same framing, so it matches the live preview). Guarded by
+ * `captionRevision`: a double click or a stale tab gets the render already started.
+ */
+export async function trimClip(db: Db, storage: MediaStorage, clipId: string, req: Request): Promise<Response> {
+  const input = await readJson(req, TrimClipInput);
+  if (!input.ok) return input.response;
+  return db.transaction(async (tx) => {
+    const [c] = await tx.select().from(clips).where(eq(clips.id, clipId)).for("update");
+    if (!c) return error(404, "clip not found");
+    if (c.captionRevision !== input.data.captionRevision) return json(toClipSummary(c));
+    const [s] = await tx.select().from(sermons).where(eq(sermons.id, c.sermonId));
+    if (!s || s.editRevision !== c.editRevision || s.durationSeconds == null) {
+      return error(409, "This clip was cut from an earlier edit of the sermon. Make clips again to change it.");
+    }
+    const window = { startSeconds: input.data.startSeconds, endSeconds: input.data.endSeconds };
+    const problem = checkWindow(window, trimBounds(s.durationSeconds, s.editReport?.openingClipSeconds ?? null, s.editReport?.closingClipSeconds ?? null));
+    if (problem) return error(422, problem);
+    if (Math.abs(window.startSeconds - c.startSeconds) < 0.001 && Math.abs(window.endSeconds - c.endSeconds) < 0.001) return json(toClipSummary(c));
+    const key = wordsKey(s.churchId, s.id, c.editRevision);
+    if (!(await storage.exists(key))) return error(409, "The transcript for this edit is gone. Make clips again.");
+    const { words } = (await storage.file(key).json()) as { words: Word[] };
+    const [next] = await tx
+      .update(clips)
+      .set({
+        ...window,
+        captions: captionLines(words, window.startSeconds, window.endSeconds),
+        captionRevision: c.captionRevision + 1,
+        status: "pending",
+        lastError: null,
+      })
+      .where(eq(clips.id, c.id))
+      .returning();
+    await enqueueReel(tx, next!);
+    return json(toClipSummary(next!), { status: 202 });
+  });
+}
+
+async function sermonAtRevision(db: Db, sermonId: string, url: URL): Promise<Sermon | Response> {
+  const [s] = await db.select().from(sermons).where(eq(sermons.id, sermonId));
+  if (!s) return error(404, "sermon not found");
+  const revision = Number(url.searchParams.get("revision") ?? s.editRevision);
+  if (!Number.isInteger(revision) || revision < 1) return error(400, "revision must be a positive integer");
+  return { ...s, editRevision: revision };
+}
+
+/** `GET /api/sermons/:id/transcript?revision=N`: the words Make clips found, for the trim editor. */
+export async function transcriptRoute(db: Db, storage: MediaStorage, sermonId: string, url: URL): Promise<Response> {
+  const s = await sermonAtRevision(db, sermonId, url);
+  if (s instanceof Response) return s;
+  const key = wordsKey(s.churchId, s.id, s.editRevision);
+  if (!(await storage.exists(key))) return error(404, "No transcript for this edit yet. Make clips first.");
+  const cached = (await storage.file(key).json()) as { transcriber: string; words: Word[] };
+  return json({ revision: s.editRevision, transcriber: cached.transcriber, words: cached.words }, { headers: { "cache-control": "private, max-age=3600" } });
+}
+
+export const WAVEFORM_PEAKS_PER_SECOND = 50;
+const WAVEFORM_SAMPLE_RATE = 4000;
+
+/** Peak level (0–255) per 1/`peaksPerSecond` s of mono 16-bit samples. */
+export function waveformPeaks(samples: Int16Array, sampleRate: number, peaksPerSecond: number): Uint8Array {
+  const per = Math.max(1, Math.round(sampleRate / peaksPerSecond));
+  const out = new Uint8Array(Math.ceil(samples.length / per));
+  for (let i = 0; i < out.length; i++) {
+    let peak = 0;
+    const end = Math.min(samples.length, (i + 1) * per);
+    for (let j = i * per; j < end; j++) peak = Math.max(peak, Math.abs(samples[j]!));
+    out[i] = Math.min(255, Math.round((peak / 32768) * 255));
+  }
+  return out;
+}
+
+/**
+ * `GET /api/sermons/:id/waveform?revision=N`: the master's loudness for the trim timeline. Decoded once per
+ * edit revision (a few seconds for a 45 minute sermon) and cached next to the master.
+ */
+export async function waveformRoute(db: Db, storage: MediaStorage, sermonId: string, url: URL): Promise<Response> {
+  const s = await sermonAtRevision(db, sermonId, url);
+  if (s instanceof Response) return s;
+  const master = `master-r${s.editRevision}.mp4`;
+  const masterKey = sermonKey(s.churchId, s.id, master);
+  if (!(await storage.exists(masterKey))) return error(404, "No edited sermon for this revision.");
+  const key = sermonKey(s.churchId, s.id, `work/peaks-r${s.editRevision}-${WAVEFORM_PEAKS_PER_SECOND}.bin`);
+  if (!(await storage.exists(key))) {
+    const pcmKey = sermonKey(s.churchId, s.id, `work/peaks-r${s.editRevision}-${crypto.randomUUID()}.pcm`);
+    const pcm = await storage.prepareWrite(pcmKey);
+    try {
+      await run("ffmpeg", ["-y", "-i", storage.pathFor(masterKey), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", String(WAVEFORM_SAMPLE_RATE), "-f", "s16le", "-c:a", "pcm_s16le", pcm]);
+      const bytes = await Bun.file(pcm).arrayBuffer();
+      await storage.write(key, waveformPeaks(new Int16Array(bytes, 0, bytes.byteLength >> 1), WAVEFORM_SAMPLE_RATE, WAVEFORM_PEAKS_PER_SECOND));
+    } finally {
+      await storage.remove(pcmKey);
+    }
+  }
+  const peaks = new Uint8Array(await storage.file(key).arrayBuffer());
+  return json(
+    { revision: s.editRevision, peaksPerSecond: WAVEFORM_PEAKS_PER_SECOND, peaks: Buffer.from(peaks).toString("base64") },
+    { headers: { "cache-control": "private, max-age=3600" } },
+  );
 }
 
 // ── YouTube ──

@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { editCaptions, makeClips, publishPodcast, publishYouTube, removeClip, sermonQuery, youtubeConnectHref } from "../lib/api";
 import { formatPreachedOn, formatTimestamp } from "../lib/format";
+import { ClipTrimEditor } from "./clip-trim";
 
 const isRunning = (j: JobSummary | null) => j != null && (j.status === "queued" || j.status === "running");
 
@@ -229,6 +230,8 @@ function ClipsCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
   const earlier = c.clips.filter((x) => x.editRevision !== s.editRevision);
   const running = isRunning(c.job);
   const made = c.job?.status === "succeeded";
+  const [trimmingId, setTrimmingId] = useState<string | null>(null);
+  const trimming = current.find((x) => x.id === trimmingId && x.status !== "pending" && x.status !== "rendering") ?? null;
 
   return (
     <Card id="clips-card" title="Vertical clips">
@@ -258,7 +261,8 @@ function ClipsCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
       )}
       <ErrorNote error={make.error} />
       {made && current.length === 0 && <p className="text-sm text-muted">You removed every clip from this edit.</p>}
-      {current.length > 0 && <ClipGrid clips={current} sermonId={s.id} />}
+      {current.length > 0 && <ClipGrid clips={current} sermonId={s.id} trimmingId={trimming?.id ?? null} onTrim={setTrimmingId} />}
+      {trimming && <ClipTrimEditor key={`${trimming.id}-${trimming.captionRevision}`} clip={trimming} sermon={s} onClose={() => setTrimmingId(null)} />}
       {earlier.length > 0 && (
         <details className="text-sm">
           <summary className="cursor-pointer text-muted hover:text-ink">Clips from an earlier edit ({earlier.length})</summary>
@@ -271,11 +275,31 @@ function ClipsCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
   );
 }
 
-function ClipGrid({ clips, sermonId, readOnly = false }: { clips: ClipSummary[]; sermonId: string; readOnly?: boolean }) {
+function ClipGrid({
+  clips,
+  sermonId,
+  readOnly = false,
+  trimmingId = null,
+  onTrim,
+}: {
+  clips: ClipSummary[];
+  sermonId: string;
+  readOnly?: boolean;
+  trimmingId?: string | null;
+  onTrim?: (id: string | null) => void;
+}) {
   return (
     <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="clip-grid">
       {clips.map((clip, i) => (
-        <ClipCard key={clip.id} clip={clip} index={i} sermonId={sermonId} readOnly={readOnly} />
+        <ClipCard
+          key={clip.id}
+          clip={clip}
+          index={i}
+          sermonId={sermonId}
+          readOnly={readOnly}
+          trimming={trimmingId === clip.id}
+          onTrim={onTrim ? () => onTrim(trimmingId === clip.id ? null : clip.id) : undefined}
+        />
       ))}
     </ul>
   );
@@ -288,7 +312,21 @@ const slug = (s: string) =>
     .replace(/^-|-$/g, "")
     .slice(0, 40) || "clip";
 
-function ClipCard({ clip, index, sermonId, readOnly }: { clip: ClipSummary; index: number; sermonId: string; readOnly: boolean }) {
+function ClipCard({
+  clip,
+  index,
+  sermonId,
+  readOnly,
+  trimming,
+  onTrim,
+}: {
+  clip: ClipSummary;
+  index: number;
+  sermonId: string;
+  readOnly: boolean;
+  trimming: boolean;
+  onTrim?: () => void;
+}) {
   const refresh = useRefresh(sermonId);
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -325,6 +363,11 @@ function ClipCard({ clip, index, sermonId, readOnly }: { clip: ClipSummary; inde
         {!readOnly && !rendering && (
           <button type="button" className="btn-secondary" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>
             {editing ? "Close captions" : "Edit captions"}
+          </button>
+        )}
+        {!readOnly && !rendering && onTrim && (
+          <button type="button" className="btn-secondary" onClick={onTrim} aria-expanded={trimming} data-testid="clip-trim">
+            {trimming ? "Close trim" : "Trim"}
           </button>
         )}
         {confirming ? (

@@ -11,7 +11,10 @@ import {
   SermonListResponse,
   SermonSummary,
   type StartEditInput,
+  TranscriptResponse,
+  type TrimClipInput,
   UploadResult,
+  WaveformResponse,
 } from "@studio/shared";
 import { queryOptions } from "@tanstack/react-query";
 import { createIsomorphicFn } from "@tanstack/react-start";
@@ -115,6 +118,30 @@ export async function removeClip(clipId: string) {
 export function editCaptions(clipId: string, captionRevision: number, texts: string[]) {
   return request(`/api/clips/${clipId}/captions`, ClipSummary, { method: "PUT", body: JSON.stringify({ captionRevision, texts }) });
 }
+
+/** Save a new start and end: captions are rebuilt from the transcript and the clip renders again. */
+export function trimClip(clipId: string, input: TrimClipInput) {
+  return request(`/api/clips/${clipId}/window`, ClipSummary, { method: "PUT", body: JSON.stringify(input) });
+}
+
+/** The words of one edit revision: they never change, so they are fetched once. */
+export const transcriptQuery = (sermonId: string, revision: number) =>
+  queryOptions({
+    queryKey: ["studio", "transcript", sermonId, revision],
+    queryFn: () => request(`/api/sermons/${sermonId}/transcript?revision=${revision}`, TranscriptResponse, { signal: AbortSignal.timeout(30_000) }),
+    staleTime: Infinity,
+  });
+
+/** Loudness peaks of one edit revision's master, decoded to bytes. The first request decodes the audio (a few seconds). */
+export const waveformQuery = (sermonId: string, revision: number) =>
+  queryOptions({
+    queryKey: ["studio", "waveform", sermonId, revision],
+    queryFn: async () => {
+      const r = await request(`/api/sermons/${sermonId}/waveform?revision=${revision}`, WaveformResponse, { signal: AbortSignal.timeout(120_000) });
+      return { peaksPerSecond: r.peaksPerSecond, peaks: Uint8Array.from(atob(r.peaks), (c) => c.charCodeAt(0)) };
+    },
+    staleTime: Infinity,
+  });
 
 export function publishYouTube(sermonId: string, input: { editRevision: number; title: string; description: string }) {
   return request(`/api/sermons/${sermonId}/youtube`, JobResponse, { method: "POST", body: JSON.stringify(input) });

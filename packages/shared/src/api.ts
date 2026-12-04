@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus } from "./domain.ts";
+import { CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -214,6 +214,9 @@ export const ClipSummary = z.object({
   captionRevision: z.number().int(),
   url: z.string().nullable(),
   lastError: z.string().nullable(),
+  /** The 9:16 framing kept for every render of this clip: a crop at `cropX` source pixels, or `fit`. Null until the first render finds it. */
+  framing: z.enum(CLIP_FRAMINGS).nullable(),
+  cropX: z.number().nullable(),
 });
 export type ClipSummary = z.infer<typeof ClipSummary>;
 
@@ -227,6 +230,30 @@ export const EditCaptionsInput = z.object({
   texts: z.array(z.string().trim().max(80)).min(1),
 });
 export type EditCaptionsInput = z.infer<typeof EditCaptionsInput>;
+
+/**
+ * `PUT /api/clips/:id/window`: a new start and end in the edited sermon. Captions are rebuilt from the transcript
+ * and the clip renders again. Guarded by `captionRevision` like a caption edit.
+ */
+export const TrimClipInput = z.object({
+  captionRevision: z.number().int().nonnegative(),
+  startSeconds: z.number().nonnegative(),
+  endSeconds: z.number().positive(),
+});
+export type TrimClipInput = z.infer<typeof TrimClipInput>;
+
+export const TranscriptWord = z.object({ startSeconds: z.number(), endSeconds: z.number(), text: z.string() });
+
+/** `GET /api/sermons/:id/transcript?revision=N`: the word timings Make clips found for that edit. */
+export const TranscriptResponse = z.object({ revision: z.number().int(), transcriber: z.string(), words: z.array(TranscriptWord) });
+export type TranscriptResponse = z.infer<typeof TranscriptResponse>;
+
+/**
+ * `GET /api/sermons/:id/waveform?revision=N`: loudness peaks of the edited master for the trim timeline,
+ * `peaksPerSecond` values from 0 to 255, base64 encoded.
+ */
+export const WaveformResponse = z.object({ revision: z.number().int(), peaksPerSecond: z.number().int().positive(), peaks: z.string() });
+export type WaveformResponse = z.infer<typeof WaveformResponse>;
 
 export const ClipsState = z.object({
   /** The local speech-to-text this machine runs, or null: clips need it for captions. */

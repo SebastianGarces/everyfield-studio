@@ -1,4 +1,6 @@
-import type { ClipFraming } from "@studio/shared";
+import { type ClipFraming, cropWidth } from "@studio/shared";
+
+export { cropWidth };
 import { spawnTracked } from "../media/children.ts";
 
 /**
@@ -122,10 +124,6 @@ export function bestWindow(cols: Float64Array, windowCols: number): number | nul
   return Math.min(Math.max(centroid - win / 2, 0), w - win);
 }
 
-/** Crop width for a 9:16 window of a frame `height` tall (even, as x264 needs). */
-export function cropWidth(width: number, height: number): number {
-  return Math.min(width, Math.round((height * 9) / 16 / 2) * 2);
-}
 
 /** Read grey frames of [start, start+duration) at 4 fps and choose the clip's framing (crop x in source pixels). */
 export async function findFraming(
