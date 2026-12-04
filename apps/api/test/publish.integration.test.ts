@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
 import { createPublicApp } from "../src/public.ts";
+import type { ClipJudge } from "../src/clips/judge.ts";
 import type { Transcriber, TranscriptSegment } from "../src/edit/transcriber.ts";
 import { handlers } from "../src/jobs/handlers/index.ts";
 import { runOnce } from "../src/jobs/worker.ts";
@@ -121,6 +122,23 @@ function fakeTranscriber(): Transcriber {
   };
 }
 
+/** Stands in for the AI judge: takes runs of whole sentences of 32+ s, one sentence apart, and titles them. */
+function fakeJudge(): ClipJudge {
+  return {
+    name: "test judge",
+    async judge({ sentences }) {
+      const clips: Record<string, unknown>[] = [];
+      for (let i = 0, j = 0; j < sentences.length && clips.length < 3; j++) {
+        if (sentences[j]!.endSeconds - sentences[i]!.startSeconds < 32) continue;
+        const n: number = clips.length + 1;
+        clips.push({ firstSentence: i, lastSentence: j, standalone: 4, punch: 4, hook: 4, ending: 4, noDanglingReferences: 4, reason: `Judge reason ${n}.`, title: `Judge pick ${n}` });
+        i = j += 2;
+      }
+      return { clips };
+    },
+  };
+}
+
 const google = fakeGoogle();
 afterAll(async () => {
   google.stop();
@@ -140,7 +158,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
   const detail = async (id: string) => (await (await call(`/api/sermons/${id}`)).json()) as SermonDetail;
   const work = async () => {
     let n = 0;
-    while (await runOnce(db, storage, handlers, "test-worker", { youtube: google.api, transcriber })) n++;
+    while (await runOnce(db, storage, handlers, "test-worker", { youtube: google.api, transcriber, clipJudge: async () => fakeJudge() })) n++;
     return n;
   };
 
@@ -177,6 +195,9 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const clips = d.publishing.clips.clips;
       expect(clips.length).toBeGreaterThanOrEqual(3);
       expect(clips.length).toBeLessThanOrEqual(5);
+      // The AI judge chose them: its titles and reasons are what the pastor sees, and the step says so.
+      expect(clips.map((c) => [c.title, c.reason])).toEqual([1, 2, 3].map((n) => [`Judge pick ${n}`, `Judge reason ${n}.`]));
+      expect(d.publishing.clips.job?.steps.find((s) => s.key === "pick_moments")?.detail).toMatch(/^3 clips, .*\. Chosen by AI judge, test judge$/);
       for (const c of clips) {
         expect(c.status).toBe("ready");
         expect(c.captions.length).toBeGreaterThan(5);

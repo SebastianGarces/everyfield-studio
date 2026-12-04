@@ -2,7 +2,8 @@ import { clips, type Db, type DbTx, sermons } from "@studio/db";
 import { CLIP_RULES } from "@studio/shared";
 import { and, eq } from "drizzle-orm";
 import { captionLines } from "../../clips/captions.ts";
-import { clipTitle, pickClips, type Word } from "../../clips/pick.ts";
+import { chooseClips } from "../../clips/judge.ts";
+import type { Word } from "../../clips/pick.ts";
 import { extractAudioArgs, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
 import { enqueueJob } from "../queue.ts";
@@ -31,14 +32,16 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
 }
 
 /**
- * Make clips (spec criterion 7): transcribe the edited sermon word by word, pick 3–5 moments of 30–60 s that
- * open on a strong line and end on a full sentence, save them with their captions and queue one render each.
+ * Make clips (spec criterion 7): transcribe the edited sermon word by word, pick 3–5 moments of 30–60 s on
+ * sentence edges, save them with their captions and queue one render each. The AI judge (when on) chooses the
+ * moments and writes each one's title and reason; when it is off or fails, the rule-based picker does.
  *
  * Safe to run twice: the transcript is cached per edit revision, and clip rows are inserted only if this
- * revision has none yet (in one transaction with their render jobs), so a retry never doubles the clips.
+ * revision has none yet (in one transaction with their render jobs), so a retry never doubles the clips. A retry
+ * after the clips were saved does not ask the judge again.
  */
 export const makeClips: JobKindHandler = {
-  async run(job, { db, storage, step, signal, transcriber: findTranscriber }) {
+  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, clipJudge: findJudge }) {
     const payload = job.payload as unknown as MakeClipsPayload;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
     if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
@@ -74,8 +77,22 @@ export const makeClips: JobKindHandler = {
     // Only the sermon: not the opening or closing clip around it.
     const opening = sermon.editReport?.openingClipSeconds ?? 0;
     const closing = sermon.editReport?.closingClipSeconds ?? 0;
-    const picked = pickClips(words, { withinStartSeconds: opening, withinEndSeconds: (sermon.durationSeconds ?? 0) - closing });
-    if (picked.length === 0) {
+    const range = { withinStartSeconds: opening, withinEndSeconds: (sermon.durationSeconds ?? 0) - closing };
+    const saved = await db
+      .select({ id: clips.id })
+      .from(clips)
+      .where(and(eq(clips.sermonId, sermon.id), eq(clips.editRevision, payload.editRevision)))
+      .limit(1);
+    const judge = saved.length ? null : await findJudge();
+    if (judge) await step("pick_moments", "running", `Reading the transcript with the AI judge (${judge.name})`);
+    const chosen = await chooseClips(words, judge, {
+      ...range,
+      signal,
+      onError: (err) => log("clip judge failed; using rule picks", { error: err instanceof Error ? err.message : String(err) }),
+    });
+    if (chosen.problems.length) log("clip judge answers had problems", { problems: chosen.problems, by: chosen.by });
+    const picked = chosen.picks;
+    if (picked.length === 0 && !saved.length) {
       throw new NonRetryableError(`No ${CLIP_RULES.minSeconds}–${CLIP_RULES.maxSeconds} second stretch of speech that starts and ends on a full sentence was found.`);
     }
 
@@ -92,12 +109,12 @@ export const makeClips: JobKindHandler = {
             .values(
               picked.map((c) => ({
                 sermonId: sermon.id,
-                title: clipTitle(c.openingLine),
+                title: c.title,
                 startSeconds: c.startSeconds,
                 endSeconds: c.endSeconds,
                 editRevision: payload.editRevision,
                 score: c.score,
-                reason: c.reasons.join(", ") || null,
+                reason: c.why,
                 captions: captionLines(words, c.startSeconds, c.endSeconds),
               })),
             )
@@ -105,8 +122,16 @@ export const makeClips: JobKindHandler = {
       for (const r of rows) if (r.status === "pending") await enqueueReel(tx, r);
       return rows;
     });
-    const detail = `${made.length} clips, ${made.map((c) => `${Math.round(c.endSeconds - c.startSeconds)} s`).join(", ")}`;
+    const lengths = `${made.length} clips, ${made.map((c) => `${Math.round(c.endSeconds - c.startSeconds)} s`).join(", ")}`;
+    const detail = chosen.note ? `${lengths}. ${capitalize(chosen.note)}` : lengths;
     await step("pick_moments", "done", detail);
-    return { clips: made.map((c) => ({ id: c.id, start: c.startSeconds, end: c.endSeconds, score: c.score, reason: c.reason })) };
+    return {
+      pickedBy: saved.length ? "earlier run" : chosen.by,
+      judgeNote: chosen.note,
+      judgeAttempts: chosen.attempts,
+      clips: made.map((c) => ({ id: c.id, start: c.startSeconds, end: c.endSeconds, score: c.score, title: c.title, reason: c.reason })),
+    };
   },
 };
+
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

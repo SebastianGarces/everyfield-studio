@@ -162,6 +162,7 @@ export const clips = pgTable(
     editRevision: integer("edit_revision").notNull().default(0),
     /** Why the picker chose it, shown to the pastor. */
     reason: text("reason"),
+    /** The rule picker's score, or the AI judge's rubric total (5–25) when the judge chose the clip. */
     score: doublePrecision("score"),
     /** Caption lines, timed from the clip start. Text is editable; timings come from the transcript. */
     captions: jsonb("captions").$type<CaptionLine[]>().notNull().default([]),

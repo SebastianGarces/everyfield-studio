@@ -232,6 +232,8 @@ function ClipsCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
   const made = c.job?.status === "succeeded";
   const [trimmingId, setTrimmingId] = useState<string | null>(null);
   const trimming = current.find((x) => x.id === trimmingId && x.status !== "pending" && x.status !== "rendering") ?? null;
+  // Who chose the clips: "… Chosen by AI judge, …" or "… AI judge unavailable (…), so the rules picked".
+  const pickedBy = made ? c.job?.steps.find((x) => x.key === "pick_moments")?.detail : null;
 
   return (
     <Card id="clips-card" title="Vertical clips">
@@ -261,6 +263,11 @@ function ClipsCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
       )}
       <ErrorNote error={make.error} />
       {made && current.length === 0 && <p className="text-sm text-muted">You removed every clip from this edit.</p>}
+      {current.length > 0 && pickedBy && (
+        <p className="text-xs text-muted" data-testid="clips-picked-by">
+          {pickedBy}
+        </p>
+      )}
       {current.length > 0 && <ClipGrid clips={current} sermonId={s.id} trimmingId={trimming?.id ?? null} onTrim={setTrimmingId} />}
       {trimming && <ClipTrimEditor key={`${trimming.id}-${trimming.captionRevision}`} clip={trimming} sermon={s} onClose={() => setTrimmingId(null)} />}
       {earlier.length > 0 && (

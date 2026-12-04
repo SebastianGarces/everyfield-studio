@@ -1,5 +1,6 @@
 import type { Db, ProcessingJob } from "@studio/db";
 import type { JobKind, StepStatus } from "@studio/shared";
+import type { ClipJudgeSource } from "../clips/judge.ts";
 import type { TranscriberSource } from "../edit/transcriber.ts";
 import type { YouTubeApi } from "../youtube/google.ts";
 import type { MediaStorage } from "../media/storage.ts";
@@ -12,6 +13,8 @@ export interface JobContext {
   youtube: YouTubeApi | null;
   /** Speech-to-text for clip captions (the local whisper.cpp unless a test supplies one). */
   transcriber: TranscriberSource;
+  /** The AI judge that chooses clips (null when off: the rules pick). The local Claude CLI unless a test supplies one. */
+  clipJudge: ClipJudgeSource;
   /** Record a step's status on the job row (the UI polls it). Progress-only updates are throttled. */
   step: (key: string, status: StepStatus, detail?: string | null) => Promise<void>;
   /** Aborted when the worker shuts down: pass it to every child process so none outlives the job. */

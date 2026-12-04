@@ -54,6 +54,13 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   **Trim** on a clip previews a new start and end live from the edited master (the clip's 9:16 crop as CSS, the
   captions it will get) on a zoomable timeline; only Save renders. It reads the words Make clips cached, so it needs
   no transcriber of its own.
+- **AI clip judge (optional):** set `STUDIO_CLIP_JUDGE=claude` and the worker asks the local Claude Code CLI
+  (`claude -p`, your signed-in subscription; `ANTHROPIC_API_KEY` is never passed to it) to read the transcript and
+  choose the 3–5 clips, with a title and a one-line reason each. Code checks every clip (30–60 s, whole sentences, no
+  overlap, no swear words) and asks once more with the problems; if the judge still fails, times out or the CLI is
+  missing, the rule picker chooses and the job step says "AI judge unavailable". `STUDIO_CLIP_JUDGE_MODEL` (default
+  `haiku`), `STUDIO_CLAUDE_BIN`, `STUDIO_CLIP_JUDGE_TIMEOUT_SECONDS` (default 180). Compare judge and rule picks on a
+  cached transcript with `bun apps/api/scripts/clip-judge-eval.ts <words-rN.json> [--model=sonnet] [--markdown=out.md]`.
 - **Podcast feed:** the API serves the feed, its episode MP3s and its cover on a second listener,
   `STUDIO_PUBLIC_PORT` (default 3002), and nothing else (`/api` and `/media` answer 404 there). Point the tunnel at
   that port, never at the API (3001) or the web app (3000), which both listen on localhost only and have no sign-in.
