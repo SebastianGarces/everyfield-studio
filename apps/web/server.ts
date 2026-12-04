@@ -28,6 +28,8 @@ async function proxy(req: Request, url: URL): Promise<Response> {
 }
 
 const server = Bun.serve({
+  // Local only: this server proxies the whole API, which has no sign-in. Podcast apps use the API's public listener.
+  hostname: process.env.WEB_HOST || "127.0.0.1",
   port: Number(process.env.WEB_PORT ?? 3000),
   maxRequestBodySize: 20 * 1024 ** 3,
   idleTimeout: 0,

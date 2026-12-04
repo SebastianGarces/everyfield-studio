@@ -50,6 +50,16 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
 - **Transcript:** install whisper.cpp (`brew install whisper-cpp`) and export `STUDIO_WHISPER_MODEL` with the path to a
   ggml model (e.g. `ggml-base.en.bin`) in the shell that starts the app. Without it, sermon boundaries come from the
   audio alone and the sermon page says "Check the start". A failing transcriber falls back to audio only.
+- **Clips** need the same whisper.cpp model for their captions (word times from `-ml 1 -sow`; `-dtw` was measured later, see `transcriber.ts`).
+- **Podcast feed:** the API serves the feed, its episode MP3s and its cover on a second listener,
+  `STUDIO_PUBLIC_PORT` (default 3002), and nothing else (`/api` and `/media` answer 404 there). Point the tunnel at
+  that port, never at the API (3001) or the web app (3000), which both listen on localhost only and have no sign-in.
+  Set `STUDIO_PUBLIC_BASE_URL` to the tunnel's stable HTTPS URL (a named tunnel, not one that changes on restart) and
+  `STUDIO_PODCAST_OWNER_EMAIL` before submitting the feed. `PUBLIC_BASE_URL`, the variable's old name, still works
+  for now and logs a warning.
+- **Build on the machine that runs it.** `bun run build` copies the native caption renderer (`@resvg/resvg-js`) for
+  the build machine's platform only (darwin-arm64 on an Apple Silicon Mac). A `dist/` built there fails at import on
+  an Intel Mac or Linux; run `bun install && bun run build` on the target machine instead of copying `dist/`.
 - **Run with `bun run build && bun run start`, not `dev`.** `dev` restarts the API and worker on every file save; a
   render in progress is stopped and starts over from the beginning (no attempt is lost, and no half-written master
   is kept, but a 90-minute render begins again).

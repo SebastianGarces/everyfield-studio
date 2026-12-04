@@ -54,6 +54,18 @@ describe("transcript boundary refinement", () => {
     expect(refined.method).toBe("audio+transcript");
   });
 
+  test("AC:EDIT-2 a sermon that mentions \"this week\" minutes in is not cut to after it (seen on real footage)", () => {
+    const audio: Boundaries = { startSeconds: 8.2, endSeconds: 180, method: "audio" };
+    const refined = refineWithTranscript(audio, [
+      seg(9.9, 12, "We are going to be in the book of Micah."),
+      seg(38.5, 42, "A nation can be wealthy and spiritually bankrupt."),
+      seg(169.1, 170.4, "I didn't do that study this week."),
+      seg(177, 180, "But I am going to ask you to commit this one to memory."),
+    ]);
+    expect(refined.startSeconds).toBeLessThan(10);
+    expect(refined.endSeconds).toBeGreaterThan(179);
+  });
+
   test("AC:EDIT-2 never cuts the first or last sentence: ends snap outward to whole segments", () => {
     const refined = refineWithTranscript({ startSeconds: 101, endSeconds: 1999, method: "audio" }, [
       seg(100.2, 104, "Who is a God like you?"),

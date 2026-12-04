@@ -6,6 +6,7 @@ import { handlers } from "./jobs/handlers/index.ts";
 import { runWorker } from "./jobs/worker.ts";
 import { killChildren, useChildRegistry } from "./media/children.ts";
 import { createLocalStorage } from "./media/storage.ts";
+import { youtubeFromEnv } from "./youtube/google.ts";
 import { startServer } from "./server.ts";
 
 /**
@@ -13,13 +14,14 @@ import { startServer } from "./server.ts";
  * processes, so a long render never blocks requests.
  */
 const { db, close } = createDb(env.databaseUrl);
-const storage = createLocalStorage(env.mediaDir, env.publicBaseUrl);
+// Media URLs are same-origin paths (`/media/...`): the web app proxies them to this local-only API.
+const storage = createLocalStorage(env.mediaDir, "");
 await useChildRegistry(join(env.mediaDir, ".run", "children"));
 const server = startServer(db, storage);
 const controller = new AbortController();
 const workerId = `${hostname()}:${process.pid}`;
 console.log(`studio worker ${workerId} polling (media: ${env.mediaDir})`);
-const worker = runWorker({ db, storage, handlers, workerId, signal: controller.signal });
+const worker = runWorker({ db, storage, handlers, workerId, youtube: youtubeFromEnv(), signal: controller.signal });
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {

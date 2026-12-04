@@ -117,13 +117,16 @@ const ANNOUNCEMENT_CUES = [
 const SERMON_START_CUES = [
   "turn with me", "turn in your bible", "turn in your bibles", "open your bible", "open your bibles", "our text",
   "the text today", "the scripture", "our scripture", "we're in the book of", "if you have your bible",
-  "let's read", "read with me", "this morning we", "today we're", "series",
+  "let's read", "read with me", "this morning we", "today we're", "series", "be in the book of", "get to the word",
+  "get into the word",
 ];
 const AFTER_SERMON_CUES = [
   "before you go", "before you leave", "you're dismissed", "you are dismissed", "see you next week",
   "have a great week", "as the band comes", "as the team comes", "announcement", "announcements",
 ];
 
+/** Refinement keeps at least this share of the audio's sermon block, or is ignored (a misread cue). */
+const MIN_KEPT_SHARE = 0.5;
 
 const hasCue = (text: string, cues: string[]) => {
   const t = ` ${text.toLowerCase().replace(/[^a-z' ]+/g, " ").replace(/\s+/g, " ")} `;
@@ -221,6 +224,10 @@ export function refineWithTranscript(audio: Boundaries, segments: TranscriptSegm
   const lastSeg = [...segs].reverse().find((s) => s.startSeconds < end);
   if (lastSeg && lastSeg.endSeconds > end && lastSeg.endSeconds - end <= maxSnap) end = lastSeg.endSeconds + 0.4;
 
+  // Never let words throw away most of the speech the audio found: that is a misread cue, not a sermon.
+  if (end - start < (audio.endSeconds - audio.startSeconds) * MIN_KEPT_SHARE) {
+    return { ...audio, notes: [...notes, "The transcript disagreed with the audio; kept the audio's times"] };
+  }
   return { startSeconds: Math.max(0, round(start)), endSeconds: round(end), method: "audio+transcript", notes };
 }
 

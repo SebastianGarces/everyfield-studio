@@ -31,6 +31,9 @@ const TYPES: Record<string, string> = {
   mp3: "audio/mpeg",
   wav: "audio/wav",
   json: "application/json",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
 };
 
 export function serveFile(file: Bun.BunFile, req: Request, extraHeaders: Record<string, string> = {}): Response {

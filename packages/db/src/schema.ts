@@ -1,6 +1,6 @@
-import { BUMPER_POSITIONS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
+import { BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
 import { sql } from "drizzle-orm";
-import type { EditReport, JobStep, TimelineRegion } from "@studio/shared";
+import type { CaptionLine, EditReport, JobStep, TimelineRegion } from "@studio/shared";
 import {
   bigint,
   boolean,
@@ -23,6 +23,7 @@ export const jobKind = pgEnum("job_kind", JOB_KINDS);
 export const jobStatus = pgEnum("job_status", JOB_STATUSES);
 export const clipStatus = pgEnum("clip_status", CLIP_STATUSES);
 export const bumperPosition = pgEnum("bumper_position", BUMPER_POSITIONS);
+export const clipFraming = pgEnum("clip_framing", CLIP_FRAMINGS);
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () =>
@@ -74,6 +75,10 @@ export const churchSettings = pgTable("church_settings", {
   podcastImageUrl: text("podcast_image_url"),
   podcastLanguage: text("podcast_language").notNull().default("en-us"),
   podcastCategory: text("podcast_category").notNull().default("Religion & Spirituality"),
+  /** Apple subcategory under podcastCategory. */
+  podcastSubcategory: text("podcast_subcategory").default("Christianity"),
+  /** itunes:owner email: Spotify and Apple send the show-ownership code here. */
+  podcastOwnerEmail: text("podcast_owner_email"),
   updatedAt: updatedAt(),
 });
 
@@ -116,7 +121,18 @@ export const sermons = pgTable(
     audioBytes: integer("audio_bytes"),
     durationSeconds: doublePrecision("duration_seconds"),
     youtubeVideoId: text("youtube_video_id"),
+    youtubeTitle: text("youtube_title"),
+    /** The edit revision that went to YouTube. */
+    youtubeEditRevision: integer("youtube_edit_revision"),
+    /**
+     * The resumable upload session in flight. Saved before any bytes are sent so a retried job resumes (or
+     * finds the finished video) instead of creating a second video.
+     */
+    youtubeUploadUri: text("youtube_upload_uri"),
     podcastPublishedAt: timestamp("podcast_published_at", { withTimezone: true }),
+    /** The edit revision the episode audio was made from. */
+    podcastEditRevision: integer("podcast_edit_revision"),
+    audioDurationSeconds: doublePrecision("audio_duration_seconds"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -140,6 +156,19 @@ export const clips = pgTable(
     endSeconds: doublePrecision("end_seconds").notNull(),
     status: clipStatus("status").notNull().default("pending"),
     storageKey: text("storage_key"),
+    /** The sermon edit revision whose master the clip is cut from (times are in that master). */
+    editRevision: integer("edit_revision").notNull().default(0),
+    /** Why the picker chose it, shown to the pastor. */
+    reason: text("reason"),
+    score: doublePrecision("score"),
+    /** Caption lines, timed from the clip start. Text is editable; timings come from the transcript. */
+    captions: jsonb("captions").$type<CaptionLine[]>().notNull().default([]),
+    captionRevision: integer("caption_revision").notNull().default(0),
+    /** Found once per clip from where the motion is (null until the first render), kept across caption fixes. */
+    framing: clipFraming("framing"),
+    /** Left edge of the steady 9:16 crop in master pixels, when `framing` is `crop`. */
+    cropX: integer("crop_x"),
+    lastError: text("last_error"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -148,6 +177,21 @@ export const clips = pgTable(
     check("clips_range_check", sql`${t.endSeconds} > ${t.startSeconds} AND ${t.startSeconds} >= 0`),
   ],
 );
+
+/** A church's connected YouTube channel (OAuth, upload scope). Local MVP: tokens live in the local database. */
+export const youtubeConnections = pgTable("youtube_connections", {
+  churchId: uuid("church_id")
+    .primaryKey()
+    .references(() => churches.id, { onDelete: "cascade" }),
+  channelId: text("channel_id").notNull(),
+  channelTitle: text("channel_title").notNull(),
+  refreshToken: text("refresh_token").notNull(),
+  accessToken: text("access_token"),
+  accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
+  scope: text("scope"),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
 
 /**
  * Postgres-backed job queue. Workers claim with FOR UPDATE SKIP LOCKED.
@@ -191,5 +235,6 @@ export type Bumper = typeof bumpers.$inferSelect;
 export type Sermon = typeof sermons.$inferSelect;
 export type NewSermon = typeof sermons.$inferInsert;
 export type Clip = typeof clips.$inferSelect;
+export type YouTubeConnection = typeof youtubeConnections.$inferSelect;
 export type ProcessingJob = typeof processingJobs.$inferSelect;
 export type NewProcessingJob = typeof processingJobs.$inferInsert;

@@ -1,7 +1,6 @@
-import { type Bumper, bumpers, churches, clips, type Db, type ProcessingJob, processingJobs, type Sermon, sermons } from "@studio/db";
+import { type Bumper, bumpers, churches, type Db, type ProcessingJob, processingJobs, type Sermon, sermons } from "@studio/db";
 import {
   type BumperPosition,
-  ClipRange,
   CreateSermonInput,
   type JobSummary,
   type SermonDetail,
@@ -9,13 +8,13 @@ import {
   StartEditInput,
 } from "@studio/shared";
 import { desc, eq, inArray } from "drizzle-orm";
-import { z } from "zod";
 import { error, json, readJson, UUID_RE } from "../http.ts";
 import type { AutoEditPayload } from "../jobs/handlers/auto-edit.ts";
 import { enqueueJob } from "../jobs/queue.ts";
 import { pendingSteps } from "../jobs/steps.ts";
 import { probe } from "../media/ffmpeg.ts";
 import type { MediaStorage } from "../media/storage.ts";
+import { type PublishingDeps, publishingState } from "./publishing.ts";
 import { findUpload } from "./uploads.ts";
 
 /** Same-origin path for a stored file; the web app proxies `/media/*` to this API. */
@@ -48,7 +47,7 @@ export function toJobSummary(j: ProcessingJob): JobSummary {
     attempts: j.attempts,
     maxAttempts: j.maxAttempts,
     lastError: j.lastError,
-    steps: j.kind === "auto_edit" && j.steps.length === 0 ? pendingSteps() : j.steps,
+    steps: j.steps.length === 0 ? pendingSteps(j.kind) : j.steps,
     createdAt: j.createdAt.toISOString(),
     finishedAt: j.finishedAt?.toISOString() ?? null,
   };
@@ -140,7 +139,8 @@ export async function createSermon(db: Db, storage: MediaStorage, req: Request):
   return json(toSermonSummary(sermon.row), { status: sermon.created ? 201 : 200 });
 }
 
-export async function getSermon(db: Db, sermonId: string): Promise<Response> {
+export async function getSermon(deps: PublishingDeps, sermonId: string): Promise<Response> {
+  const { db } = deps;
   const [s] = await db.select().from(sermons).where(eq(sermons.id, sermonId));
   if (!s) return error(404, "sermon not found");
   const ids = [s.openingBumperId, s.closingBumperId].filter((id): id is string => Boolean(id));
@@ -167,6 +167,7 @@ export async function getSermon(db: Db, sermonId: string): Promise<Response> {
     timeline: s.timeline ?? [],
     report: s.editReport,
     editJob: job ? toJobSummary(job) : null,
+    publishing: await publishingState(deps, s),
   };
   return json(detail);
 }
@@ -214,7 +215,7 @@ export async function startEdit(db: Db, sermonId: string, req: Request): Promise
       idempotencyKey: editJobKey(s.id, revision),
       payload: { ...payload },
       maxAttempts: 2,
-      steps: pendingSteps(),
+      steps: pendingSteps("auto_edit"),
     });
     return { job, revision, created: true };
   });
@@ -228,23 +229,4 @@ export async function startEdit(db: Db, sermonId: string, req: Request): Promise
 export async function listJobs(db: Db, sermonId: string): Promise<Response> {
   const rows = await db.select().from(processingJobs).where(eq(processingJobs.sermonId, sermonId)).orderBy(desc(processingJobs.createdAt));
   return json({ jobs: rows.map(toJobSummary) });
-}
-
-const CreateClipInput = z.object({ title: z.string().trim().min(1).max(120) }).and(ClipRange);
-
-/** Request a 9:16 reel for a range of the master edit. Same range twice → same job. */
-export async function createClip(db: Db, sermonId: string, req: Request): Promise<Response> {
-  const input = await readJson(req, CreateClipInput);
-  if (!input.ok) return input.response;
-  const [sermon] = await db.select().from(sermons).where(eq(sermons.id, sermonId));
-  if (!sermon) return error(404, "sermon not found");
-  if (sermon.durationSeconds != null && input.data.endSeconds > sermon.durationSeconds) {
-    return error(422, "clip ends after the sermon");
-  }
-  const [clip] = await db
-    .insert(clips)
-    .values({ sermonId, title: input.data.title, startSeconds: input.data.startSeconds, endSeconds: input.data.endSeconds })
-    .returning();
-  const { job } = await enqueueJob(db, { sermonId, clipId: clip!.id, kind: "reel_render", idempotencyKey: `reel_render:${clip!.id}` });
-  return json({ clipId: clip!.id, jobId: job.id }, { status: 202 });
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canTransitionJob, ClipRange, CreateSermonInput, TERMINAL_JOB_STATUSES } from "./index.ts";
+import { canTransitionJob, CreateSermonInput, TERMINAL_JOB_STATUSES } from "./index.ts";
 
 describe("job state machine", () => {
   test("terminal states other than failed cannot move", () => {
@@ -12,18 +12,6 @@ describe("job state machine", () => {
   });
   test("terminal statuses are exactly succeeded, failed, cancelled", () => {
     expect([...TERMINAL_JOB_STATUSES].sort()).toEqual(["cancelled", "failed", "succeeded"]);
-  });
-});
-
-describe("clip range", () => {
-  test("refuses an end before the start", () => {
-    expect(ClipRange.safeParse({ startSeconds: 30, endSeconds: 10 }).success).toBe(false);
-  });
-  test("refuses a reel longer than 180 seconds", () => {
-    expect(ClipRange.safeParse({ startSeconds: 0, endSeconds: 181 }).success).toBe(false);
-  });
-  test("accepts a 45 second reel", () => {
-    expect(ClipRange.safeParse({ startSeconds: 600, endSeconds: 645 }).success).toBe(true);
   });
 });
 

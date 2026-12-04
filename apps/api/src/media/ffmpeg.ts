@@ -194,19 +194,49 @@ export function podcastAudioArgs(input: string, output: string): string[] {
   return ["-y", "-i", input, "-vn", "-ac", "2", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "128k", output];
 }
 
-/** 9:16 vertical reel: cut [start,end), scale to cover 1080x1920 and center-crop. */
-export function reelArgs(input: string, output: string, startSeconds: number, endSeconds: number): string[] {
+/**
+ * 9:16 vertical reel (spec criterion 7): cut [start, end) of the master, a steady crop `cropX` pixels from the
+ * left, scaled to 1080x1920, captions overlaid from an ffconcat list of PNG strips, short fades, and audio
+ * levelled for phones (-14 LUFS, as the proven PoC did).
+ */
+export function reelArgs(opts: {
+  input: string;
+  output: string;
+  startSeconds: number;
+  endSeconds: number;
+  /** A steady 9:16 crop, or the whole frame centred over a blurred fill (`fit`). */
+  frame: { framing: "crop"; x: number; width: number; height: number } | { framing: "fit" };
+  /** ffconcat list of caption strips, or null for no captions. */
+  captions: { list: string; top: number } | null;
+}): string[] {
   const { width, height } = REEL_ASPECT;
+  const d = opts.endSeconds - opts.startSeconds;
+  const fadeOut = Math.max(0, d - 0.3).toFixed(3);
+  const f = opts.frame;
+  const base =
+    f.framing === "crop"
+      ? `[0:v:0]crop=${f.width}:${f.height}:${f.x}:0,scale=${width}:${height}:flags=lanczos,setsar=1`
+      : `[0:v:0]split[bgsrc][fgsrc];` +
+        `[bgsrc]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=30,eq=brightness=-0.12[bg];` +
+        `[fgsrc]scale=${width}:-2:flags=lanczos[fg];[bg][fg]overlay=0:(H-h)/2,setsar=1`;
+  const fades = `fade=t=in:d=0.2,fade=t=out:st=${fadeOut}:d=0.3,format=yuv420p`;
+  const video = opts.captions
+    ? `${base}[base];[1:v:0]format=rgba[cap];[base][cap]overlay=0:${opts.captions.top}:eof_action=pass:format=auto,${fades}[v]`
+    : `${base},${fades}[v]`;
+  const audio = `[0:a:0]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,afade=t=in:d=0.15,afade=t=out:st=${fadeOut}:d=0.3[a]`;
   return [
     "-y",
-    "-ss", startSeconds.toFixed(3),
-    "-i", input,
-    "-t", (endSeconds - startSeconds).toFixed(3),
-    "-vf", `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1`,
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-    "-c:a", "aac", "-b:a", "160k",
+    "-ss", opts.startSeconds.toFixed(3),
+    "-t", d.toFixed(3),
+    "-i", opts.input,
+    ...(opts.captions ? ["-f", "concat", "-safe", "0", "-i", opts.captions.list] : []),
+    "-filter_complex", `${video};${audio}`,
+    "-map", "[v]", "-map", "[a]",
+    "-t", d.toFixed(3),
+    "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-profile:v", "high", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
     "-movflags", "+faststart",
-    output,
+    opts.output,
   ];
 }
 

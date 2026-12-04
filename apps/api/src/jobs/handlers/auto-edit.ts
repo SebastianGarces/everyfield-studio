@@ -115,7 +115,7 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
       ];
       try {
         const segments: TranscriptSegment[] = [];
-        for (const r of ranges) segments.push(...(await transcriber.transcribe(storage.pathFor(wavKey), r, workDir, signal)));
+        for (const r of ranges) segments.push(...(await transcriber.transcribe(storage.pathFor(wavKey), r, workDir, { signal })));
         boundaries = refineWithTranscript(boundaries, segments, { silences: analysis.silences });
         transcriberName = transcriber.name;
         transcript = `checked against the transcript (${transcriber.name})`;

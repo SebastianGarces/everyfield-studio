@@ -4,8 +4,11 @@ import { error, UUID_RE } from "./http.ts";
 import { serveFile } from "./media/serve.ts";
 import type { MediaStorage } from "./media/storage.ts";
 import { type DbPing, health } from "./routes/health.ts";
-import { podcastFeed } from "./routes/podcast.ts";
-import { createClip, createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
+import { podcastPublic, publishPodcast } from "./routes/podcast.ts";
+import { deleteClip, editCaptions, makeClipsRoute, publishYouTube, youtubeCallback, youtubeConnect } from "./routes/publishing.ts";
+import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
+import { localTranscriber, type TranscriberSource } from "./edit/transcriber.ts";
+import type { YouTubeApi } from "./youtube/google.ts";
 import { putUpload } from "./routes/uploads.ts";
 
 export interface AppDeps {
@@ -13,19 +16,26 @@ export interface AppDeps {
   storage: MediaStorage;
   publicBaseUrl: string;
   version: string;
+  /** YouTube app credentials and endpoints; null shows the "not set up" state. */
+  youtube: YouTubeApi | null;
+  /** itunes:owner email for the podcast feed when the church has none. */
+  podcastOwnerEmail?: string | null;
+  /** Defaults to the local whisper.cpp (or none). */
+  transcriber?: TranscriberSource;
   /** Override for tests; defaults to `SELECT 1`. */
   ping?: DbPing;
 }
 
 const CORS = {
   "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET,HEAD,POST,PUT,OPTIONS",
+  "access-control-allow-methods": "GET,HEAD,POST,PUT,DELETE,OPTIONS",
   "access-control-allow-headers": "content-type,range",
   "access-control-expose-headers": "content-range,accept-ranges,content-length",
 };
 
 /** A plain `Request → Response` handler so tests can call it without opening a port. */
-export function createApp(deps: AppDeps): (req: Request) => Promise<Response> {
+export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
+  const deps = { ...input, transcriber: input.transcriber ?? (() => localTranscriber()) };
   const ping: DbPing = deps.ping ?? (async () => void (await deps.db.execute(sql`select 1`)));
 
   async function route(req: Request): Promise<Response> {
@@ -48,15 +58,26 @@ export function createApp(deps: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 2 && m === "GET") return listSermons(deps.db, url);
       if (parts.length === 2 && m === "POST") return createSermon(deps.db, deps.storage, req);
       if (!id || !UUID_RE.test(id)) return error(404, "not found");
-      if (parts.length === 3 && m === "GET") return getSermon(deps.db, id);
+      if (parts.length === 3 && m === "GET") return getSermon(deps, id);
       if (parts.length === 4 && parts[3] === "edit" && m === "POST") return startEdit(deps.db, id, req);
       if (parts.length === 4 && parts[3] === "jobs" && m === "GET") return listJobs(deps.db, id);
-      if (parts.length === 4 && parts[3] === "clips" && m === "POST") return createClip(deps.db, id, req);
+      if (parts.length === 4 && parts[3] === "clips" && m === "POST") return makeClipsRoute(deps, id, req);
+      if (parts.length === 4 && parts[3] === "youtube" && m === "POST") return publishYouTube(deps, id, req);
+      if (parts.length === 4 && parts[3] === "podcast" && m === "POST") return publishPodcast(deps.db, id, req);
     }
 
-    if (m === "GET" && parts[0] === "podcast" && parts.length === 3 && parts[2] === "feed.xml") {
-      return podcastFeed(deps.db, deps.storage, parts[1]!, deps.publicBaseUrl);
+    if (parts[0] === "api" && parts[1] === "clips" && parts[2] && UUID_RE.test(parts[2])) {
+      if (parts.length === 3 && m === "DELETE") return deleteClip(deps.db, deps.storage, parts[2]);
+      if (parts.length === 4 && parts[3] === "captions" && m === "PUT") return editCaptions(deps.db, parts[2], req);
     }
+
+    if (parts[0] === "api" && parts[1] === "youtube" && parts.length === 3 && m === "GET") {
+      if (parts[2] === "connect") return youtubeConnect(deps, url);
+      if (parts[2] === "callback") return youtubeCallback(deps, url);
+    }
+
+    // The same podcast routes as the public listener, so the page's feed and episode links work locally too.
+    if (parts[0] === "podcast") return podcastPublic(deps.db, deps.storage, req, { publicBaseUrl: deps.publicBaseUrl, ownerEmail: deps.podcastOwnerEmail });
 
     if ((m === "GET" || m === "HEAD") && parts[0] === "media" && parts.length > 1) {
       let key: string;
@@ -68,9 +89,10 @@ export function createApp(deps: AppDeps): (req: Request) => Promise<Response> {
       } catch {
         return error(400, "bad media path");
       }
-      const name = key.split("/").at(-1)!;
-      const download: Record<string, string> = name.endsWith(".mp4") && key.includes("/reels/") ? { "content-disposition": `attachment; filename="${name}"` } : {};
-      return serveFile(deps.storage.file(key), req, download);
+      // `?download=name.mp4` serves the same file as an attachment (the clip Download button).
+      const asked = url.searchParams.get("download");
+      const name = asked && /^[\w.-]{1,120}$/.test(asked) ? asked : null;
+      return serveFile(deps.storage.file(key), req, name ? { "content-disposition": `attachment; filename="${name}"` } : {});
     }
 
     return error(404, "not found");
