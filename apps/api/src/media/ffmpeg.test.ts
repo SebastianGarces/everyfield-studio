@@ -21,7 +21,10 @@ describe("ffmpeg argument builders", () => {
 
   test("INV-render: the edit keeps the recording's frame (never upscales) and caps 4K at 1080p", () => {
     expect(renderTarget({ width: 1920, height: 1080, fps: "30000/1001" })).toEqual({ width: 1920, height: 1080, fps: "30000/1001" });
-    expect(renderTarget({ width: 3840, height: 2160, fps: "60/1" })).toEqual({ width: 1920, height: 1080, fps: "60/1" });
+    expect(renderTarget({ width: 3840, height: 2160, fps: "60/1" })).toEqual({ width: 1920, height: 1080, fps: "60" });
+    // A real recording's average rate (Nov 29 service): snapped, so the master keeps a standard time base.
+    expect(renderTarget({ width: 1920, height: 1080, fps: "477960000/15948227" }).fps).toBe("30000/1001");
+    expect(renderTarget({ width: 1920, height: 1080, fps: "15/1" }).fps).toBe("15");
     expect(renderTarget({ width: 1280, height: 720, fps: "0/0" })).toEqual({ width: 1280, height: 720, fps: "30" });
   });
 

@@ -102,13 +102,24 @@ export interface RenderTarget {
   fps: string;
 }
 
-/** The output frame: the raw's own size (even, at most 1080p) and frame rate, so the sermon is never upscaled. */
+const STANDARD_RATES = ["24000/1001", "24", "25", "30000/1001", "30", "50", "60000/1001", "60"];
+
+/**
+ * The output frame: the raw's own size (even, at most 1080p) and frame rate, so the sermon is never upscaled.
+ * The rate snaps to the nearest standard one: a phone or stream recording's average rate is often an odd
+ * fraction (477960000/15948227), which ffmpeg would carry into the master as a 1/1800037163 time base.
+ */
 export function renderTarget(video: { width: number; height: number; fps: string | null } | null): RenderTarget {
   if (!video) return { width: 1920, height: 1080, fps: "30" };
   const scale = Math.min(1, 1080 / Math.min(video.width, video.height));
   const even = (n: number) => Math.max(2, Math.round((n * scale) / 2) * 2);
   const rate = video.fps && evalRate(video.fps);
-  return { width: even(video.width), height: even(video.height), fps: rate && rate >= 10 && rate <= 60 ? video.fps! : "30" };
+  return { width: even(video.width), height: even(video.height), fps: rate && rate >= 10 && rate <= 60 ? standardRate(rate) : "30" };
+}
+
+function standardRate(rate: number): string {
+  const nearest = STANDARD_RATES.reduce((best, r) => (Math.abs(evalRate(r)! - rate) < Math.abs(evalRate(best)! - rate) ? r : best));
+  return Math.abs(evalRate(nearest)! - rate) / rate < 0.01 ? nearest : String(Math.round(rate));
 }
 
 function evalRate(r: string): number | null {
