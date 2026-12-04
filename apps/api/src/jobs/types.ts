@@ -1,6 +1,6 @@
 import type { Db, ProcessingJob } from "@studio/db";
 import type { JobKind, StepStatus } from "@studio/shared";
-import type { AiModelSource } from "../ai/model.ts";
+import type { AiBackendSource } from "../ai/model.ts";
 import type { TranscriberSource } from "../edit/transcriber.ts";
 import type { YouTubeApi } from "../youtube/google.ts";
 import type { MediaStorage } from "../media/storage.ts";
@@ -13,8 +13,11 @@ export interface JobContext {
   youtube: YouTubeApi | null;
   /** Speech-to-text for clip captions (the local whisper.cpp unless a test supplies one). */
   transcriber: TranscriberSource;
-  /** The language model for the clip judge and publishing copy (null when off). The local Claude CLI unless a test supplies one. */
-  ai: AiModelSource;
+  /**
+   * The language-model backend for the clip judge and publishing copy (null when off). The local Claude CLI unless a
+   * test supplies one. Handlers wrap it with `metered()` so every call is recorded in `ai_usage`.
+   */
+  ai: AiBackendSource;
   /** Record a step's status on the job row (the UI polls it). Progress-only updates are throttled. */
   step: (key: string, status: StepStatus, detail?: string | null) => Promise<void>;
   /** Aborted when the worker shuts down: pass it to every child process so none outlives the job. */

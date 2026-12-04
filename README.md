@@ -54,8 +54,10 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   **Trim** on a clip previews a new start and end live from the edited master (the clip's 9:16 crop as CSS, the
   captions it will get) on a zoomable timeline; only Save renders. It reads the words Make clips cached, so it needs
   no transcriber of its own.
-- **AI (optional):** set `STUDIO_AI=claude` and Make clips uses the local Claude Code CLI (`claude -p`, your signed-in
-  subscription; `ANTHROPIC_API_KEY` is never passed to it) twice:
+- **AI (on when the Claude Code CLI is installed):** Make clips uses the local Claude Code CLI (`claude -p`, your
+  signed-in subscription; `ANTHROPIC_API_KEY` is never passed to it) twice. `STUDIO_AI=off` turns it off; without the
+  CLI, the rule picker chooses and titles come from the sermon. `bun test` never runs the real CLI unless
+  `STUDIO_AI=claude`.
   - **Clip judge:** reads the transcript and chooses the 3–5 clips, with a one-line reason each. Code checks every clip
     (30–60 s, whole sentences, no overlap, no swear words) and asks once more with the problems; if it still fails,
     times out or the CLI is missing, the rule picker chooses and the step says "AI judge unavailable".
@@ -65,6 +67,13 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
 
   `STUDIO_AI_MODEL` (default `haiku`), `STUDIO_CLAUDE_BIN`, `STUDIO_AI_TIMEOUT_SECONDS` (default 180). Try both on a
   cached transcript: `bun apps/api/scripts/clip-judge-eval.ts <words-rN.json> [--model=sonnet] [--church=…] [--markdown=out.md]`.
+
+  **Cost:** every model call goes through one wrapper (`apps/api/src/ai/metered.ts`; `ai/wrapper.test.ts` fails on a
+  call that goes around it) and is recorded in the `ai_usage` table: feature, sermon, model, input/output/cache
+  tokens, the CLI's `total_cost_usd`, duration, and success or failure. The sermon page shows an "AI usage" panel
+  (this sermon and all sermons); `bun apps/api/scripts/ai-usage.ts [--sermon=<id>] [--json]` prints the same per
+  sermon. The subscription is not billed per call: the figure is the API list-price equivalent, the number to plan a
+  move to the API with.
 - **Podcast feed:** the API serves the feed, its episode MP3s and its cover on a second listener,
   `STUDIO_PUBLIC_PORT` (default 3002), and nothing else (`/api` and `/media` answer 404 there). Point the tunnel at
   that port, never at the API (3001) or the web app (3000), which both listen on localhost only and have no sign-in.

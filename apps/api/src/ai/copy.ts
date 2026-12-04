@@ -178,7 +178,7 @@ export async function writeCopy(req: CopyRequest, model: AiModel, opts: { signal
     let raw: unknown;
     const ask = attempt === 1 ? req : { ...req, retry: { previous, problems: problems.at(-1)! } };
     try {
-      raw = await model.generate({ system: COPY_SYSTEM, prompt: copyPrompt(ask), schema: COPY_JSON_SCHEMA }, { signal: opts.signal });
+      raw = await model.generate({ feature: "publishing_copy", system: COPY_SYSTEM, prompt: copyPrompt(ask), schema: COPY_JSON_SCHEMA }, { signal: opts.signal });
     } catch (err) {
       opts.signal?.throwIfAborted();
       opts.onError?.(err);

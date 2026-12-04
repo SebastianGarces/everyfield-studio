@@ -2,9 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeCli } from "../ai/model.ts";
+import type { NewAiUsage } from "@studio/db";
+import { metered } from "../ai/metered.ts";
+import { type ClaudeCliOptions, claudeCli } from "../ai/model.ts";
 import { chooseClips, type ClipJudge, clipJudge, type JudgeRequest, type JudgeSentence } from "./judge.ts";
 import type { Word } from "./pick.ts";
+
+/** The CLI judge as the worker builds it: through `metered()`, its usage rows collected here. */
+const recorded: NewAiUsage[] = [];
+const cliJudge = (opts: ClaudeCliOptions) =>
+  clipJudge(
+    metered(claudeCli(opts), async (row) => {
+      recorded.push(row);
+    }, { sermonId: null }),
+  );
 
 /** Words at 2.5 a second; 0.6 s of silence after each sentence. Each sentence here lasts ~4.6 s. */
 function speak(sentences: string[]): Word[] {
@@ -104,7 +115,7 @@ describe("AI clip judge", () => {
       [scripted(new Error("boom")), /^AI judge unavailable \(it failed unexpectedly\), so the rules picked$/],
       [scripted({ clips: "nope" }, { clips: [clip(0, 7)] }), /^AI judge unavailable \(Only 1 valid clips; choose at least 3\.\)/],
       [scripted({ clips: [clip(0, 99)] }, { clips: [clip(0, 99)] }), /^AI judge unavailable \(Clip \[0\]-\[99\] uses a sentence id that does not exist/],
-      [clipJudge(claudeCli({ bin: "/nonexistent/claude" })), /^AI judge unavailable \(the Claude Code CLI is not installed\)/],
+      [cliJudge({ bin: "/nonexistent/claude" }), /^AI judge unavailable \(the Claude Code CLI is not installed\)/],
     ];
     for (const [judge, note] of cases) {
       const got = await chooseClips(sermon, judge);
@@ -133,7 +144,18 @@ describe("AI clip judge", () => {
       // A stand-in for `claude`: records its arguments and stdin, prints the CLI's JSON envelope.
       const answer = JSON.stringify({ clips: [clip(0, 7), clip(9, 16), clip(26, 33)] });
       const bin = join(dir, "claude");
-      await Bun.write(join(dir, "out.json"), JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "", structured_output: JSON.parse(answer) }));
+      await Bun.write(
+        join(dir, "out.json"),
+        JSON.stringify({
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          result: "",
+          structured_output: JSON.parse(answer),
+          total_cost_usd: 0.0042,
+          modelUsage: { "claude-haiku-5-5": { inputTokens: 30, outputTokens: 400, cacheReadInputTokens: 0, cacheCreationInputTokens: 2000, costUSD: 0.0042 } },
+        }),
+      );
       await Bun.write(
         bin,
         `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n` +
@@ -141,7 +163,7 @@ describe("AI clip judge", () => {
       );
       await chmod(bin, 0o755);
       process.env.ANTHROPIC_API_KEY = "sk-test-not-real";
-      const got = await chooseClips(sermon, clipJudge(claudeCli({ bin, model: "haiku" })));
+      const got = await chooseClips(sermon, cliJudge({ bin, model: "haiku" }));
       delete process.env.ANTHROPIC_API_KEY;
       expect(got).toMatchObject({ by: "judge", attempts: 1 });
       expect(got.picks).toHaveLength(3);
@@ -151,12 +173,17 @@ describe("AI clip judge", () => {
       expect(await Bun.file(join(dir, "stdin")).text()).toContain("\n[3] 12.6-16.1 This is sentence number 3 of the sermon today.\n");
       // Never bills the API: the key is not passed on, so the CLI uses the signed-in subscription.
       expect(await Bun.file(join(dir, "key")).exists()).toBe(false);
+      // What the CLI reported is what gets recorded.
+      expect(recorded.at(-1)).toMatchObject({ feature: "clip_judge", sermonId: null, model: "claude-haiku-5-5", inputTokens: 30, outputTokens: 400, cacheCreationTokens: 2000, costUsd: 0.0042, ok: true });
 
       // The CLI's error result and a hung CLI both fall back.
       await Bun.write(bin, `#!/bin/sh\ncat > /dev/null\necho '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"nope"}'\n`);
-      expect((await chooseClips(sermon, clipJudge(claudeCli({ bin })))).note).toMatch(/^AI judge unavailable \(the Claude CLI reported an error \(error_max_turns: nope\)\)/);
+      expect((await chooseClips(sermon, cliJudge({ bin }))).note).toMatch(/^AI judge unavailable \(the Claude CLI reported an error \(error_max_turns: nope\)\)/);
+      // A failed call is recorded too, with the usage its error result reported.
+      expect(recorded.at(-1)).toMatchObject({ feature: "clip_judge", ok: false, costUsd: null });
+      expect(recorded.at(-1)!.error).toContain("error_max_turns");
       await Bun.write(bin, `#!/bin/sh\nsleep 30\n`);
-      expect((await chooseClips(sermon, clipJudge(claudeCli({ bin, timeoutMs: 300 })))).note).toMatch(/^AI judge unavailable \(timed out after 0 s\)/);
+      expect((await chooseClips(sermon, cliJudge({ bin, timeoutMs: 300 }))).note).toMatch(/^AI judge unavailable \(timed out after 0 s\)/);
     } finally {
       delete process.env.ANTHROPIC_API_KEY;
       await rm(dir, { recursive: true, force: true });

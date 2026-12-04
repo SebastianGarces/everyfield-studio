@@ -5,9 +5,9 @@
  * stand-in that "hears" known sentences at known times; the real whisper.cpp run is in the PR's proof.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { churches, churchSettings, processingJobs, youtubeConnections } from "@studio/db";
+import { aiUsage, churches, churchSettings, processingJobs, youtubeConnections } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
-import type { ClipSummary, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
+import type { AiUsageSummary, ClipSummary, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { createApp } from "../src/app.ts";
 import { createPublicApp } from "../src/public.ts";
 import { COPY_SYSTEM } from "../src/ai/copy.ts";
-import type { AiModel } from "../src/ai/model.ts";
+import type { AiBackend } from "../src/ai/model.ts";
 import { JUDGE_RUBRIC } from "../src/clips/judge.ts";
 import type { Transcriber, TranscriptSegment } from "../src/edit/transcriber.ts";
 import { handlers } from "../src/jobs/handlers/index.ts";
@@ -128,10 +128,19 @@ function fakeTranscriber(): Transcriber {
  * Stands in for the language model. As the clip judge: runs of whole sentences of 32+ s, one sentence apart.
  * As the copywriter: copy that passes every check, with chapters at sentences 0, 10 and 20.
  */
-function fakeModel(): AiModel {
+function fakeModel(): AiBackend {
+  const usage = { model: "test-model-1", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 50, cacheCreationTokens: 10, costUsd: 0.0125 };
   return {
     name: "test model",
-    async generate({ system, prompt }) {
+    async complete(input) {
+      return { output: answer(input), usage };
+    },
+  };
+}
+
+function answer({ system, prompt }: { system: string; prompt: string }): unknown {
+  {
+    {
       if (system === JUDGE_RUBRIC) {
         const sentences = [...prompt.matchAll(/^\[(\d+)\] ([\d.]+)-([\d.]+) /gm)].map((m) => ({ startSeconds: Number(m[2]), endSeconds: Number(m[3]) }));
         const clips: Record<string, unknown>[] = [];
@@ -154,8 +163,8 @@ function fakeModel(): AiModel {
         },
         clips: ids.map((id, i) => ({ id, title: `Post title ${i + 1}`, caption: `Caption ${i + 1}.`, hashtags: ["faith", "#Micah", "#church"] })),
       };
-    },
-  };
+    }
+  }
 }
 const google = fakeGoogle();
 afterAll(async () => {
@@ -221,6 +230,17 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const steps = d.publishing.clips.job!.steps;
       expect(steps.find((s) => s.key === "pick_moments")?.detail).toMatch(/^3 clips, .*\. Chosen by AI judge, test model$/);
       expect(steps.find((s) => s.key === "write_copy")).toMatchObject({ status: "done", detail: "Written by AI, test model" });
+      // Every AI call was recorded under this sermon, through the one wrapper, with what the backend reported.
+      const usage = await db.select().from(aiUsage).where(eq(aiUsage.sermonId, id));
+      expect(usage.map((u) => u.feature).sort()).toEqual(["clip_judge", "publishing_copy"]);
+      for (const u of usage) {
+        expect(u).toMatchObject({ backend: "test model", model: "test-model-1", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 50, cacheCreationTokens: 10, costUsd: 0.0125, ok: true, error: null });
+        expect(u.durationMs).toBeGreaterThanOrEqual(0);
+      }
+      const shown = (await (await call(`/api/ai-usage?sermonId=${id}`)).json()) as AiUsageSummary;
+      expect(shown.sermon).toMatchObject({ calls: 2, failedCalls: 0, costUsd: 0.025, inputTokens: 2000, outputTokens: 400 });
+      expect(shown.sermon!.byFeature.map((f) => f.feature).sort()).toEqual(["clip_judge", "publishing_copy"]);
+      expect(shown.all.costUsd).toBeGreaterThanOrEqual(0.025);
       expect(d.publishing.youtube.suggestion).toEqual({
         title: "Who Is Like the Lord? | Micah 7",
         description: expect.stringMatching(/^God is near to the humble\. He asks us to do justice and love mercy\.\n\nChapters\n0:00 Welcome\n\d+:\d\d What God wants\n\d+:\d\d Not alone\n\nVertical Test Church$/),

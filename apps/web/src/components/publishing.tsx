@@ -1,7 +1,7 @@
-import { CLIP_RULES, type ClipSummary, JOB_STEPS, type JobSummary, type SermonDetail } from "@studio/shared";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type AiFeature, CLIP_RULES, type ClipSummary, JOB_STEPS, type JobSummary, type SermonDetail } from "@studio/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { editCaptions, editClipPost, makeClips, publishPodcast, publishYouTube, removeClip, sermonQuery, youtubeConnectHref } from "../lib/api";
+import { aiUsageQuery, editCaptions, editClipPost, makeClips, publishPodcast, publishYouTube, removeClip, sermonQuery, youtubeConnectHref } from "../lib/api";
 import { formatPreachedOn, formatTimestamp } from "../lib/format";
 import { ClipTrimEditor } from "./clip-trim";
 
@@ -73,7 +73,46 @@ export function Publishing({ s, youtubeNotice }: { s: SermonDetail; youtubeNotic
         <PodcastCard s={s} disabled={busyEditing} />
       </div>
       <ClipsCard s={s} disabled={busyEditing} />
+      <AiUsageCard s={s} />
     </section>
+  );
+}
+
+const FEATURE_LABEL: Record<AiFeature, string> = { clip_judge: "Clip judge", publishing_copy: "Titles and captions" };
+const usd = (n: number) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
+const callCount = (n: number) => `${n} ${n === 1 ? "call" : "calls"}`;
+
+/** What AI cost: this sermon by feature, and every sermon together. Every call is recorded in `ai_usage`. */
+function AiUsageCard({ s }: { s: SermonDetail }) {
+  const job = s.publishing.clips.job;
+  const { data } = useQuery(aiUsageQuery(s.id, `${job?.id ?? "none"}:${job?.status ?? ""}`));
+  if (!data) return null;
+  const mine = data.sermon;
+  return (
+    <Card id="ai-usage-card" title="AI usage">
+      {mine && mine.calls > 0 ? (
+        <>
+          <p className="text-sm">
+            <span className="font-medium tabular-nums">{usd(mine.costUsd)}</span> for this sermon · {callCount(mine.calls)}
+            {mine.failedCalls > 0 && `, ${mine.failedCalls} failed`}
+          </p>
+          <ul className="text-sm text-muted">
+            {mine.byFeature.map((f) => (
+              <li key={f.feature} className="tabular-nums">
+                {FEATURE_LABEL[f.feature]}: {usd(f.costUsd)} · {callCount(f.calls)} ·{" "}
+                {Math.round(f.inputTokens + f.cacheReadTokens + f.cacheCreationTokens).toLocaleString()} tokens in, {Math.round(f.outputTokens).toLocaleString()} out
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="text-sm text-muted">No AI calls for this sermon yet.</p>
+      )}
+      <p className="text-sm">
+        All sermons: <span className="font-medium tabular-nums">{usd(data.all.costUsd)}</span> · {callCount(data.all.calls)}
+      </p>
+      <p className="text-xs text-muted">What these calls would cost on the Claude API. The Claude subscription that runs them isn't charged per call.</p>
+    </Card>
   );
 }
 

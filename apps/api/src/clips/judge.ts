@@ -219,6 +219,6 @@ export function rulePicks(words: Word[], opts: PickOptions = {}): ClipPick[] {
 export function clipJudge(model: AiModel): ClipJudge {
   return {
     name: model.name,
-    judge: (req, opts) => model.generate({ system: JUDGE_RUBRIC, prompt: judgePrompt(req), schema: JUDGE_JSON_SCHEMA }, opts),
+    judge: (req, opts) => model.generate({ feature: "clip_judge", system: JUDGE_RUBRIC, prompt: judgePrompt(req), schema: JUDGE_JSON_SCHEMA }, opts),
   };
 }

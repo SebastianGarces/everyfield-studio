@@ -3,6 +3,7 @@ import { CLIP_RULES } from "@studio/shared";
 import { and, eq } from "drizzle-orm";
 import { captionLines } from "../../clips/captions.ts";
 import { type CopyResult, writeCopy } from "../../ai/copy.ts";
+import { dbUsageSink, metered } from "../../ai/metered.ts";
 import { chooseClips, clipJudge } from "../../clips/judge.ts";
 import { toSentences, usableWords, type Word } from "../../clips/pick.ts";
 import { extractAudioArgs, run } from "../../media/ffmpeg.ts";
@@ -44,7 +45,7 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
  * after the clips were saved does not ask the judge again.
  */
 export const makeClips: JobKindHandler = {
-  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, ai: findModel }) {
+  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, ai: findBackend }) {
     const payload = job.payload as unknown as MakeClipsPayload;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
     if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
@@ -86,7 +87,8 @@ export const makeClips: JobKindHandler = {
       .from(clips)
       .where(and(eq(clips.sermonId, sermon.id), eq(clips.editRevision, payload.editRevision)))
       .limit(1);
-    const model = saved.length ? null : await findModel();
+    const backend = saved.length ? null : await findBackend();
+    const model = backend ? metered(backend, dbUsageSink(db), { sermonId: sermon.id }) : null;
     const judge = model ? clipJudge(model) : null;
     if (judge) await step("pick_moments", "running", `Reading the transcript with the AI judge (${judge.name})`);
     const chosen = await chooseClips(words, judge, {
@@ -155,7 +157,7 @@ export const makeClips: JobKindHandler = {
     });
     await step("pick_moments", "done", pickDetail(made.map((c) => c.endSeconds - c.startSeconds), saved.length ? null : chosen.note));
     if (copy) await step("write_copy", "done", capitalize(copy.note));
-    else await step("write_copy", "skipped", saved.length ? null : "AI is off (set STUDIO_AI=claude)");
+    else await step("write_copy", "skipped", saved.length ? null : "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)");
     return {
       pickedBy: saved.length ? "earlier run" : chosen.by,
       judgeNote: chosen.note,

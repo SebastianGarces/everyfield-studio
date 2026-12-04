@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus } from "./domain.ts";
+import { AiFeature, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -323,3 +323,27 @@ export type SermonPublishing = z.infer<typeof SermonPublishing>;
 
 export const ApiError = z.object({ error: z.string(), details: z.unknown().optional() });
 export type ApiError = z.infer<typeof ApiError>;
+
+/**
+ * AI usage totals. `costUsd` is the sum of what the Claude CLI reported per call (`total_cost_usd`): the API
+ * list-price equivalent. The local CLI runs on a subscription that is not billed per call, so this is an estimate
+ * of what the same calls would cost on the API.
+ */
+export const AiUsageTotals = z.object({
+  calls: z.number().int(),
+  failedCalls: z.number().int(),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheCreationTokens: z.number(),
+  costUsd: z.number(),
+  durationMs: z.number(),
+});
+export type AiUsageTotals = z.infer<typeof AiUsageTotals>;
+
+/** `GET /api/ai-usage?sermonId=…`: one sermon's AI usage (by feature) and the total across every sermon. */
+export const AiUsageSummary = z.object({
+  sermon: AiUsageTotals.extend({ byFeature: z.array(AiUsageTotals.extend({ feature: AiFeature })) }).nullable(),
+  all: AiUsageTotals,
+});
+export type AiUsageSummary = z.infer<typeof AiUsageSummary>;

@@ -7,12 +7,15 @@
  *
  * `words.json` is the word-timed transcript `make_clips` caches per edit revision
  * (`<MEDIA_DIR>/churches/<church>/sermons/<sermon>/work/words-r<N>.json`), or a bare array of words.
- * Runs the local Claude Code CLI (your subscription, never the paid API), the same model the worker uses with
- * `STUDIO_AI=claude`, and prints both sets of picks with their first lines, titles and reasons.
+ * Runs the local Claude Code CLI (your subscription, never the paid API), the same model the worker uses by
+ * default, and prints both sets of picks with their first lines, titles and reasons. Every call is recorded in
+ * `ai_usage` like the worker's (`--sermon=<id>` files them under that sermon); the script ends with their cost.
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { createDb, type NewAiUsage } from "@studio/db";
 import { writeCopy } from "../src/ai/copy.ts";
+import { dbUsageSink, metered } from "../src/ai/metered.ts";
 import { claudeCli } from "../src/ai/model.ts";
 import { chooseClips, type ClipPick, clipJudge, rulePicks } from "../src/clips/judge.ts";
 import { toSentences, usableWords, type Word } from "../src/clips/pick.ts";
@@ -34,7 +37,14 @@ const bin = process.env.STUDIO_CLAUDE_BIN || Bun.which("claude") || join(homedir
 console.log(`${words.length} words, ${fmt(words[0]?.startSeconds ?? 0)}–${fmt(words.at(-1)?.endSeconds ?? 0)}`);
 const rules = rulePicks(words, range);
 const t0 = performance.now();
-const ai = claudeCli({ bin, model });
+const { db, close } = createDb();
+const calls: NewAiUsage[] = [];
+const toDb = dbUsageSink(db);
+const record = async (row: NewAiUsage) => {
+  calls.push(row);
+  await toDb(row);
+};
+const ai = metered(claudeCli({ bin, model }), record, { sermonId: flag("sermon") ?? null });
 const judged = await chooseClips(words, clipJudge(ai), { ...range, onError: (e) => console.error("judge error:", e) });
 const seconds = ((performance.now() - t0) / 1000).toFixed(1);
 
@@ -104,3 +114,7 @@ function cell(s: string) {
 function fmt(s: number) {
   return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 }
+
+const spent = calls.reduce((n, c) => n + (c.costUsd ?? 0), 0);
+console.log(`\nAI usage: ${calls.length} call(s), ${spent.toFixed(4)} USD API-equivalent (in ai_usage; the CLI subscription is not billed per call)`);
+await close();

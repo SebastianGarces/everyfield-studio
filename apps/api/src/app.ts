@@ -9,6 +9,7 @@ import { deleteClip, editCaptions, editClipPost, makeClipsRoute, publishYouTube,
 import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
 import { localTranscriber, type TranscriberSource } from "./edit/transcriber.ts";
 import type { YouTubeApi } from "./youtube/google.ts";
+import { aiUsageRoute } from "./routes/ai-usage.ts";
 import { joinUploads, orderUploads, putUpload } from "./routes/uploads.ts";
 
 export interface AppDeps {
@@ -47,6 +48,7 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
     if (m === "GET" && (url.pathname === "/health" || url.pathname === "/api/health")) return health(ping, deps.version);
 
     if (parts[0] === "api" && parts[1] === "churches" && parts.length === 2 && m === "GET") return listChurches(deps.db);
+    if (parts[0] === "api" && parts[1] === "ai-usage" && parts.length === 2 && m === "GET") return aiUsageRoute(deps.db, url);
 
     if (parts[0] === "api" && parts[1] === "uploads" && parts.length === 3 && m === "POST") {
       if (parts[2] === "order") return orderUploads(deps.storage, req);

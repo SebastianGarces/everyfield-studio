@@ -1,4 +1,4 @@
-import { BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
+import { AI_FEATURES, BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
 import { sql } from "drizzle-orm";
 import type { CaptionLine, EditReport, JobStep, TimelineRegion, YouTubeSuggestion } from "@studio/shared";
 import {
@@ -24,6 +24,7 @@ export const jobStatus = pgEnum("job_status", JOB_STATUSES);
 export const clipStatus = pgEnum("clip_status", CLIP_STATUSES);
 export const bumperPosition = pgEnum("bumper_position", BUMPER_POSITIONS);
 export const clipFraming = pgEnum("clip_framing", CLIP_FRAMINGS);
+export const aiFeature = pgEnum("ai_feature", AI_FEATURES);
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () =>
@@ -236,6 +237,36 @@ export const processingJobs = pgTable(
   ],
 );
 
+/**
+ * One row per language-model call (the clip judge, publishing copy, anything later), written by the one wrapper
+ * every call goes through (`apps/api/src/ai/metered.ts`), whether the call worked or not. `cost_usd` is what the
+ * Claude CLI reports (`total_cost_usd`): the API list-price equivalent. The local CLI runs on a subscription that
+ * is not billed per call, so this is an estimate of what the same calls would cost on the API.
+ */
+export const aiUsage = pgTable(
+  "ai_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    feature: aiFeature("feature").notNull(),
+    /** Null for calls outside a sermon (the eval script). History outlives a deleted sermon. */
+    sermonId: uuid("sermon_id").references(() => sermons.id, { onDelete: "set null" }),
+    /** The backend, e.g. "Claude haiku (local CLI)". */
+    backend: text("backend").notNull(),
+    /** The model id(s) the CLI reported, e.g. "claude-haiku-5-5"; null when the call never answered. */
+    model: text("model"),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    cacheReadTokens: integer("cache_read_tokens"),
+    cacheCreationTokens: integer("cache_creation_tokens"),
+    costUsd: doublePrecision("cost_usd"),
+    durationMs: integer("duration_ms").notNull(),
+    ok: boolean("ok").notNull(),
+    error: text("error"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("ai_usage_sermon_idx").on(t.sermonId), index("ai_usage_created_idx").on(t.createdAt)],
+);
+
 export type Church = typeof churches.$inferSelect;
 export type ChurchSettings = typeof churchSettings.$inferSelect;
 export type Bumper = typeof bumpers.$inferSelect;
@@ -245,3 +276,5 @@ export type Clip = typeof clips.$inferSelect;
 export type YouTubeConnection = typeof youtubeConnections.$inferSelect;
 export type ProcessingJob = typeof processingJobs.$inferSelect;
 export type NewProcessingJob = typeof processingJobs.$inferInsert;
+export type AiUsage = typeof aiUsage.$inferSelect;
+export type NewAiUsage = typeof aiUsage.$inferInsert;

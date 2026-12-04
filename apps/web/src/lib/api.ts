@@ -1,4 +1,5 @@
 import {
+  AiUsageSummary,
   ChurchListResponse,
   ClipSummary,
   type CreateSermonInput,
@@ -125,6 +126,16 @@ export function trimClip(clipId: string, input: TrimClipInput) {
 }
 
 /** The words of one edit revision: they never change, so they are fetched once. */
+/**
+ * What AI cost for one sermon and in total. `version` changes when the clip job does, so the panel refreshes
+ * when Make clips finishes.
+ */
+export const aiUsageQuery = (sermonId: string, version: string) =>
+  queryOptions({
+    queryKey: ["studio", "ai-usage", sermonId, version],
+    queryFn: () => request(`/api/ai-usage?sermonId=${sermonId}`, AiUsageSummary),
+  });
+
 export const transcriptQuery = (sermonId: string, revision: number) =>
   queryOptions({
     queryKey: ["studio", "transcript", sermonId, revision],

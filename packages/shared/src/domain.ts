@@ -129,3 +129,8 @@ export type OrderConfidence = z.infer<typeof OrderConfidence>;
 
 /** A recording split across files: how many files one upload may join. */
 export const RECORDING_PARTS = { max: 40 } as const;
+
+/** What a language-model call was for. Every call is recorded in `ai_usage` under one of these. */
+export const AI_FEATURES = ["clip_judge", "publishing_copy"] as const;
+export const AiFeature = z.enum(AI_FEATURES);
+export type AiFeature = z.infer<typeof AiFeature>;
