@@ -16,6 +16,7 @@ import {
   viewForWindow,
   type Word,
   wordEdges,
+  cutNextTo,
   wordsAround,
   zoomAt,
   zoomLimits,
@@ -357,7 +358,7 @@ function BoundaryWords({ label, words, at, side, onPick }: { label: string; word
       type="button"
       className={`rounded px-0.5 hover:bg-brand/10 ${inside ? "text-ink" : "text-muted/60 line-through decoration-muted/40"}`}
       title={`Cut ${side === "start" ? "before" : "after"} this word`}
-      onClick={() => onPick(side === "start" ? Math.max(0, w.startSeconds - 0.15) : w.endSeconds + 0.35)}
+      onClick={() => onPick(cutNextTo(words, w, side))}
     >
       {w.text.trim()}
     </button>,

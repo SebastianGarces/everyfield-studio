@@ -51,6 +51,8 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   `~/models/whisper`, or set `STUDIO_WHISPER_MODEL` to its path (`~` works). The API logs `speech-to-text: …` at
   startup. Without a model, sermon boundaries come from the audio alone, the sermon page says "Check the start", and
   clips are off. A failing transcriber falls back to audio only.
+- **Clips** start 0.4 s before their first word and end 0.4 s after their last (judge, rule picks and Trim alike),
+  less when another word is closer: the pad stops 0.05 s short of the neighbouring word and never leaves the sermon.
 - **Clips** need the same whisper.cpp model for their captions (word times from `-ml 1 -sow`; `-dtw` was measured later, see `transcriber.ts`).
   **Trim** on a clip previews a new start and end live from the edited master (the clip's 9:16 crop as CSS, the
   captions it will get) on a zoomable timeline; only Save renders. It reads the words Make clips cached, so it needs
@@ -66,9 +68,9 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
     church name) that prefill the YouTube form, and a title and social caption with hashtags for each clip. All of it
     stays editable and nothing is published on its own; if it fails, the usual titles stay ("AI copy unavailable").
 
-  `STUDIO_AI_MODEL` (default `haiku`; e.g. `opus`, `sonnet`), `STUDIO_AI_EFFORT` (`low`, `medium`, `high`, `xhigh`,
-  `max`; blank is the model's default), `STUDIO_CLAUDE_BIN`, `STUDIO_AI_TIMEOUT_SECONDS` (default 180; give a larger
-  model more). The API logs `AI: Claude opus, medium effort (local CLI)` (or `AI: off …`) at startup. Try both on a
+  `STUDIO_AI_MODEL` (default `opus`; `haiku` is about 28× cheaper at API price, see PR #4), `STUDIO_AI_EFFORT`
+  (`low`, `medium`, `high`, `xhigh`, `max`; blank is `medium` for the default model, else that model's own default),
+  `STUDIO_CLAUDE_BIN`, `STUDIO_AI_TIMEOUT_SECONDS` (default 600 for opus, 180 otherwise). The API logs `AI: Claude opus, medium effort (local CLI)` (or `AI: off …`) at startup. Try both on a
   cached transcript: `bun apps/api/scripts/clip-judge-eval.ts <words-rN.json> [--model=sonnet] [--effort=medium] [--church=…] [--markdown=out.md]`.
 
   **Cost:** every model call goes through one wrapper (`apps/api/src/ai/metered.ts`; `ai/wrapper.test.ts` fails on a

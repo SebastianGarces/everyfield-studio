@@ -2,7 +2,7 @@
  * Compare the AI judge's clip picks with the rule picker's on one transcript, then show the AI publishing copy
  * (YouTube title and description, each clip's title and social caption) for the clips it would make.
  *
- *   bun apps/api/scripts/clip-judge-eval.ts <words.json> [--within=START,END] [--model=haiku] [--markdown=out.md]
+ *   bun apps/api/scripts/clip-judge-eval.ts <words.json> [--within=START,END] [--model=opus] [--effort=medium] [--markdown=out.md]
  *     [--church="Grace Church"] [--title="Sermon title"] [--preacher="Name"] [--date=2026-11-29] [--no-copy]
  *
  * `words.json` is the word-timed transcript `make_clips` caches per edit revision
@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { createDb, type NewAiUsage } from "@studio/db";
 import { writeCopy } from "../src/ai/copy.ts";
 import { dbUsageSink, metered } from "../src/ai/metered.ts";
-import { aiEffort, claudeCli } from "../src/ai/model.ts";
+import { aiEffort, claudeCli, DEFAULT_AI_MODEL, defaultTimeoutSeconds } from "../src/ai/model.ts";
 import { chooseClips, type ClipPick, clipJudge, rulePicks } from "../src/clips/judge.ts";
 import { toSentences, usableWords, type Word } from "../src/clips/pick.ts";
 
@@ -24,14 +24,14 @@ const args = process.argv.slice(2);
 const flag = (name: string) => args.find((a) => a.startsWith(`--${name}=`))?.split("=").slice(1).join("=");
 const file = args.find((a) => !a.startsWith("--"));
 if (!file) {
-  console.error("usage: bun apps/api/scripts/clip-judge-eval.ts <words.json> [--within=START,END] [--model=haiku] [--markdown=out.md]");
+  console.error("usage: bun apps/api/scripts/clip-judge-eval.ts <words.json> [--within=START,END] [--model=opus] [--effort=medium] [--markdown=out.md]");
   process.exit(2);
 }
 const json = (await Bun.file(file).json()) as { words?: Word[] } | Word[];
 const words = Array.isArray(json) ? json : (json.words ?? []);
 const [lo, hi] = (flag("within") ?? "").split(",").map(Number);
 const range = { withinStartSeconds: Number.isFinite(lo) ? lo : undefined, withinEndSeconds: Number.isFinite(hi) && hi! > 0 ? hi : undefined };
-const model = flag("model") ?? "haiku";
+const model = flag("model") ?? DEFAULT_AI_MODEL;
 const bin = process.env.STUDIO_CLAUDE_BIN || Bun.which("claude") || join(homedir(), ".local", "bin", "claude");
 
 console.log(`${words.length} words, ${fmt(words[0]?.startSeconds ?? 0)}–${fmt(words.at(-1)?.endSeconds ?? 0)}`);
@@ -44,7 +44,7 @@ const record = async (row: NewAiUsage) => {
   calls.push(row);
   await toDb(row);
 };
-const ai = metered(claudeCli({ bin, model, effort: aiEffort({ STUDIO_AI_EFFORT: flag("effort") }) }), record, { sermonId: flag("sermon") ?? null });
+const ai = metered(claudeCli({ bin, model, effort: aiEffort({ STUDIO_AI_EFFORT: flag("effort") }, model), timeoutMs: defaultTimeoutSeconds(model) * 1000 }), record, { sermonId: flag("sermon") ?? null });
 const judged = await chooseClips(words, clipJudge(ai), { ...range, onError: (e) => console.error("judge error:", e) });
 const seconds = ((performance.now() - t0) / 1000).toFixed(1);
 

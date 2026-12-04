@@ -117,9 +117,30 @@ export function cropWidth(width: number, height: number): number {
 
 // ── Trimming ──
 
-/** Padding around the words so a clip never clips the first consonant or the last breath of a sentence. */
-export const LEAD_IN_SECONDS = 0.15;
-export const TAIL_SECONDS = 0.35;
+/**
+ * Room left before a clip's first word and after its last, so the first consonant and the last breath are never
+ * cut. The pad never reaches into a neighbouring word: it shrinks to the silence between the two words, less
+ * `PAD_SAFETY_SECONDS` (whisper's word edges are close, not exact), down to none when the words touch.
+ */
+export const CLIP_PAD_SECONDS = 0.4;
+export const PAD_SAFETY_SECONDS = 0.05;
+
+/** The pad that fits in a silence of `gapSeconds` (Infinity: no neighbour). */
+export function padFor(gapSeconds: number): number {
+  return Math.max(0, Math.min(CLIP_PAD_SECONDS, gapSeconds - PAD_SAFETY_SECONDS));
+}
+
+/** A clip start before a word starting at `wordStart`: padded, after the previous word, never before `minSeconds`. */
+export function padBefore(wordStart: number, prevWordEnd: number | null, minSeconds = 0): number {
+  const pad = padFor(prevWordEnd == null ? Infinity : wordStart - prevWordEnd);
+  return round(Math.min(wordStart, Math.max(minSeconds, wordStart - pad)));
+}
+
+/** A clip end after a word ending at `wordEnd`: padded, before the next word, never after `maxSeconds`. */
+export function padAfter(wordEnd: number, nextWordStart: number | null, maxSeconds = Infinity): number {
+  const pad = padFor(nextWordStart == null ? Infinity : nextWordStart - wordEnd);
+  return round(Math.max(wordEnd, Math.min(maxSeconds, wordEnd + pad)));
+}
 
 export interface ClipWindow {
   startSeconds: number;
@@ -172,20 +193,24 @@ export function checkWindow(w: ClipWindow, bounds: TrimBounds, rules: { minSecon
 }
 
 /**
- * The cut points next to each word: a start just before it (lead-in, but never into the previous word) and an end
- * just after it (tail, but never into the next word). Sorted, as `words` is.
+ * The cut points next to each word: a start just before it and an end just after it, padded by `padBefore` and
+ * `padAfter` (never into a neighbouring word). Sorted, as `words` is.
  */
 export function wordEdges(words: Word[]): { starts: number[]; ends: number[] } {
   const spoken = words.filter((w) => w.text.trim());
-  const starts: number[] = [];
-  const ends: number[] = [];
-  spoken.forEach((w, i) => {
-    const prev = spoken[i - 1];
-    const next = spoken[i + 1];
-    starts.push(round(Math.max(w.startSeconds - LEAD_IN_SECONDS, prev ? (prev.endSeconds + w.startSeconds) / 2 : -Infinity, 0)));
-    ends.push(round(Math.min(w.endSeconds + TAIL_SECONDS, next ? (w.endSeconds + next.startSeconds) / 2 : Infinity)));
-  });
-  return { starts, ends };
+  return {
+    starts: spoken.map((w, i) => padBefore(w.startSeconds, spoken[i - 1]?.endSeconds ?? null)),
+    ends: spoken.map((w, i) => padAfter(w.endSeconds, spoken[i + 1]?.startSeconds ?? null)),
+  };
+}
+
+/** The padded cut just before (`start`) or just after (`end`) one of `words`. */
+export function cutNextTo(words: Word[], word: Word, side: "start" | "end"): number {
+  const spoken = words.filter((w) => w.text.trim());
+  const i = spoken.indexOf(word);
+  return side === "start"
+    ? padBefore(word.startSeconds, spoken[i - 1]?.endSeconds ?? null)
+    : padAfter(word.endSeconds, i >= 0 ? (spoken[i + 1]?.startSeconds ?? null) : null);
 }
 
 /** The value in sorted `points` nearest `t`, if it is within `toleranceSeconds`; otherwise `t`. */

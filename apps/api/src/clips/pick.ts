@@ -1,4 +1,4 @@
-import { CLIP_RULES, ENDS_SENTENCE, LEAD_IN_SECONDS, type Sentence, TAIL_SECONDS, toSentences, type Word } from "@studio/shared";
+import { CLIP_RULES, ENDS_SENTENCE, padAfter, padBefore, type Sentence, toSentences, type Word } from "@studio/shared";
 
 export { MAX_SENTENCE_SECONDS, type Sentence, toSentences, type Word } from "@studio/shared";
 
@@ -45,8 +45,6 @@ export interface PickOptions {
   spacingSeconds?: number;
 }
 
-const LEAD_IN = LEAD_IN_SECONDS;
-const TAIL = TAIL_SECONDS;
 
 export function scoreWindow(sentences: Sentence[], nextWordStart: number | null, prevWordEnd: number | null): Omit<Candidate, "startSeconds" | "endSeconds"> {
   const words = sentences.flatMap((s) => s.words);
@@ -112,15 +110,13 @@ export function usableWords(words: Word[], opts: Pick<PickOptions, "withinStartS
 }
 
 /**
- * The cut points of a clip from sentence `i` through sentence `j`: padded so no consonant or breath is lost,
- * never into a neighbouring sentence or outside [lo, hi].
+ * The cut points of a clip from sentence `i` through sentence `j`: padded so no consonant or breath is lost
+ * (`padBefore`/`padAfter`), never into the neighbouring word or outside the sermon [lo, hi].
  */
 export function windowBounds(sentences: Sentence[], i: number, j: number, lo = -Infinity, hi = Infinity): { startSeconds: number; endSeconds: number } {
-  const prevEnd = i > 0 ? sentences[i - 1]!.endSeconds : -Infinity;
-  const nextStart = sentences[j + 1]?.startSeconds ?? Infinity;
   return {
-    startSeconds: round(Math.max(lo, sentences[i]!.startSeconds - LEAD_IN, prevEnd)),
-    endSeconds: round(Math.min(hi, sentences[j]!.endSeconds + TAIL, nextStart - 0.05)),
+    startSeconds: padBefore(sentences[i]!.startSeconds, i > 0 ? sentences[i - 1]!.endSeconds : null, Math.max(0, lo)),
+    endSeconds: padAfter(sentences[j]!.endSeconds, sentences[j + 1]?.startSeconds ?? null, hi),
   };
 }
 
@@ -181,4 +177,3 @@ export function clipTitle(openingLine: string): string {
   return words.length > 8 ? `${short}…` : short;
 }
 
-const round = (n: number) => Math.round(n * 1000) / 1000;

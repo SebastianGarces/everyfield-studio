@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NewAiUsage } from "@studio/db";
 import { metered } from "./metered.ts";
-import { localAiBackend } from "./model.ts";
+import { defaultTimeoutSeconds, localAiBackend } from "./model.ts";
 
 describe("AI model and effort from the environment", () => {
   let dir = "";
@@ -32,15 +32,21 @@ describe("AI model and effort from the environment", () => {
     expect(rows[0]).toMatchObject({ model: "opus", backend: "Claude opus, medium effort (local CLI)", costUsd: 0.01, ok: true });
   });
 
-  test("unset: haiku with the CLI's default effort; an unknown effort is ignored", async () => {
+  test("unset: opus at medium effort with a 600 s timeout; haiku via env runs at its own default effort", async () => {
     const bin = await fakeCli();
-    for (const STUDIO_AI_EFFORT of [undefined, "turbo"]) {
-      const backend = await localAiBackend({ STUDIO_AI: "claude", STUDIO_CLAUDE_BIN: bin, STUDIO_AI_EFFORT });
-      expect(backend?.name).toBe("Claude haiku (local CLI)");
+    const cases = [
+      [{}, "Claude opus, medium effort (local CLI)", ["--model", "opus", "--effort", "medium"]],
+      [{ STUDIO_AI_EFFORT: "turbo" }, "Claude opus, medium effort (local CLI)", ["--model", "opus", "--effort", "medium"]],
+      [{ STUDIO_AI_MODEL: "haiku" }, "Claude haiku (local CLI)", ["--model", "haiku", "--tools"]],
+    ] as const;
+    for (const [env, name, flags] of cases) {
+      const backend = await localAiBackend({ STUDIO_AI: "claude", STUDIO_CLAUDE_BIN: bin, ...env });
+      expect(backend?.name).toBe(name);
       await metered(backend!, async () => {}, { sermonId: null }).generate({ feature: "clip_judge", system: "s", prompt: "p", schema: {} });
       const args = (await Bun.file(join(dir, "args")).text()).split("\n");
-      expect(args).not.toContain("--effort");
-      expect(args[args.indexOf("--model") + 1]).toBe("haiku");
+      expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + flags.length)).toEqual([...flags]);
     }
+    expect(defaultTimeoutSeconds("opus")).toBe(600);
+    expect(defaultTimeoutSeconds("haiku")).toBe(180);
   });
 });

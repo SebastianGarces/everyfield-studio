@@ -95,8 +95,8 @@ describe("AI clip judge", () => {
     const runs: [number, number][] = [[0, 7], [9, 16], [26, 33], [40, 47]];
     for (const [k, [i, j]] of runs.entries()) {
       const p = got.picks[k]!;
-      // On sentence edges (with the breath padding), 30–60 s, captions start on the first sentence.
-      expect(p.startSeconds).toBeCloseTo(s[i]!.startSeconds - 0.15, 3);
+      // On sentence edges with the full 0.4 s pad (the 0.6 s pauses leave room), 30–60 s, captions start on the first sentence.
+      expect(p.startSeconds).toBeCloseTo(Math.max(0, s[i]!.startSeconds - 0.4), 3);
       expect(p.endSeconds).toBeGreaterThan(s[j]!.endSeconds);
       expect(p.endSeconds).toBeLessThan(s[j + 1]!.startSeconds);
       expect(p.endSeconds - p.startSeconds).toBeGreaterThanOrEqual(30);

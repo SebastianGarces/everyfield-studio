@@ -154,7 +154,7 @@ export const isAiEffort = (v: string): v is AiEffort => (AI_EFFORTS as readonly 
 
 export interface ClaudeCliOptions {
   bin: string;
-  /** A small, fast model by default. */
+  /** Default: DEFAULT_AI_MODEL. */
   model?: string;
   /** `--effort`; unset leaves the CLI's default for the model. */
   effort?: AiEffort;
@@ -170,7 +170,7 @@ export interface ClaudeCliOptions {
  * - Started through `spawnTracked` with the job's signal: a worker shutdown kills it like ffmpeg.
  */
 export function claudeCli(opts: ClaudeCliOptions): AiBackend {
-  const model = opts.model ?? "haiku";
+  const model = opts.model ?? DEFAULT_AI_MODEL;
   const timeoutMs = opts.timeoutMs ?? 180_000;
   return {
     name: `Claude ${model}${opts.effort ? `, ${opts.effort} effort` : ""} (local CLI)`,
@@ -242,17 +242,28 @@ export async function localAiBackend(env: Record<string, string | undefined> = p
   if (!mode && env.NODE_ENV === "test") return null;
   const bin = env.STUDIO_CLAUDE_BIN || Bun.which("claude") || join(homedir(), ".local", "bin", "claude");
   if (!existsSync(bin)) return null;
+  const model = env.STUDIO_AI_MODEL?.trim() || DEFAULT_AI_MODEL;
   const timeout = Number(env.STUDIO_AI_TIMEOUT_SECONDS);
-  return claudeCli({ bin, model: env.STUDIO_AI_MODEL?.trim() || "haiku", effort: aiEffort(env), timeoutMs: timeout > 0 ? timeout * 1000 : undefined });
+  return claudeCli({ bin, model, effort: aiEffort(env, model), timeoutMs: (timeout > 0 ? timeout : defaultTimeoutSeconds(model)) * 1000 });
 }
 
-/** `STUDIO_AI_EFFORT` (low, medium, high, xhigh, max). Blank or unknown: the CLI's default (unknown is logged). */
-export function aiEffort(env: Record<string, string | undefined> = process.env): AiEffort | undefined {
+/** Opus at medium effort: chose better clips than haiku on the Nov 29 service (PR #4), at about 28× the cost. */
+export const DEFAULT_AI_MODEL = "opus";
+export const DEFAULT_AI_EFFORT: AiEffort = "medium";
+
+/** Opus can take minutes on a long sermon; smaller models answer well inside 180 s. */
+export const defaultTimeoutSeconds = (model: string) => (model.toLowerCase().includes("opus") ? 600 : 180);
+
+/**
+ * `STUDIO_AI_EFFORT` (low, medium, high, xhigh, max). Blank: medium for the default model, else the CLI's default
+ * for that model. Unknown values are logged and treated as blank.
+ */
+export function aiEffort(env: Record<string, string | undefined> = process.env, model = DEFAULT_AI_MODEL): AiEffort | undefined {
   const v = (env.STUDIO_AI_EFFORT ?? "").trim().toLowerCase();
-  if (!v) return undefined;
+  if (!v) return model === DEFAULT_AI_MODEL ? DEFAULT_AI_EFFORT : undefined;
   if (isAiEffort(v)) return v;
-  console.warn(`STUDIO_AI_EFFORT=${v} is not one of ${AI_EFFORTS.join(", ")}; using the model's default effort.`);
-  return undefined;
+  console.warn(`STUDIO_AI_EFFORT=${v} is not one of ${AI_EFFORTS.join(", ")}; ignoring it.`);
+  return aiEffort({}, model);
 }
 
 /** One startup line saying which AI runs the clip judge and copy, or why none does. */

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { captionLines, clampWindow, snapWindow, type Word, wordEdges, wordsAround, zoomAt, zoomLimits } from "./clip-window.ts";
+import { captionLines, clampWindow, CLIP_PAD_SECONDS, cutNextTo, padAfter, padBefore, snapWindow, type Word, wordEdges, wordsAround, zoomAt, zoomLimits } from "./clip-window.ts";
 
 const bounds = { minSeconds: 10, maxSeconds: 200 };
 const rules = { minSeconds: 30, maxSeconds: 60 };
@@ -31,25 +31,54 @@ describe("snapping a dragged edge to the transcript", () => {
   const edges = wordEdges(words);
 
   test("cut points pad each word but never reach into its neighbour", () => {
-    expect(edges.starts).toEqual([39.85, 40.45, 40.95, 42.25, 42.85]);
-    expect(edges.ends).toEqual([40.45, 40.95, 41.75, 42.85, 43.55]);
+    // A 1 s breath leaves the full 0.4 s; 0.1 s between words leaves 0.05 s (the gap less the 0.05 s margin).
+    expect(edges.starts).toEqual([39.6, 40.45, 40.95, 42, 42.85]);
+    expect(edges.ends).toEqual([40.45, 40.95, 41.8, 42.85, 43.6]);
+    expect(cutNextTo(words, words[3]!, "start")).toBe(42);
+    expect(cutNextTo(words, words[2]!, "end")).toBe(41.8);
   });
 
   test("a start near a word snaps to just before it; out of reach it stays where it was dropped", () => {
     const w = { startSeconds: 42.1, endSeconds: 90 };
-    expect(snapWindow(w, "start", edges, 0.3, bounds).startSeconds).toBe(42.25);
-    expect(snapWindow(w, "start", edges, 0.1, bounds).startSeconds).toBe(42.1);
+    expect(snapWindow(w, "start", edges, 0.3, bounds).startSeconds).toBe(42);
+    expect(snapWindow(w, "start", edges, 0.05, bounds).startSeconds).toBe(42.1);
   });
 
   test("an end snaps to just after a word, and the result still obeys the length rules", () => {
-    expect(snapWindow({ startSeconds: 0, endSeconds: 41.6 }, "end", edges, 0.3, { minSeconds: 0, maxSeconds: 200 }).endSeconds).toBe(41.75);
-    // Snapping 41.6 → 41.75 would make a 31.75 s clip from 10: fine. From 12 it would be under 30 s: the length rule wins.
+    expect(snapWindow({ startSeconds: 0, endSeconds: 41.6 }, "end", edges, 0.3, { minSeconds: 0, maxSeconds: 200 }).endSeconds).toBe(41.8);
+    // From 12, snapping 41.6 → 41.8 would be under 30 s: the length rule wins.
     expect(snapWindow({ startSeconds: 12, endSeconds: 41.6 }, "end", edges, 0.3, bounds).endSeconds).toBe(42);
   });
 
   test("a moved window snaps by whichever edge is nearer a word, keeping its length", () => {
     const moved = snapWindow({ startSeconds: 42.2, endSeconds: 82.2 }, "move", edges, 0.3, bounds);
-    expect(moved).toEqual({ startSeconds: 42.25, endSeconds: 82.25 });
+    expect(moved).toEqual({ startSeconds: 42, endSeconds: 82 });
+  });
+});
+
+describe("clip padding: 0.4 s around the words, never into a neighbouring word or past the sermon", () => {
+  test("a normal gap gets the full pad", () => {
+    // "…alone." ends at 50.0, a 1.2 s pause, "God is near." starts at 51.2.
+    expect(padBefore(51.2, 50.0)).toBe(50.8); // CLIP_PAD_SECONDS before
+    expect(padAfter(50.0, 51.2)).toBe(50.4);
+    expect(CLIP_PAD_SECONDS).toBe(0.4);
+  });
+
+  test("a tight gap is clamped to the gap less the safety margin, and touching words get none", () => {
+    // 0.25 s between words: 0.2 s of pad, ending 0.05 s short of the neighbour.
+    expect(padBefore(51.25, 51.0)).toBe(51.05);
+    expect(padAfter(51.0, 51.25)).toBe(51.2);
+    // whisper often gives touching words (end == next start): the cut is on the word edge itself.
+    expect(padBefore(807.71, 807.71)).toBe(807.71);
+    expect(padAfter(808.72, 808.72)).toBe(808.72);
+  });
+
+  test("a clip at the sermon's edge stops at the edge", () => {
+    // The sermon starts at 7.96 (after the opening clip) and ends at 2650.32 (before the closing clip).
+    expect(padBefore(8.1, null, 7.96)).toBe(7.96);
+    expect(padAfter(2650.2, null, 2650.32)).toBe(2650.32);
+    // A word right on the edge is never cut into.
+    expect(padBefore(7.96, null, 7.96)).toBe(7.96);
   });
 });
 
