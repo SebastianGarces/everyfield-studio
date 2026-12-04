@@ -1,30 +1,197 @@
 @import "tailwindcss";
 
+/*
+ * Dark by default (design/suno-distilled.md). Neutral near-black, warm white ink and cream pills, and one warm
+ * gradient family (orange → hot pink) that is always paired with grain.
+ */
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --color-ink: oklch(0.21 0.02 265);
-  --color-muted: oklch(0.52 0.02 265);
-  --color-line: oklch(0.92 0.005 265);
-  --color-canvas: oklch(0.985 0.003 265);
-  --color-brand: oklch(0.55 0.16 255);
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --color-canvas: oklch(0.174 0.004 286); /* #101012 */
+  --color-surface: oklch(0.2 0.004 286); /* #171719 */
+  --color-raised: oklch(0.23 0.005 286); /* #1d1d1f */
+  --color-line: oklch(1 0 0 / 0.08);
+  --color-line-strong: oklch(1 0 0 / 0.16);
+  --color-ink: oklch(0.985 0 0);
+  --color-muted: oklch(0.82 0.004 286); /* #c5c5c7 */
+  --color-faint: oklch(0.6 0.006 286); /* #7c7c80, a step lighter for contrast */
+  --color-brand: oklch(0.68 0.23 356); /* #fa409b: a signal, not a fill */
+  --color-cream: oklch(0.97 0.007 80); /* #f7f4ef: the primary button */
+  --color-orange: oklch(0.64 0.18 45); /* #df6019 */
+  --color-ember-red: oklch(0.63 0.19 35); /* #e34d31 */
+  --color-violet: oklch(0.6 0.2 320);
+  --color-magenta: oklch(0.6 0.21 2); /* #e43c7b, deepened for white text */
+  --color-amber: oklch(0.78 0.16 60);
+  --color-ok: oklch(0.8 0.15 160);
+  --color-warn: oklch(0.85 0.14 85);
+  --color-danger: oklch(0.72 0.18 25);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --animate-shimmer: shimmer 1.8s linear infinite;
+  --animate-drift: drift 14s ease-in-out infinite alternate;
+  --animate-rise: rise 260ms var(--ease-out) both;
+
+  @keyframes shimmer {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(100%);
+    }
+  }
+  @keyframes drift {
+    from {
+      transform: translate3d(-6%, -4%, 0) rotate(0deg) scale(1);
+    }
+    to {
+      transform: translate3d(6%, 4%, 0) rotate(8deg) scale(1.12);
+    }
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+}
+
+:root {
+  /* Suno's Create button: orange into hot pink, with a touch of amber light. */
+  --gradient-ember:
+    radial-gradient(60% 120% at 70% 50%, oklch(0.6 0.21 2 / 0.9), transparent 70%),
+    linear-gradient(100deg, var(--color-orange) 0%, var(--color-ember-red) 55%, var(--color-magenta) 100%);
+  /* Fractal noise, tiled. Sits over every gradient so colour bands never show. */
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
 html {
-  color-scheme: light;
+  color-scheme: dark;
+  background: var(--color-canvas);
+  color: var(--color-ink);
   -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: oklch(0.65 0.24 5 / 0.35);
+}
+
+/* Any gradient gets grain: add `grain` next to the gradient's class. */
+@utility grain {
+  position: relative;
+  isolation: isolate;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    /* Inside the isolated context: above the gradient background, below the content. */
+    z-index: -1;
+    pointer-events: none;
+    border-radius: inherit;
+    background-image: var(--grain);
+    background-size: 180px;
+    mix-blend-mode: overlay;
+    opacity: var(--grain-strength, 0.4);
+  }
+}
+/* Ambient glows get a faint grain; buttons and covers the full one. */
+@utility grain-soft {
+  --grain-strength: 0.18;
+}
+@utility bg-ember {
+  background-image: var(--gradient-ember);
+}
+@utility text-ember {
+  background-image: var(--gradient-ember);
+  background-clip: text;
+  color: transparent;
+}
+/* A band of light that sweeps across a placeholder while something is being made. */
+@utility shimmer {
+  position: relative;
+  overflow: hidden;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    background: linear-gradient(100deg, transparent 20%, oklch(1 0 0 / 0.09) 50%, transparent 80%);
+    animation: var(--animate-shimmer);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    &::before {
+      animation: none;
+    }
+  }
+}
+/* A soft glow behind a hero or a running job. Put it inside a `grain` parent with overflow hidden. */
+@utility aurora {
+  position: absolute;
+  inset: -30%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(45% 55% at 30% 30%, oklch(0.62 0.17 45 / 0.5), transparent 70%),
+    radial-gradient(40% 50% at 72% 45%, oklch(0.58 0.22 5 / 0.42), transparent 70%),
+    radial-gradient(35% 45% at 50% 90%, oklch(0.5 0.18 320 / 0.3), transparent 70%);
+  filter: blur(24px);
+}
+
+@utility note {
+  @apply rounded-xl px-3.5 py-2.5 text-sm ring-1 ring-inset;
 }
 
 @layer components {
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-brand px-3.5 py-2 text-sm font-medium text-white shadow-sm transition-[background-color,scale] hover:bg-brand/90 active:scale-[0.96] disabled:cursor-not-allowed disabled:bg-brand/50 disabled:active:scale-100;
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-cream px-4 py-2 text-sm font-semibold text-canvas transition-[background-color,scale,opacity] duration-150 ease-(--ease-out) hover:bg-white active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100;
+  }
+  /* The one action that makes something: Upload, Edit sermon, Make clips. */
+  .btn-create {
+    @apply grain bg-ember inline-flex items-center justify-center gap-2 overflow-hidden rounded-full px-4.5 py-2 text-sm font-semibold text-white shadow-[0_8px_30px_-10px_oklch(0.65_0.24_5/0.7)] transition-[scale,opacity,filter] duration-150 ease-(--ease-out) hover:brightness-110 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none disabled:active:scale-100;
   }
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-line bg-white px-3 py-1.5 text-sm font-medium text-ink transition-[background-color,scale] hover:bg-canvas active:scale-[0.96] disabled:cursor-not-allowed disabled:text-muted disabled:active:scale-100;
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-white/[0.07] px-3.5 py-1.5 text-sm font-medium text-ink ring-1 ring-line transition-[background-color,scale] duration-150 ease-(--ease-out) ring-inset hover:bg-white/[0.12] active:scale-[0.97] disabled:cursor-not-allowed disabled:text-faint disabled:hover:bg-white/[0.07] disabled:active:scale-100;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium text-muted transition-[background-color,color,scale] duration-150 ease-(--ease-out) hover:bg-white/[0.07] hover:text-ink active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .panel {
+    @apply rounded-2xl bg-surface ring-1 ring-line ring-inset;
   }
   .field-label {
-    @apply block text-sm font-medium;
+    @apply block text-sm font-medium text-ink;
   }
   .field-input {
-    @apply mt-1 block w-full rounded-lg border border-line bg-white px-3 py-2 text-sm shadow-xs focus-visible:outline-2 focus-visible:outline-brand;
+    @apply mt-1.5 block w-full rounded-xl border-0 bg-white/[0.05] px-3.5 py-2.5 text-sm text-ink ring-1 ring-line placeholder:text-faint ring-inset focus-visible:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-60;
   }
+  .note-danger {
+    @apply note bg-danger/10 text-[oklch(0.86_0.08_25)] ring-danger/25;
+  }
+  .note-warn {
+    @apply note bg-warn/10 text-[oklch(0.9_0.08_85)] ring-warn/25;
+  }
+  .note-ok {
+    @apply note bg-ok/10 text-[oklch(0.9_0.08_160)] ring-ok/25;
+  }
+  .note-muted {
+    @apply note bg-white/[0.04] text-muted ring-line;
+  }
+  .kbd {
+    @apply rounded-md bg-white/[0.08] px-1.5 py-0.5 font-mono text-[11px] text-muted ring-1 ring-line ring-inset;
+  }
+}
+
+:focus-visible {
+  outline-color: var(--color-brand);
+}
+
+input[type="file"]::file-selector-button {
+  margin-right: 0.75rem;
+  border: 0;
+  border-radius: 9999px;
+  background: oklch(1 0 0 / 0.08);
+  color: var(--color-ink);
+  padding: 0.375rem 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
 }

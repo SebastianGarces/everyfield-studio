@@ -3,9 +3,9 @@ import { useState } from "react";
 import { formatDuration } from "../lib/format";
 
 const CONFIDENCE: Record<OrderConfidence, { label: string; className: string }> = {
-  high: { label: "Sure", className: "bg-emerald-50 text-emerald-800" },
-  medium: { label: "Likely", className: "bg-amber-50 text-amber-800" },
-  low: { label: "Check", className: "bg-red-50 text-red-700" },
+  high: { label: "Sure", className: "bg-ok/10 text-[oklch(0.88_0.09_160)] ring-1 ring-inset ring-ok/25" },
+  medium: { label: "Likely", className: "bg-warn/10 text-[oklch(0.9_0.08_85)] ring-1 ring-inset ring-warn/25" },
+  low: { label: "Check", className: "bg-danger/10 text-[oklch(0.86_0.08_25)] ring-1 ring-inset ring-danger/25" },
 };
 
 export function ConfidenceBadge({ confidence }: { confidence: OrderConfidence }) {
@@ -67,7 +67,7 @@ export function PartOrderList({
           {order.length} files · {formatDuration(total)} in all
         </span>
       </div>
-      <div className="flex items-start gap-2 rounded-lg bg-canvas px-3 py-2 text-sm">
+      <div className="flex items-start gap-2 rounded-xl bg-white/[0.04] px-3 py-2 text-sm ring-1 ring-line ring-inset">
         <ConfidenceBadge confidence={detected.confidence} />
         <p data-testid="order-summary">{detected.summary}</p>
       </div>
@@ -79,7 +79,7 @@ export function PartOrderList({
           </button>
         </p>
       )}
-      <ol className="divide-y divide-line rounded-xl border border-line" data-testid="part-order">
+      <ol className="divide-y divide-line overflow-hidden rounded-2xl ring-1 ring-line ring-inset" data-testid="part-order">
         {parts.map((p, k) => (
           <PartRow
             key={p.uploadId}
@@ -146,7 +146,7 @@ function PartRow(props: {
         props.onDrop();
       }}
       data-testid="part-row"
-      className={`flex items-start gap-3 bg-white px-3 py-3 first:rounded-t-xl last:rounded-b-xl ${props.dragging ? "opacity-50" : ""} ${props.dropTarget ? "shadow-[inset_0_2px_0_var(--color-brand)]" : ""} ${disabled ? "" : "cursor-grab active:cursor-grabbing"}`}
+      className={`flex items-start gap-3 bg-surface px-3 py-3 first:rounded-t-xl last:rounded-b-xl ${props.dragging ? "opacity-50" : ""} ${props.dropTarget ? "shadow-[inset_0_2px_0_var(--color-brand)]" : ""} ${disabled ? "" : "cursor-grab active:cursor-grabbing"}`}
     >
       <span aria-hidden className="mt-0.5 select-none text-muted">
         ⋮⋮
@@ -158,11 +158,11 @@ function PartRow(props: {
             {p.name}
           </span>
           <span className="text-xs text-muted tabular-nums">{formatDuration(p.durationSeconds)}</span>
-          {studioReason ? <ConfidenceBadge confidence={p.confidence} /> : <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">Moved by you</span>}
+          {studioReason ? <ConfidenceBadge confidence={p.confidence} /> : <span className="rounded-full bg-white/[0.07] px-2 py-0.5 text-xs font-medium text-muted ring-1 ring-line ring-inset">Moved by you</span>}
         </div>
         {studioReason && <p className="mt-1 text-sm text-muted text-pretty">{p.reason}</p>}
         {notes.map((n) => (
-          <p key={n} className="mt-1 text-sm text-amber-800">
+          <p key={n} className="mt-1 text-sm text-warn">
             {n}
           </p>
         ))}
