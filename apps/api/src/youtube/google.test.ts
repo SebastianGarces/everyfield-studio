@@ -13,6 +13,7 @@ const api: YouTubeApi = {
   apiBase: `${server.url}yt`,
   uploadUrl: `${server.url}upload`,
   revokeUrl: `${server.url}revoke`,
+  thumbnailUrl: `${server.url}thumbnails`,
 };
 
 describe("Google failures", () => {

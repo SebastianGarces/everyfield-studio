@@ -135,6 +135,11 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
           : null,
       needsReconnect: ytJob?.status === "failed" && (ytJob.lastError ?? "").includes(YOUTUBE_RECONNECT_MESSAGE),
       problem: deps.youtube && !conn ? (settings?.youtubeConnectProblem ?? null) : null,
+      thumbnail: s.youtubeThumbnailKey ? { url: mediaPath(s.youtubeThumbnailKey), frameSeconds: s.youtubeThumbnailFrameSeconds } : null,
+      thumbnailResult:
+        s.youtubeVideoId && !s.youtubeUploadUri && (s.youtubeThumbnailSetAt || s.youtubeThumbnailError)
+          ? { applied: Boolean(s.youtubeThumbnailSetAt), error: s.youtubeThumbnailError }
+          : null,
       video:
         s.youtubeVideoId && !s.youtubeUploadUri
           ? postedVideo(s.youtubeVideoId, s.youtubeTitle ?? s.title, s)
@@ -353,7 +358,7 @@ export async function publishYouTube(deps: PublishingDeps, sermonId: string, req
   const late = scheduleProblem(input.data.publishAt);
   if (late) return late;
   const { title, description, visibility, publishAt } = input.data;
-  const payload: YouTubeUploadPayload = { editRevision: s.editRevision, title, description, visibility, publishAt };
+  const payload: YouTubeUploadPayload = { editRevision: s.editRevision, title, description, visibility, publishAt, thumbnailKey: s.youtubeThumbnailKey };
   const { job, created } = await enqueueOrRetry(deps.db, {
     sermonId,
     kind: "youtube_upload",
@@ -361,6 +366,8 @@ export async function publishYouTube(deps: PublishingDeps, sermonId: string, req
     payload: { ...payload },
     steps: pendingSteps("youtube_upload"),
   });
+  // A new post starts with no thumbnail outcome; the job records one.
+  if (created) await deps.db.update(sermons).set({ youtubeThumbnailSetAt: null, youtubeThumbnailError: null }).where(eq(sermons.id, sermonId));
   return json({ job: toJobSummary(job) }, { status: created ? 202 : 200 });
 }
 

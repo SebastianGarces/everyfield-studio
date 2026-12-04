@@ -5,6 +5,7 @@ import { aiUsageQuery, publishPodcast, publishYouTube, sermonQuery, youtubeConne
 import { formatPreachedOn } from "../lib/format";
 import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
 import { JobLine } from "./ui";
+import { ThumbnailPicker, ThumbnailResult } from "./thumbnail";
 import { PostedVideoNote, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
 
 export const isRunning = (j: JobSummary | null) => j != null && (j.status === "queued" || j.status === "running");
@@ -161,6 +162,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
             </a>
           </p>
           {yt.video && <PostedVideoNote video={yt.video} testId="youtube-published" />}
+          {yt.video && <ThumbnailResult s={s} />}
           {running && yt.job && <RunningJob job={yt.job} />}
           {failed && yt.job && yt.needsReconnect ? (
             <div className="note-danger" data-testid="youtube-needs-reconnect">
@@ -217,6 +219,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
                   Title and description written by AI from the transcript. Check them and change anything before you post.
                 </p>
               )}
+              <ThumbnailPicker s={s} disabled={publish.isPending} />
               <YouTubeChoiceFields state={choice} disabled={publish.isPending} />
               <button
                 type="submit"

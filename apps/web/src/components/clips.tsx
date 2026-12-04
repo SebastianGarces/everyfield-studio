@@ -502,7 +502,7 @@ function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummar
                 </>
               )}
               {!ready && <p className="text-xs text-muted">The clip is still rendering. You can post it when it's done.</p>}
-              <p className="text-xs text-faint">To {yt.channel.title}.</p>
+              <p className="text-xs text-faint">To {yt.channel.title}. YouTube picks the thumbnail for clips: it doesn't take a custom one for Shorts.</p>
             </>
           )}
           <ErrorNote error={post.error} />

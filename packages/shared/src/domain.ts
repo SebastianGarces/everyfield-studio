@@ -77,8 +77,20 @@ export const CLIP_STEPS = [
   { key: "write_copy", label: "Write titles and captions" },
 ] as const;
 
-/** One video post to YouTube. */
-export const YOUTUBE_STEPS = [{ key: "upload", label: "Upload to YouTube" }] as const;
+/** The sermon's post to YouTube: the video, then its custom thumbnail (skipped when none was chosen). */
+export const YOUTUBE_STEPS = [
+  { key: "upload", label: "Upload to YouTube" },
+  { key: "thumbnail", label: "Set the thumbnail" },
+] as const;
+
+/** A clip's post to YouTube. No thumbnail step: the API can't set a custom thumbnail on a Short. */
+export const CLIP_YOUTUBE_STEPS = [{ key: "upload", label: "Upload to YouTube" }] as const;
+
+/**
+ * YouTube's custom-thumbnail rules (thumbnails.set): JPG or PNG, at most 2 MB, 16:9, at least 640 px wide. Studio
+ * renders a picked frame at 1280×720, YouTube's recommended size.
+ */
+export const THUMBNAIL_RULES = { maxBytes: 2 * 1024 * 1024, minWidth: 640, width: 1280, height: 720, ratio: 16 / 9, ratioTolerance: 0.02 } as const;
 
 /** One podcast episode. */
 export const PODCAST_STEPS = [{ key: "extract_mp3", label: "Make the episode audio" }] as const;
@@ -90,7 +102,7 @@ export const JOB_STEPS: Record<JobKind, readonly { key: string; label: string }[
   youtube_upload: YOUTUBE_STEPS,
   podcast_publish: PODCAST_STEPS,
   reel_render: [{ key: "render", label: "Render the clip" }],
-  clip_youtube_upload: YOUTUBE_STEPS,
+  clip_youtube_upload: CLIP_YOUTUBE_STEPS,
 };
 
 /**

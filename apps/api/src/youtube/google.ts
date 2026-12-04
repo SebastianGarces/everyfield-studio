@@ -19,6 +19,8 @@ export interface YouTubeApi {
   apiBase: string;
   uploadUrl: string;
   revokeUrl: string;
+  /** thumbnails.set (media upload). The youtube.upload scope covers it. */
+  thumbnailUrl: string;
   /** Bytes per upload request; a multiple of 256 KiB (Google's rule). Tests use a small one. */
   chunkBytes?: number;
 }
@@ -32,6 +34,7 @@ export const GOOGLE_ENDPOINTS = {
   apiBase: "https://www.googleapis.com/youtube/v3",
   uploadUrl: "https://www.googleapis.com/upload/youtube/v3/videos",
   revokeUrl: "https://oauth2.googleapis.com/revoke",
+  thumbnailUrl: "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
 } as const;
 
 /** Upload a video, and read the channel's own name so the page can say which channel is connected. */
@@ -286,4 +289,29 @@ export async function sendChunk(sessionUri: string, accessToken: string, file: B
   if (p) return p;
   if (res.ok) return { done: true, videoId: ((await res.json()) as { id: string }).id };
   throw await googleError(res, "Uploading the video");
+}
+
+/** Set a video's custom thumbnail (thumbnails.set): the image bytes as the request body. */
+export async function setThumbnail(api: YouTubeApi, accessToken: string, videoId: string, image: Blob, contentType: string, signal?: AbortSignal): Promise<void> {
+  const res = await fetch(`${api.thumbnailUrl}?videoId=${encodeURIComponent(videoId)}`, {
+    method: "POST",
+    signal,
+    headers: { authorization: `Bearer ${accessToken}`, "content-type": contentType, "content-length": String(image.size) },
+    body: image,
+  });
+  if (!res.ok) throw await googleError(res, "Setting the thumbnail");
+}
+
+/**
+ * Why YouTube didn't take a thumbnail, in words for the pastor. The commonest cause: custom thumbnails need a
+ * phone-verified channel, and YouTube answers 403 until it is.
+ */
+export function thumbnailProblem(err: unknown): string {
+  if (err instanceof GoogleError) {
+    if (err.status === 403) return "YouTube didn't take the thumbnail: this channel can't use custom thumbnails yet. Verify the channel at youtube.com/verify, then try again.";
+    if (err.status === 413 || err.reason === "mediaBodyTooLarge") return "YouTube didn't take the thumbnail: the image is over 2 MB.";
+    if (err.reason === "invalidImage") return "YouTube didn't take the thumbnail: it couldn't read the image. Pick another one.";
+    if (err.status === 401 || err.reason === "invalid_grant") return "YouTube didn't take the thumbnail: the connection needs to be renewed. Reconnect YouTube, then try again.";
+  }
+  return "YouTube didn't take the thumbnail. The video is up; try the thumbnail again in a minute.";
 }

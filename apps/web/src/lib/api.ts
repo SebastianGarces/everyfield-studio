@@ -175,6 +175,27 @@ export function postClipYouTube(clipId: string, input: PostClipYouTubeInput) {
   return request(`/api/clips/${clipId}/youtube`, JobResponse, { method: "POST", body: JSON.stringify(input) });
 }
 
+const ThumbnailResponse = z.object({ thumbnail: z.object({ url: z.string(), frameSeconds: z.number().nullable() }).nullable() });
+
+/** Use the edited sermon's frame at `atSeconds` as the YouTube thumbnail (rendered 1280×720). */
+export function thumbnailFromFrame(sermonId: string, editRevision: number, atSeconds: number) {
+  return request(`/api/sermons/${sermonId}/thumbnail/frame`, ThumbnailResponse, { method: "POST", body: JSON.stringify({ editRevision, atSeconds }), signal: AbortSignal.timeout(60_000) });
+}
+
+/** Upload a JPG or PNG as the YouTube thumbnail. The API checks YouTube's rules (2 MB, 16:9, 640 px wide). */
+export function uploadThumbnail(sermonId: string, file: File) {
+  return request(`/api/sermons/${sermonId}/thumbnail`, ThumbnailResponse, { method: "PUT", body: file, headers: { "content-type": file.type }, signal: AbortSignal.timeout(60_000) });
+}
+
+export function removeThumbnail(sermonId: string) {
+  return request(`/api/sermons/${sermonId}/thumbnail`, ThumbnailResponse, { method: "DELETE" });
+}
+
+/** Send the chosen thumbnail to the posted video again (after YouTube refused it). */
+export function retryThumbnail(sermonId: string) {
+  return request(`/api/sermons/${sermonId}/youtube/thumbnail`, z.object({ applied: z.boolean(), error: z.string().nullable() }), { method: "POST", signal: AbortSignal.timeout(60_000) });
+}
+
 /** YouTube, the podcast feed and their states for the Connections page. */
 export const connectionsQuery = (churchId: string) =>
   queryOptions({

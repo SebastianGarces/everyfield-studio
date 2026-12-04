@@ -300,6 +300,10 @@ export const YouTubeState = z.object({
   needsReconnect: z.boolean(),
   /** Why the last Connect YouTube attempt failed, while not connected; null otherwise. */
   problem: YouTubeConnectProblem.nullable(),
+  /** The custom thumbnail chosen for the post: a frame of the edit (`frameSeconds`) or an uploaded image (null). */
+  thumbnail: z.object({ url: z.string(), frameSeconds: z.number().nullable() }).nullable(),
+  /** After posting with a thumbnail: whether YouTube took it, and if not, why in plain words. */
+  thumbnailResult: z.object({ applied: z.boolean(), error: z.string().nullable() }).nullable(),
 });
 export type YouTubeState = z.infer<typeof YouTubeState>;
 
@@ -322,6 +326,10 @@ export const PublishYouTubeInput = z.object({
   publishAt: z.iso.datetime({ offset: true }).nullable().default(null),
 });
 export type PublishYouTubeInput = z.infer<typeof PublishYouTubeInput>;
+
+/** `POST /api/sermons/:id/thumbnail/frame`: use the edited sermon's frame at `atSeconds` as the YouTube thumbnail. */
+export const ThumbnailFrameInput = z.object({ editRevision: z.number().int().positive(), atSeconds: z.number().nonnegative() });
+export type ThumbnailFrameInput = z.infer<typeof ThumbnailFrameInput>;
 
 /** `POST /api/clips/:id/youtube`: post this render of the clip (its `captionRevision`) with this title and description. */
 export const PostClipYouTubeInput = PublishYouTubeInput.omit({ editRevision: true }).extend({ captionRevision: z.number().int().nonnegative() });

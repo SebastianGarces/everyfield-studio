@@ -6,6 +6,8 @@ import {
   refreshAccessToken,
   sendChunk,
   startUpload,
+  setThumbnail,
+  thumbnailProblem,
   UPLOAD_CHUNK_BYTES,
   uploadStatus,
   type UploadProgress,
@@ -22,6 +24,8 @@ export interface YouTubeUploadPayload {
   /** Absent on jobs queued before visibility existed: those were Private. */
   visibility?: YouTubeVisibility;
   publishAt?: string | null;
+  /** The custom thumbnail chosen when Post was clicked (sermon only), or null. */
+  thumbnailKey?: string | null;
 }
 
 /** What the pastor chose, as Google gets it and as Studio keeps it on the sermon or clip. */
@@ -87,7 +91,10 @@ const upload: JobKindHandler["run"] = async (job, ctx) => {
   const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
   if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
   if (sermon.youtubeVideoId && sermon.youtubeEditRevision === payload.editRevision && !sermon.youtubeUploadUri) {
-    return { videoId: sermon.youtubeVideoId, reused: true };
+    // A retry after a crash between the video and its thumbnail finishes the thumbnail, once.
+    const pending = payload.thumbnailKey && !sermon.youtubeThumbnailSetAt && !sermon.youtubeThumbnailError;
+    const thumbnail = pending ? await applyThumbnail(ctx, youtube, sermon.churchId, sermon.id, sermon.youtubeVideoId, payload.thumbnailKey!) : null;
+    return { videoId: sermon.youtubeVideoId, reused: true, thumbnail };
   }
   if (sermon.editRevision !== payload.editRevision || !sermon.masterStorageKey || sermon.status !== "ready") {
     throw new NonRetryableError("The sermon was edited again after Publish was clicked. Publish again to send the new edit.");
@@ -109,12 +116,53 @@ const upload: JobKindHandler["run"] = async (job, ctx) => {
     .set({ youtubeVideoId: videoId, youtubeEditRevision: payload.editRevision, ...saved, youtubeUploadUri: null })
     .where(eq(sermons.id, sermon.id));
   await ctx.step("upload", "done", doneDetail(meta));
-  return { videoId, bytes: file.size };
+  const thumbnail = payload.thumbnailKey ? await applyThumbnail(ctx, youtube, sermon.churchId, sermon.id, videoId, payload.thumbnailKey) : null;
+  if (!payload.thumbnailKey) await ctx.step("thumbnail", "skipped", "YouTube picks one");
+  return { videoId, bytes: file.size, thumbnail };
 };
 
 const NOT_SET_UP = "YouTube is not set up on this computer (YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET).";
 
-export interface ClipYouTubeUploadPayload extends Omit<YouTubeUploadPayload, "editRevision"> {
+/**
+ * Set the sermon video's custom thumbnail and record the outcome on the sermon. Never throws for a Google refusal:
+ * the video is already published, so a thumbnail YouTube won't take (an unverified channel, most often) is a note
+ * with its reason, not a failed post. A worker shutdown still aborts it.
+ */
+export async function applyThumbnail(
+  ctx: Pick<JobContext, "db" | "storage" | "signal"> & { step?: JobContext["step"] },
+  youtube: YouTubeApi,
+  churchId: string,
+  sermonId: string,
+  videoId: string,
+  key: string,
+): Promise<{ applied: boolean; error: string | null }> {
+  const { db, storage, signal } = ctx;
+  await ctx.step?.("thumbnail", "running", null);
+  let error: string | null = null;
+  try {
+    const file = storage.file(key);
+    if (!(await file.exists())) throw new Error("thumbnail file is gone");
+    const contentType = key.endsWith(".png") ? "image/png" : "image/jpeg";
+    try {
+      await setThumbnail(youtube, await accessToken(db, youtube, churchId, { signal }), videoId, file, contentType, signal);
+    } catch (err) {
+      if (status(err) !== 401) throw err;
+      await setThumbnail(youtube, await accessToken(db, youtube, churchId, { force: true, signal }), videoId, file, contentType, signal);
+    }
+  } catch (err) {
+    if (signal.aborted) throw err;
+    error = err instanceof Error && err.message === "thumbnail file is gone" ? "The chosen thumbnail is gone. Pick it again, then try again." : thumbnailProblem(err);
+    console.error("thumbnails.set", err);
+  }
+  await db
+    .update(sermons)
+    .set(error ? { youtubeThumbnailError: error, youtubeThumbnailSetAt: null } : { youtubeThumbnailError: null, youtubeThumbnailSetAt: new Date() })
+    .where(eq(sermons.id, sermonId));
+  await ctx.step?.("thumbnail", error ? "skipped" : "done", error ? "Not applied" : "Custom thumbnail set");
+  return { applied: !error, error };
+}
+
+export interface ClipYouTubeUploadPayload extends Omit<YouTubeUploadPayload, "editRevision" | "thumbnailKey"> {
   clipId: string;
   /** The render being posted: a caption fix or a trim after the click makes a new render, which is not this one. */
   captionRevision: number;

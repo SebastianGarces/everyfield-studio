@@ -132,6 +132,12 @@ export const sermons = pgTable(
     /** What the video was posted as, and (Publish on) when YouTube makes it public. Saved with the upload session. */
     youtubeVisibility: youtubeVisibility("youtube_visibility"),
     youtubePublishAt: timestamp("youtube_publish_at", { withTimezone: true }),
+    /** The custom thumbnail chosen for the YouTube post (a picked frame or an uploaded JPG/PNG), and the frame's time. */
+    youtubeThumbnailKey: text("youtube_thumbnail_key"),
+    youtubeThumbnailFrameSeconds: doublePrecision("youtube_thumbnail_frame_seconds"),
+    /** After posting: when YouTube took the thumbnail, or why it didn't (the video is published either way). */
+    youtubeThumbnailSetAt: timestamp("youtube_thumbnail_set_at", { withTimezone: true }),
+    youtubeThumbnailError: text("youtube_thumbnail_error"),
     /** AI-written YouTube title and description (made with the clips); prefills the publish form for its revision. */
     youtubeSuggestion: jsonb("youtube_suggestion").$type<YouTubeSuggestion>(),
     /** The edit revision that went to YouTube. */
