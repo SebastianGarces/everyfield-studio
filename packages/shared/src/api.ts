@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AiFeature, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus } from "./domain.ts";
+import { AiFeature, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus, YouTubeConnectProblem } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -219,6 +219,10 @@ export const ClipSummary = z.object({
   /** The 9:16 framing kept for every render of this clip: a crop at `cropX` source pixels, or `fit`. Null until the first render finds it. */
   framing: z.enum(CLIP_FRAMINGS).nullable(),
   cropX: z.number().nullable(),
+  /** The clip on YouTube (always Private for now), once Post to YouTube finished. */
+  youtube: z.object({ id: z.string(), url: z.string(), title: z.string() }).nullable(),
+  /** The latest Post to YouTube job for this clip, if one was started. */
+  youtubeJob: JobSummary.nullable(),
 });
 export type ClipSummary = z.infer<typeof ClipSummary>;
 
@@ -287,6 +291,8 @@ export const YouTubeState = z.object({
   suggestion: YouTubeSuggestion.pick({ title: true, description: true, by: true }).nullable(),
   /** Google stopped accepting the stored connection (revoked, or 7 days old in Testing mode): connect again. */
   needsReconnect: z.boolean(),
+  /** Why the last Connect YouTube attempt failed, while not connected; null otherwise. */
+  problem: YouTubeConnectProblem.nullable(),
 });
 export type YouTubeState = z.infer<typeof YouTubeState>;
 
@@ -305,6 +311,34 @@ export const PublishYouTubeInput = z.object({
     .refine((d) => utf8Bytes(d) <= 5000, "The description is too long for YouTube (5,000 bytes)."),
 });
 export type PublishYouTubeInput = z.infer<typeof PublishYouTubeInput>;
+
+/** `POST /api/clips/:id/youtube`: post this render of the clip (its `captionRevision`) with this title and description. */
+export const PostClipYouTubeInput = PublishYouTubeInput.omit({ editRevision: true }).extend({ captionRevision: z.number().int().nonnegative() });
+export type PostClipYouTubeInput = z.infer<typeof PostClipYouTubeInput>;
+
+/**
+ * YouTube's state on the Connections page. `not_set_up`: Studio has no Google sign-in credentials, so there is
+ * nothing to click. `problem` (only when `not_connected`): why the last attempt failed.
+ */
+export const YouTubeConnection = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("not_set_up") }),
+  z.object({ status: z.literal("not_connected"), problem: YouTubeConnectProblem.nullable() }),
+  z.object({ status: z.literal("connected"), channel: z.object({ id: z.string(), title: z.string() }) }),
+]);
+export type YouTubeConnection = z.infer<typeof YouTubeConnection>;
+
+/** `GET /api/churches/:id/connections`: everything the Connections page lists. */
+export const ConnectionsResponse = z.object({
+  churchId: z.string().uuid(),
+  youtube: YouTubeConnection,
+  podcast: z.object({
+    feedUrl: z.string(),
+    ownerEmailMissing: z.boolean(),
+    /** False while the feed is on a localhost address: Spotify and Apple can't reach it until a public URL is set. */
+    reachable: z.boolean(),
+  }),
+});
+export type ConnectionsResponse = z.infer<typeof ConnectionsResponse>;
 
 export const PodcastState = z.object({
   feedUrl: z.string(),

@@ -37,10 +37,15 @@ function RootComponent() {
                 <Mark />
                 <span className="text-sm font-semibold tracking-tight">Everyfield Studio</span>
               </Link>
-              <Link to="/upload" className="btn-create px-3.5 py-1.5">
-                <Icon name="upload" className="size-3.5" />
-                Upload
-              </Link>
+              <div className="flex items-center gap-1">
+                <Link to="/settings/connections" className="btn-ghost size-9 p-0" aria-label="Settings: Connections">
+                  <Icon name="sliders" />
+                </Link>
+                <Link to="/upload" className="btn-create px-3.5 py-1.5">
+                  <Icon name="upload" className="size-3.5" />
+                  Upload
+                </Link>
+              </div>
             </div>
             <Outlet />
           </main>
@@ -71,6 +76,13 @@ function Sidebar() {
         <Link to="/" className={NAV_LINK} activeOptions={{ exact: true }} activeProps={{ className: "bg-white/[0.07] !text-ink" }}>
           <Icon name="library" />
           Sermons
+        </Link>
+        <p id="nav-settings" className="px-3 pt-6 pb-1.5 text-xs font-medium text-faint">
+          Settings
+        </p>
+        <Link to="/settings/connections" aria-describedby="nav-settings" className={NAV_LINK} activeProps={{ className: "bg-white/[0.07] !text-ink" }} data-testid="nav-connections">
+          <Icon name="plug" />
+          Connections
         </Link>
       </nav>
     </aside>

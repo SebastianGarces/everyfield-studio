@@ -20,6 +20,7 @@ export const JOB_KINDS = [
   "podcast_publish", // extract audio, add an item to the church's podcast RSS feed
   "reel_render", // render a 9:16 vertical clip for download
   "make_clips", // transcribe the edited sermon, pick the strongest moments, queue one reel_render per clip
+  "clip_youtube_upload", // post one rendered clip to YouTube (Private)
 ] as const;
 export const JobKind = z.enum(JOB_KINDS);
 export type JobKind = z.infer<typeof JobKind>;
@@ -89,7 +90,18 @@ export const JOB_STEPS: Record<JobKind, readonly { key: string; label: string }[
   youtube_upload: YOUTUBE_STEPS,
   podcast_publish: PODCAST_STEPS,
   reel_render: [{ key: "render", label: "Render the clip" }],
+  clip_youtube_upload: YOUTUBE_STEPS,
 };
+
+/**
+ * Why the last Connect YouTube attempt did not connect. Kept on the church until a connect succeeds or the pastor
+ * disconnects, so Connections and the inline prompts can say what happened and offer Try again.
+ * `cancelled`: he backed out of Google's sign-in (Google answers `access_denied`). `no_channel`: the Google account
+ * has no YouTube channel. `failed`: anything else (Google refused the code, the network dropped).
+ */
+export const YOUTUBE_CONNECT_PROBLEMS = ["cancelled", "no_channel", "failed"] as const;
+export const YouTubeConnectProblem = z.enum(YOUTUBE_CONNECT_PROBLEMS);
+export type YouTubeConnectProblem = z.infer<typeof YouTubeConnectProblem>;
 
 /**
  * How a clip is framed: `crop` is a steady 9:16 window on the pastor; `fit` is the whole frame over a blurred

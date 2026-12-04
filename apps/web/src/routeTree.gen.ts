@@ -12,6 +12,8 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as UploadRouteImport } from './routes/upload'
 import { Route as SermonsSermonIdRouteImport } from './routes/sermons.$sermonId'
+import { Route as SettingsIndexRouteImport } from './routes/settings.index'
+import { Route as SettingsConnectionsRouteImport } from './routes/settings.connections'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -28,35 +30,69 @@ const SermonsSermonIdRoute = SermonsSermonIdRouteImport.update({
   path: '/sermons/$sermonId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsIndexRoute = SettingsIndexRouteImport.update({
+  id: '/settings/',
+  path: '/settings/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsConnectionsRoute = SettingsConnectionsRouteImport.update({
+  id: '/settings/connections',
+  path: '/settings/connections',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/upload': typeof UploadRoute
   '/sermons/$sermonId': typeof SermonsSermonIdRoute
+  '/settings/connections': typeof SettingsConnectionsRoute
+  '/settings/': typeof SettingsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/upload': typeof UploadRoute
   '/sermons/$sermonId': typeof SermonsSermonIdRoute
+  '/settings/connections': typeof SettingsConnectionsRoute
+  '/settings': typeof SettingsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/upload': typeof UploadRoute
   '/sermons/$sermonId': typeof SermonsSermonIdRoute
+  '/settings/connections': typeof SettingsConnectionsRoute
+  '/settings/': typeof SettingsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/upload' | '/sermons/$sermonId'
+  fullPaths:
+    | '/'
+    | '/upload'
+    | '/sermons/$sermonId'
+    | '/settings/connections'
+    | '/settings/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/upload' | '/sermons/$sermonId'
-  id: '__root__' | '/' | '/upload' | '/sermons/$sermonId'
+  to:
+    | '/'
+    | '/upload'
+    | '/sermons/$sermonId'
+    | '/settings/connections'
+    | '/settings'
+  id:
+    | '__root__'
+    | '/'
+    | '/upload'
+    | '/sermons/$sermonId'
+    | '/settings/connections'
+    | '/settings/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   UploadRoute: typeof UploadRoute
   SermonsSermonIdRoute: typeof SermonsSermonIdRoute
+  SettingsConnectionsRoute: typeof SettingsConnectionsRoute
+  SettingsIndexRoute: typeof SettingsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -82,6 +118,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SermonsSermonIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/': {
+      id: '/settings/'
+      path: '/settings'
+      fullPath: '/settings/'
+      preLoaderRoute: typeof SettingsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/connections': {
+      id: '/settings/connections'
+      path: '/settings/connections'
+      fullPath: '/settings/connections'
+      preLoaderRoute: typeof SettingsConnectionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -89,6 +139,8 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   UploadRoute: UploadRoute,
   SermonsSermonIdRoute: SermonsSermonIdRoute,
+  SettingsConnectionsRoute: SettingsConnectionsRoute,
+  SettingsIndexRoute: SettingsIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

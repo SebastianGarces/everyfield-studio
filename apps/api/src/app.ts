@@ -5,7 +5,8 @@ import { serveFile } from "./media/serve.ts";
 import type { MediaStorage } from "./media/storage.ts";
 import { type DbPing, health } from "./routes/health.ts";
 import { podcastPublic, publishPodcast } from "./routes/podcast.ts";
-import { deleteClip, editCaptions, editClipPost, makeClipsRoute, publishYouTube, transcriptRoute, trimClip, waveformRoute, youtubeCallback, youtubeConnect } from "./routes/publishing.ts";
+import { disconnectYouTube, getConnections, youtubeCallback, youtubeConnect } from "./routes/connections.ts";
+import { deleteClip, editCaptions, editClipPost, makeClipsRoute, postClipYouTube, publishYouTube, transcriptRoute, trimClip, waveformRoute } from "./routes/publishing.ts";
 import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
 import { localTranscriber, type TranscriberSource } from "./edit/transcriber.ts";
 import type { YouTubeApi } from "./youtube/google.ts";
@@ -48,6 +49,10 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
     if (m === "GET" && (url.pathname === "/health" || url.pathname === "/api/health")) return health(ping, deps.version);
 
     if (parts[0] === "api" && parts[1] === "churches" && parts.length === 2 && m === "GET") return listChurches(deps.db);
+    if (parts[0] === "api" && parts[1] === "churches" && parts.length === 4 && parts[2] && UUID_RE.test(parts[2])) {
+      if (parts[3] === "connections" && m === "GET") return getConnections(deps, parts[2]);
+      if (parts[3] === "youtube" && m === "DELETE") return disconnectYouTube(deps, parts[2]);
+    }
     if (parts[0] === "api" && parts[1] === "ai-usage" && parts.length === 2 && m === "GET") return aiUsageRoute(deps.db, url);
 
     if (parts[0] === "api" && parts[1] === "uploads" && parts.length === 3 && m === "POST") {
@@ -79,6 +84,7 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 4 && parts[3] === "captions" && m === "PUT") return editCaptions(deps.db, parts[2], req);
       if (parts.length === 4 && parts[3] === "window" && m === "PUT") return trimClip(deps.db, deps.storage, parts[2], req);
       if (parts.length === 4 && parts[3] === "post" && m === "PUT") return editClipPost(deps.db, parts[2], req);
+      if (parts.length === 4 && parts[3] === "youtube" && m === "POST") return postClipYouTube(deps, parts[2], req);
     }
 
     if (parts[0] === "api" && parts[1] === "youtube" && parts.length === 3 && m === "GET") {

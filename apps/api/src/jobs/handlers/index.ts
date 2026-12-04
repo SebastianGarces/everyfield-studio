@@ -3,7 +3,7 @@ import { autoEdit } from "./auto-edit.ts";
 import { makeClips } from "./make-clips.ts";
 import { podcastPublish } from "./podcast-publish.ts";
 import { reelRender } from "./reel-render.ts";
-import { youtubeUpload } from "./youtube-upload.ts";
+import { clipYouTubeUpload, youtubeUpload } from "./youtube-upload.ts";
 
 export const handlers: JobHandlers = {
   auto_edit: autoEdit,
@@ -11,4 +11,5 @@ export const handlers: JobHandlers = {
   podcast_publish: podcastPublish,
   reel_render: reelRender,
   youtube_upload: youtubeUpload,
+  clip_youtube_upload: clipYouTubeUpload,
 };

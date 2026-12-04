@@ -88,6 +88,16 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   Set `STUDIO_PUBLIC_BASE_URL` to the tunnel's stable HTTPS URL (a named tunnel, not one that changes on restart) and
   `STUDIO_PODCAST_OWNER_EMAIL` before submitting the feed. `PUBLIC_BASE_URL`, the variable's old name, still works
   for now and logs a warning.
+- **YouTube (Settings → Connections):** Studio reads Google sign-in credentials from the process environment only:
+  `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` (an OAuth "Web application" client in a Google Cloud project in
+  Testing mode, YouTube Data API v3 enabled, the church's Google account added as a test user), and optionally
+  `YOUTUBE_REDIRECT_URI` (default `http://localhost:$WEB_PORT/api/youtube/callback`; register that exact URI on the
+  client). Without both, Connections and the Post / Publish views show YouTube as **Not set up yet** with nothing to
+  click. With them, the pastor clicks Connect YouTube on Connections, on a clip's Post tab or on the sermon's Publish
+  view, signs in, and comes back to the same page; a cancelled or failed sign-in is kept on the church
+  (`church_settings.youtube_connect_problem`) and shown with Try again until a connect succeeds or he disconnects.
+  Disconnect deletes the tokens and asks Google to revoke them. Every upload is Private: Google keeps videos from an
+  app it hasn't reviewed Private.
 - **Build on the machine that runs it.** `bun run build` copies the native caption renderer (`@resvg/resvg-js`) for
   the build machine's platform only (darwin-arm64 on an Apple Silicon Mac). A `dist/` built there fails at import on
   an Intel Mac or Linux; run `bun install && bun run build` on the target machine instead of copying `dist/`.
@@ -135,10 +145,11 @@ Tables: `churches`, `church_settings` (podcast and YouTube defaults), `bumpers`,
 | `GET /podcast/:churchSlug/feed.xml` | Podcast RSS with MP3 enclosures |
 | `GET /media/*` | Stored media; reels download as attachments |
 
-The pipeline: `auto_edit` (bumpers + sermon → normalized 1080p master with loudness normalization) enqueues
-`podcast_publish` (MP3 for the feed). It also enqueues `youtube_upload` when the church has a YouTube channel set.
-`reel_render` renders 1080×1920 clips. **`youtube_upload` is not wired yet**: it fails with a named reason until
-OAuth and a sandbox channel exist.
+The pipeline: `auto_edit` (bumpers + sermon → normalized 1080p master with loudness normalization). `reel_render`
+renders 1080×1920 clips. Publishing happens only on a click: `youtube_upload` (the sermon), `clip_youtube_upload`
+(one clip render) and `podcast_publish` (MP3 for the feed). Connections: `GET /api/churches/:id/connections`,
+`DELETE /api/churches/:id/youtube` (Disconnect), `GET /api/youtube/connect?churchId&returnTo`,
+`GET /api/youtube/callback`, and `POST /api/clips/:id/youtube` (`{ captionRevision, title, description }`).
 
 ## Agents
 
