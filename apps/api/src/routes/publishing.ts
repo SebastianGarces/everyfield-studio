@@ -4,6 +4,7 @@ import {
   checkWindow,
   type ClipSummary,
   EditCaptionsInput,
+  EditClipPostInput,
   MakeClipsInput,
   PublishYouTubeInput,
   type SermonPublishing,
@@ -50,6 +51,7 @@ export function toClipSummary(c: Clip): ClipSummary {
     status: c.status,
     reason: c.reason,
     captions: c.captions,
+    socialCaption: c.socialCaption,
     captionRevision: c.captionRevision,
     url,
     lastError: c.lastError,
@@ -92,6 +94,10 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
       redirectUri: deps.youtube?.redirectUri ?? null,
       channel: conn ? { id: conn.channelId, title: conn.channelTitle } : null,
       job: ytJob,
+      suggestion:
+        s.youtubeSuggestion && s.youtubeSuggestion.editRevision === rev
+          ? { title: s.youtubeSuggestion.title, description: s.youtubeSuggestion.description, by: s.youtubeSuggestion.by }
+          : null,
       needsReconnect: ytJob?.status === "failed" && (ytJob.lastError ?? "").includes(YOUTUBE_RECONNECT_MESSAGE),
       video:
         s.youtubeVideoId && !s.youtubeUploadUri
@@ -280,6 +286,21 @@ export async function waveformRoute(db: Db, storage: MediaStorage, sermonId: str
     { revision: s.editRevision, peaksPerSecond: WAVEFORM_PEAKS_PER_SECOND, peaks: Buffer.from(peaks).toString("base64") },
     { headers: { "cache-control": "private, max-age=3600" } },
   );
+}
+
+/**
+ * `PUT /api/clips/:id/post`: save the clip's title and social caption as the pastor edited them. Text only:
+ * nothing re-renders and nothing is posted anywhere.
+ */
+export async function editClipPost(db: Db, clipId: string, req: Request): Promise<Response> {
+  const input = await readJson(req, EditClipPostInput);
+  if (!input.ok) return input.response;
+  const [c] = await db
+    .update(clips)
+    .set({ title: input.data.title, socialCaption: input.data.socialCaption || null })
+    .where(eq(clips.id, clipId))
+    .returning();
+  return c ? json(toClipSummary(c)) : error(404, "clip not found");
 }
 
 // ── YouTube ──

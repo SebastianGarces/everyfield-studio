@@ -1,9 +1,6 @@
 import { CLIP_RULES } from "@studio/shared";
-import { existsSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
 import { z } from "zod";
-import { spawnTracked } from "../media/children.ts";
+import { type AiModel, failureReason, jsonSchemaOf, oneLine } from "../ai/model.ts";
 import { type Candidate, clipTitle, hasProfanity, type PickOptions, pickClips, type Sentence, toSentences, usableWords, windowBounds, type Word } from "./pick.ts";
 
 /**
@@ -12,8 +9,8 @@ import { type Candidate, clipTitle, hasProfanity, type PickOptions, pickClips, t
  * clip (30–60 s, sentence edges, no overlap, no swear words), asks the judge once more with the exact problems,
  * and falls back to the rule-based picker when the judge still fails ("AI judge unavailable").
  *
- * The judge is an adapter. The first one shells out to the local Claude Code CLI (`claude -p`), so it runs on
- * the operator's Claude subscription; an API-backed agent can replace it by implementing `ClipJudge`.
+ * `ClipJudge` is the seam: `clipJudge(model)` builds one on any `AiModel` (today the local Claude Code CLI, see
+ * `ai/model.ts`); an agent with its own tools could implement `ClipJudge` directly.
  */
 
 /** One transcript sentence as the judge sees it. Clips start and end on these, so boundaries are exact. */
@@ -48,8 +45,7 @@ const ChosenClip = z.strictObject({
 /** What the judge must return. Also sent to the CLI as `--json-schema`, so there is one definition. */
 export const JudgeAnswer = z.strictObject({ clips: z.array(ChosenClip) });
 export type JudgeAnswer = z.infer<typeof JudgeAnswer>;
-// Without "$schema": the Claude CLI's validator rejects zod's draft 2020-12 header ("no schema with key or ref").
-export const JUDGE_JSON_SCHEMA = (({ $schema: _, ...rest }) => rest)(z.toJSONSchema(JudgeAnswer));
+export const JUDGE_JSON_SCHEMA = jsonSchemaOf(JudgeAnswer);
 
 export interface ClipJudge {
   /** Shown in the job step, e.g. "Claude haiku (local CLI)". */
@@ -57,12 +53,6 @@ export interface ClipJudge {
   /** The judge's raw answer; `chooseClips` validates it. Throws on failure. */
   judge(req: JudgeRequest, opts?: { signal?: AbortSignal }): Promise<unknown>;
 }
-
-/** Finds the judge to use; null means the AI judge is turned off. Injected so tests can supply one. */
-export type ClipJudgeSource = () => Promise<ClipJudge | null>;
-
-/** A judge failure, with a short reason for the job step ("timed out after 180 s"). */
-export class ClipJudgeError extends Error {}
 
 export const JUDGE_RUBRIC = `You choose short vertical clips (Reels/Shorts) from a church sermon. A pastor will post them for people scrolling past who never heard the sermon.
 
@@ -207,7 +197,7 @@ export async function chooseClips(
     } catch (err) {
       signal?.throwIfAborted();
       onError?.(err);
-      return rules(`AI judge unavailable (${err instanceof ClipJudgeError ? err.message : "it failed unexpectedly"}), so the rules picked`, attempt, problems);
+      return rules(`AI judge unavailable (${failureReason(err)}), so the rules picked`, attempt, problems);
     }
     const checked = validateAnswer(raw, sentences, pick);
     if (checked.problems.length === 0 && checked.picks.length >= need) {
@@ -225,118 +215,10 @@ export function rulePicks(words: Word[], opts: PickOptions = {}): ClipPick[] {
   return pickClips(words, opts).map((c) => ({ ...c, title: clipTitle(c.openingLine), why: c.reasons.join(", ") || null, judgment: null }));
 }
 
-/**
- * The CLI's `--output-format json` envelope: `structured_output` holds the answer when `--json-schema` is used.
- * An older CLI only puts it in `result` as text, so that is parsed as a fallback.
- */
-const Envelope = z.object({
-  type: z.literal("result"),
-  subtype: z.string(),
-  is_error: z.boolean(),
-  result: z.string().optional(),
-  structured_output: z.unknown().optional(),
-});
-
-export function parseCliOutput(stdout: string): unknown {
-  let json: unknown;
-  try {
-    json = JSON.parse(stdout);
-  } catch {
-    throw new ClipJudgeError("the Claude CLI did not print JSON");
-  }
-  const env = Envelope.safeParse(json);
-  if (!env.success) throw new ClipJudgeError("the Claude CLI printed an unexpected result");
-  const { is_error, subtype, result, structured_output } = env.data;
-  if (is_error || subtype !== "success") throw new ClipJudgeError(`the Claude CLI reported an error (${subtype}${result ? `: ${oneLine(result, 120)}` : ""})`);
-  if (structured_output !== undefined && structured_output !== null) return structured_output;
-  try {
-    return JSON.parse((result ?? "").replace(/^```(?:json)?\s*|\s*```$/g, ""));
-  } catch {
-    throw new ClipJudgeError("the Claude CLI's answer was not JSON");
-  }
-}
-
-export interface ClaudeCliOptions {
-  bin: string;
-  /** A small, fast model by default. */
-  model?: string;
-  timeoutMs?: number;
-}
-
-/**
- * Judge via the local Claude Code CLI: `claude -p --output-format json --json-schema … --tools ""`.
- *
- * - No tools, no MCP servers, no saved session; run from the temp folder so no project instructions load.
- * - `ANTHROPIC_API_KEY` is removed from the child's environment, so it always uses the signed-in subscription
- *   and never bills the API.
- * - Started through `spawnTracked` with the job's signal: a worker shutdown kills it like ffmpeg.
- */
-export function claudeCliJudge(opts: ClaudeCliOptions): ClipJudge {
-  const model = opts.model ?? "haiku";
-  const timeoutMs = opts.timeoutMs ?? 180_000;
+/** The clip judge on top of a language model: the rubric as system prompt, the transcript as prompt. */
+export function clipJudge(model: AiModel): ClipJudge {
   return {
-    name: `Claude ${model} (local CLI)`,
-    async judge(req, { signal } = {}) {
-      if (!existsSync(opts.bin)) throw new ClipJudgeError("the Claude Code CLI is not installed");
-      const timeout = AbortSignal.timeout(timeoutMs);
-      const both = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      const { ANTHROPIC_API_KEY: _drop, ...childEnv } = process.env;
-      const args = [
-        opts.bin, "-p",
-        "--output-format", "json",
-        "--model", model,
-        "--tools", "",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-        "--system-prompt", JUDGE_RUBRIC,
-        "--json-schema", JSON.stringify(JUDGE_JSON_SCHEMA),
-      ];
-      let proc;
-      try {
-        proc = await spawnTracked(() =>
-          Bun.spawn(args, {
-            cwd: tmpdir(),
-            env: childEnv,
-            stdin: new Blob([judgePrompt(req)]),
-            stdout: "pipe",
-            stderr: "pipe",
-            signal: both,
-            killSignal: "SIGKILL",
-          }),
-        );
-      } catch (err) {
-        throw new ClipJudgeError(`the Claude CLI did not start (${err instanceof Error ? err.message : String(err)})`);
-      }
-      // Raced with the abort: a killed CLI's own children can hold its stdout open, so reading it may never end.
-      const output = await Promise.race([
-        Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]),
-        new Promise<null>((resolve) => (both.aborted ? resolve(null) : both.addEventListener("abort", () => resolve(null), { once: true }))),
-      ]);
-      signal?.throwIfAborted(); // worker shutdown: not a judge failure, the job is handed back
-      if (!output || timeout.aborted) throw new ClipJudgeError(`timed out after ${Math.round(timeoutMs / 1000)} s`);
-      const [stdout, stderr, code] = output;
-      if (code !== 0) {
-        const why = oneLine(stderr || stdout, 160);
-        throw new ClipJudgeError(`the Claude CLI exited ${code}${why ? ` (${why})` : ""}`);
-      }
-      return parseCliOutput(stdout);
-    },
+    name: model.name,
+    judge: (req, opts) => model.generate({ system: JUDGE_RUBRIC, prompt: judgePrompt(req), schema: JUDGE_JSON_SCHEMA }, opts),
   };
 }
-
-/**
- * The judge this machine runs. Off unless `STUDIO_CLIP_JUDGE=claude`, so tests and machines without Claude Code
- * never spawn it. The CLI is `STUDIO_CLAUDE_BIN`, else `claude` on PATH, else `~/.local/bin/claude`; a missing
- * CLI still returns a judge, whose failure shows as "AI judge unavailable".
- */
-export async function localClipJudge(env: Record<string, string | undefined> = process.env): Promise<ClipJudge | null> {
-  if (env.STUDIO_CLIP_JUDGE !== "claude") return null;
-  const bin = env.STUDIO_CLAUDE_BIN || Bun.which("claude") || join(homedir(), ".local", "bin", "claude");
-  const timeout = Number(env.STUDIO_CLIP_JUDGE_TIMEOUT_SECONDS);
-  return claudeCliJudge({ bin, model: env.STUDIO_CLIP_JUDGE_MODEL || "haiku", timeoutMs: timeout > 0 ? timeout * 1000 : undefined });
-}
-
-const oneLine = (s: string, max: number) => {
-  const t = s.replace(/\s+/g, " ").trim();
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
-};

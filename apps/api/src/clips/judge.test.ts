@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseClips, type ClipJudge, claudeCliJudge, type JudgeRequest, type JudgeSentence } from "./judge.ts";
+import { claudeCli } from "../ai/model.ts";
+import { chooseClips, type ClipJudge, clipJudge, type JudgeRequest, type JudgeSentence } from "./judge.ts";
 import type { Word } from "./pick.ts";
 
 /** Words at 2.5 a second; 0.6 s of silence after each sentence. Each sentence here lasts ~4.6 s. */
@@ -103,7 +104,7 @@ describe("AI clip judge", () => {
       [scripted(new Error("boom")), /^AI judge unavailable \(it failed unexpectedly\), so the rules picked$/],
       [scripted({ clips: "nope" }, { clips: [clip(0, 7)] }), /^AI judge unavailable \(Only 1 valid clips; choose at least 3\.\)/],
       [scripted({ clips: [clip(0, 99)] }, { clips: [clip(0, 99)] }), /^AI judge unavailable \(Clip \[0\]-\[99\] uses a sentence id that does not exist/],
-      [claudeCliJudge({ bin: "/nonexistent/claude" }), /^AI judge unavailable \(the Claude Code CLI is not installed\)/],
+      [clipJudge(claudeCli({ bin: "/nonexistent/claude" })), /^AI judge unavailable \(the Claude Code CLI is not installed\)/],
     ];
     for (const [judge, note] of cases) {
       const got = await chooseClips(sermon, judge);
@@ -140,7 +141,7 @@ describe("AI clip judge", () => {
       );
       await chmod(bin, 0o755);
       process.env.ANTHROPIC_API_KEY = "sk-test-not-real";
-      const got = await chooseClips(sermon, claudeCliJudge({ bin, model: "haiku" }));
+      const got = await chooseClips(sermon, clipJudge(claudeCli({ bin, model: "haiku" })));
       delete process.env.ANTHROPIC_API_KEY;
       expect(got).toMatchObject({ by: "judge", attempts: 1 });
       expect(got.picks).toHaveLength(3);
@@ -153,9 +154,9 @@ describe("AI clip judge", () => {
 
       // The CLI's error result and a hung CLI both fall back.
       await Bun.write(bin, `#!/bin/sh\ncat > /dev/null\necho '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"nope"}'\n`);
-      expect((await chooseClips(sermon, claudeCliJudge({ bin }))).note).toMatch(/^AI judge unavailable \(the Claude CLI reported an error \(error_max_turns: nope\)\)/);
+      expect((await chooseClips(sermon, clipJudge(claudeCli({ bin })))).note).toMatch(/^AI judge unavailable \(the Claude CLI reported an error \(error_max_turns: nope\)\)/);
       await Bun.write(bin, `#!/bin/sh\nsleep 30\n`);
-      expect((await chooseClips(sermon, claudeCliJudge({ bin, timeoutMs: 300 }))).note).toMatch(/^AI judge unavailable \(timed out after 0 s\)/);
+      expect((await chooseClips(sermon, clipJudge(claudeCli({ bin, timeoutMs: 300 })))).note).toMatch(/^AI judge unavailable \(timed out after 0 s\)/);
     } finally {
       delete process.env.ANTHROPIC_API_KEY;
       await rm(dir, { recursive: true, force: true });

@@ -14,7 +14,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
 import { createPublicApp } from "../src/public.ts";
-import type { ClipJudge } from "../src/clips/judge.ts";
+import { COPY_SYSTEM } from "../src/ai/copy.ts";
+import type { AiModel } from "../src/ai/model.ts";
+import { JUDGE_RUBRIC } from "../src/clips/judge.ts";
 import type { Transcriber, TranscriptSegment } from "../src/edit/transcriber.ts";
 import { handlers } from "../src/jobs/handlers/index.ts";
 import { runOnce } from "../src/jobs/worker.ts";
@@ -122,23 +124,39 @@ function fakeTranscriber(): Transcriber {
   };
 }
 
-/** Stands in for the AI judge: takes runs of whole sentences of 32+ s, one sentence apart, and titles them. */
-function fakeJudge(): ClipJudge {
+/**
+ * Stands in for the language model. As the clip judge: runs of whole sentences of 32+ s, one sentence apart.
+ * As the copywriter: copy that passes every check, with chapters at sentences 0, 10 and 20.
+ */
+function fakeModel(): AiModel {
   return {
-    name: "test judge",
-    async judge({ sentences }) {
-      const clips: Record<string, unknown>[] = [];
-      for (let i = 0, j = 0; j < sentences.length && clips.length < 3; j++) {
-        if (sentences[j]!.endSeconds - sentences[i]!.startSeconds < 32) continue;
-        const n: number = clips.length + 1;
-        clips.push({ firstSentence: i, lastSentence: j, standalone: 4, punch: 4, hook: 4, ending: 4, noDanglingReferences: 4, reason: `Judge reason ${n}.`, title: `Judge pick ${n}` });
-        i = j += 2;
+    name: "test model",
+    async generate({ system, prompt }) {
+      if (system === JUDGE_RUBRIC) {
+        const sentences = [...prompt.matchAll(/^\[(\d+)\] ([\d.]+)-([\d.]+) /gm)].map((m) => ({ startSeconds: Number(m[2]), endSeconds: Number(m[3]) }));
+        const clips: Record<string, unknown>[] = [];
+        for (let i = 0, j = 0; j < sentences.length && clips.length < 3; j++) {
+          if (sentences[j]!.endSeconds - sentences[i]!.startSeconds < 32) continue;
+          const n: number = clips.length + 1;
+          clips.push({ firstSentence: i, lastSentence: j, standalone: 4, punch: 4, hook: 4, ending: 4, noDanglingReferences: 4, reason: `Judge reason ${n}.`, title: `Judge pick ${n}` });
+          i = j += 2;
+        }
+        return { clips };
       }
-      return { clips };
+      expect(system).toBe(COPY_SYSTEM);
+      const ids = [...prompt.matchAll(/<clip id="([^"]+)"/g)].map((m) => m[1]!);
+      return {
+        youtube: {
+          title: "Who Is Like the Lord? | Micah 7",
+          summary: "God is near to the humble. He asks us to do justice and love mercy.",
+          scripture: [], // the synthetic sermon cites none
+          chapters: [{ startSentence: 0, label: "Welcome" }, { startSentence: 10, label: "What God wants" }, { startSentence: 20, label: "Not alone" }],
+        },
+        clips: ids.map((id, i) => ({ id, title: `Post title ${i + 1}`, caption: `Caption ${i + 1}.`, hashtags: ["faith", "#Micah", "#church"] })),
+      };
     },
   };
 }
-
 const google = fakeGoogle();
 afterAll(async () => {
   google.stop();
@@ -158,7 +176,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
   const detail = async (id: string) => (await (await call(`/api/sermons/${id}`)).json()) as SermonDetail;
   const work = async () => {
     let n = 0;
-    while (await runOnce(db, storage, handlers, "test-worker", { youtube: google.api, transcriber, clipJudge: async () => fakeJudge() })) n++;
+    while (await runOnce(db, storage, handlers, "test-worker", { youtube: google.api, transcriber, ai: async () => fakeModel() })) n++;
     return n;
   };
 
@@ -195,9 +213,23 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const clips = d.publishing.clips.clips;
       expect(clips.length).toBeGreaterThanOrEqual(3);
       expect(clips.length).toBeLessThanOrEqual(5);
-      // The AI judge chose them: its titles and reasons are what the pastor sees, and the step says so.
-      expect(clips.map((c) => [c.title, c.reason])).toEqual([1, 2, 3].map((n) => [`Judge pick ${n}`, `Judge reason ${n}.`]));
-      expect(d.publishing.clips.job?.steps.find((s) => s.key === "pick_moments")?.detail).toMatch(/^3 clips, .*\. Chosen by AI judge, test judge$/);
+      // The AI judge chose them (its reasons show), AI copy titled them and wrote their social captions, and the
+      // steps say so. The YouTube form gets a suggested title and description: nothing was published.
+      expect(clips.map((c) => [c.title, c.reason, c.socialCaption])).toEqual(
+        [1, 2, 3].map((n) => [`Post title ${n}`, `Judge reason ${n}.`, `Caption ${n}.\n\n#faith #Micah #church`]),
+      );
+      const steps = d.publishing.clips.job!.steps;
+      expect(steps.find((s) => s.key === "pick_moments")?.detail).toMatch(/^3 clips, .*\. Chosen by AI judge, test model$/);
+      expect(steps.find((s) => s.key === "write_copy")).toMatchObject({ status: "done", detail: "Written by AI, test model" });
+      expect(d.publishing.youtube.suggestion).toEqual({
+        title: "Who Is Like the Lord? | Micah 7",
+        description: expect.stringMatching(/^God is near to the humble\. He asks us to do justice and love mercy\.\n\nChapters\n0:00 Welcome\n\d+:\d\d What God wants\n\d+:\d\d Not alone\n\nVertical Test Church$/),
+        by: "test model",
+      });
+      expect(google.calls).toHaveLength(0);
+      // The pastor edits a clip's post text; it is saved as typed.
+      const post = await send("PUT", `/api/clips/${clips[0]!.id}/post`, { title: "My title", socialCaption: "My caption #grace" });
+      expect(((await post.json()) as ClipSummary)).toMatchObject({ title: "My title", socialCaption: "My caption #grace" });
       for (const c of clips) {
         expect(c.status).toBe("ready");
         expect(c.captions.length).toBeGreaterThan(5);

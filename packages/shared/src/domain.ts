@@ -73,6 +73,7 @@ export const EditStepKey = z.enum(EDIT_STEPS.map((s) => s.key) as [EditStepKey, 
 export const CLIP_STEPS = [
   { key: "transcribe", label: "Transcribe the sermon" },
   { key: "pick_moments", label: "Pick the strongest moments" },
+  { key: "write_copy", label: "Write titles and captions" },
 ] as const;
 
 /** One video post to YouTube. */

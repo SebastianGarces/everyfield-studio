@@ -1,9 +1,10 @@
-import { clips, type Db, type DbTx, sermons } from "@studio/db";
+import { churches, clips, type Db, type DbTx, sermons } from "@studio/db";
 import { CLIP_RULES } from "@studio/shared";
 import { and, eq } from "drizzle-orm";
 import { captionLines } from "../../clips/captions.ts";
-import { chooseClips } from "../../clips/judge.ts";
-import type { Word } from "../../clips/pick.ts";
+import { type CopyResult, writeCopy } from "../../ai/copy.ts";
+import { chooseClips, clipJudge } from "../../clips/judge.ts";
+import { toSentences, usableWords, type Word } from "../../clips/pick.ts";
 import { extractAudioArgs, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
 import { enqueueJob } from "../queue.ts";
@@ -34,14 +35,16 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
 /**
  * Make clips (spec criterion 7): transcribe the edited sermon word by word, pick 3–5 moments of 30–60 s on
  * sentence edges, save them with their captions and queue one render each. The AI judge (when on) chooses the
- * moments and writes each one's title and reason; when it is off or fails, the rule-based picker does.
+ * moments and writes each one's title and reason; when it is off or fails, the rule-based picker does. Then AI
+ * writes the publishing copy (YouTube title and description, each clip's title and social caption), which only
+ * prefills fields the pastor edits; when it fails, the usual titles stay. Nothing is published here.
  *
  * Safe to run twice: the transcript is cached per edit revision, and clip rows are inserted only if this
  * revision has none yet (in one transaction with their render jobs), so a retry never doubles the clips. A retry
  * after the clips were saved does not ask the judge again.
  */
 export const makeClips: JobKindHandler = {
-  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, clipJudge: findJudge }) {
+  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, ai: findModel }) {
     const payload = job.payload as unknown as MakeClipsPayload;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
     if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
@@ -83,7 +86,8 @@ export const makeClips: JobKindHandler = {
       .from(clips)
       .where(and(eq(clips.sermonId, sermon.id), eq(clips.editRevision, payload.editRevision)))
       .limit(1);
-    const judge = saved.length ? null : await findJudge();
+    const model = saved.length ? null : await findModel();
+    const judge = model ? clipJudge(model) : null;
     if (judge) await step("pick_moments", "running", `Reading the transcript with the AI judge (${judge.name})`);
     const chosen = await chooseClips(words, judge, {
       ...range,
@@ -96,25 +100,52 @@ export const makeClips: JobKindHandler = {
       throw new NonRetryableError(`No ${CLIP_RULES.minSeconds}–${CLIP_RULES.maxSeconds} second stretch of speech that starts and ends on a full sentence was found.`);
     }
 
+    // Publishing copy, before saving, so each clip row is written once with its final title and caption.
+    let copy: CopyResult | null = null;
+    if (model && picked.length) {
+      await step("pick_moments", "done", pickDetail(picked.map((p) => p.endSeconds - p.startSeconds), chosen.note));
+      await step("write_copy", "running", `Writing with ${model.name}`);
+      const [church] = await db.select({ name: churches.name }).from(churches).where(eq(churches.id, sermon.churchId));
+      copy = await writeCopy(
+        {
+          sentences: toSentences(usableWords(words)),
+          sermon: { title: sermon.title, preacher: sermon.preacher, preachedOn: sermon.preachedOn, churchName: church?.name ?? "" },
+          clips: picked.map((c, i) => ({ id: `clip${i + 1}`, startSeconds: c.startSeconds, endSeconds: c.endSeconds, text: c.words.map((w) => w.text).join(" ") })),
+        },
+        model,
+        { signal, onError: (err) => log("AI copy failed; keeping the usual titles", { error: err instanceof Error ? err.message : String(err) }) },
+      );
+      if (copy.problems.length) log("AI copy answers had problems", { problems: copy.problems });
+    }
+    const clipCopy = (i: number) => copy?.copy?.clips.get(`clip${i + 1}`);
+
     const made = await db.transaction(async (tx) => {
       await tx.select({ id: sermons.id }).from(sermons).where(eq(sermons.id, sermon.id)).for("update");
       const existing = await tx
         .select()
         .from(clips)
         .where(and(eq(clips.sermonId, sermon.id), eq(clips.editRevision, payload.editRevision)));
+      if (!existing.length && copy?.copy) {
+        const { title, description } = copy.copy.youtube;
+        await tx
+          .update(sermons)
+          .set({ youtubeSuggestion: { editRevision: payload.editRevision, title, description, by: model!.name } })
+          .where(eq(sermons.id, sermon.id));
+      }
       const rows = existing.length
         ? existing
         : await tx
             .insert(clips)
             .values(
-              picked.map((c) => ({
+              picked.map((c, i) => ({
                 sermonId: sermon.id,
-                title: c.title,
+                title: clipCopy(i)?.title ?? c.title,
                 startSeconds: c.startSeconds,
                 endSeconds: c.endSeconds,
                 editRevision: payload.editRevision,
                 score: c.score,
                 reason: c.why,
+                socialCaption: clipCopy(i)?.socialCaption ?? null,
                 captions: captionLines(words, c.startSeconds, c.endSeconds),
               })),
             )
@@ -122,16 +153,21 @@ export const makeClips: JobKindHandler = {
       for (const r of rows) if (r.status === "pending") await enqueueReel(tx, r);
       return rows;
     });
-    const lengths = `${made.length} clips, ${made.map((c) => `${Math.round(c.endSeconds - c.startSeconds)} s`).join(", ")}`;
-    const detail = chosen.note ? `${lengths}. ${capitalize(chosen.note)}` : lengths;
-    await step("pick_moments", "done", detail);
+    await step("pick_moments", "done", pickDetail(made.map((c) => c.endSeconds - c.startSeconds), saved.length ? null : chosen.note));
+    if (copy) await step("write_copy", "done", capitalize(copy.note));
+    else await step("write_copy", "skipped", saved.length ? null : "AI is off (set STUDIO_AI=claude)");
     return {
       pickedBy: saved.length ? "earlier run" : chosen.by,
       judgeNote: chosen.note,
       judgeAttempts: chosen.attempts,
+      copyNote: copy?.note ?? null,
       clips: made.map((c) => ({ id: c.id, start: c.startSeconds, end: c.endSeconds, score: c.score, title: c.title, reason: c.reason })),
     };
   },
 };
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const pickDetail = (lengths: number[], note: string | null) => {
+  const base = `${lengths.length} clips, ${lengths.map((l) => `${Math.round(l)} s`).join(", ")}`;
+  return note ? `${base}. ${capitalize(note)}` : base;
+};

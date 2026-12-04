@@ -143,6 +143,11 @@ export const waveformQuery = (sermonId: string, revision: number) =>
     staleTime: Infinity,
   });
 
+/** Save a clip's title and social caption (text only: no re-render, nothing is posted). */
+export function editClipPost(clipId: string, input: { title: string; socialCaption: string | null }) {
+  return request(`/api/clips/${clipId}/post`, ClipSummary, { method: "PUT", body: JSON.stringify(input) });
+}
+
 export function publishYouTube(sermonId: string, input: { editRevision: number; title: string; description: string }) {
   return request(`/api/sermons/${sermonId}/youtube`, JobResponse, { method: "POST", body: JSON.stringify(input) });
 }
