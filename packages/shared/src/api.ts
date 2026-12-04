@@ -210,6 +210,8 @@ export const ClipSummary = z.object({
   /** Why it was picked, in words a pastor can check ("Opens with a question, ends on a full sentence"). */
   reason: z.string().nullable(),
   captions: z.array(CaptionLine),
+  /** Ready-to-paste post text with hashtags, written by AI (null when it wasn't). The pastor edits it. */
+  socialCaption: z.string().nullable(),
   /** Bumped by each caption edit; the clip re-renders for the new revision. */
   captionRevision: z.number().int(),
   url: z.string().nullable(),
@@ -254,6 +256,16 @@ export type TranscriptResponse = z.infer<typeof TranscriptResponse>;
  */
 export const WaveformResponse = z.object({ revision: z.number().int(), peaksPerSecond: z.number().int().positive(), peaks: z.string() });
 export type WaveformResponse = z.infer<typeof WaveformResponse>;
+/** `PUT /api/clips/:id/post`: the clip's title and social caption, as the pastor edited them. */
+export const EditClipPostInput = z.object({
+  title: z.string().trim().min(1).max(100),
+  socialCaption: z.string().trim().max(2200).nullable(),
+});
+export type EditClipPostInput = z.infer<typeof EditClipPostInput>;
+
+/** AI-written YouTube copy for one edit revision. Only prefills the form: it is never published on its own. */
+export const YouTubeSuggestion = z.object({ editRevision: z.number().int(), title: z.string(), description: z.string(), by: z.string() });
+export type YouTubeSuggestion = z.infer<typeof YouTubeSuggestion>;
 
 export const ClipsState = z.object({
   /** The local speech-to-text this machine runs, or null: clips need it for captions. */
@@ -271,6 +283,8 @@ export const YouTubeState = z.object({
   channel: z.object({ id: z.string(), title: z.string() }).nullable(),
   job: JobSummary.nullable(),
   video: z.object({ id: z.string(), url: z.string(), title: z.string(), privacy: z.literal("private") }).nullable(),
+  /** AI-written title and description for the current edit, or null (the form starts from the sermon's details). */
+  suggestion: YouTubeSuggestion.pick({ title: true, description: true, by: true }).nullable(),
   /** Google stopped accepting the stored connection (revoked, or 7 days old in Testing mode): connect again. */
   needsReconnect: z.boolean(),
 });

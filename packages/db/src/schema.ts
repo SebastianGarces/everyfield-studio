@@ -1,6 +1,6 @@
 import { BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
 import { sql } from "drizzle-orm";
-import type { CaptionLine, EditReport, JobStep, TimelineRegion } from "@studio/shared";
+import type { CaptionLine, EditReport, JobStep, TimelineRegion, YouTubeSuggestion } from "@studio/shared";
 import {
   bigint,
   boolean,
@@ -124,6 +124,8 @@ export const sermons = pgTable(
     durationSeconds: doublePrecision("duration_seconds"),
     youtubeVideoId: text("youtube_video_id"),
     youtubeTitle: text("youtube_title"),
+    /** AI-written YouTube title and description (made with the clips); prefills the publish form for its revision. */
+    youtubeSuggestion: jsonb("youtube_suggestion").$type<YouTubeSuggestion>(),
     /** The edit revision that went to YouTube. */
     youtubeEditRevision: integer("youtube_edit_revision"),
     /**
@@ -162,9 +164,12 @@ export const clips = pgTable(
     editRevision: integer("edit_revision").notNull().default(0),
     /** Why the picker chose it, shown to the pastor. */
     reason: text("reason"),
+    /** The rule picker's score, or the AI judge's rubric total (5–25) when the judge chose the clip. */
     score: doublePrecision("score"),
     /** Caption lines, timed from the clip start. Text is editable; timings come from the transcript. */
     captions: jsonb("captions").$type<CaptionLine[]>().notNull().default([]),
+    /** Post text with hashtags for Instagram/TikTok/Shorts: AI-written, then the pastor's edits. */
+    socialCaption: text("social_caption"),
     captionRevision: integer("caption_revision").notNull().default(0),
     /** Found once per clip from where the motion is (null until the first render), kept across caption fixes. */
     framing: clipFraming("framing"),

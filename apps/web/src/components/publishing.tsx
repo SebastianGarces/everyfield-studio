@@ -1,7 +1,7 @@
 import { CLIP_RULES, type ClipSummary, JOB_STEPS, type JobSummary, type SermonDetail } from "@studio/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { editCaptions, makeClips, publishPodcast, publishYouTube, removeClip, sermonQuery, youtubeConnectHref } from "../lib/api";
+import { editCaptions, editClipPost, makeClips, publishPodcast, publishYouTube, removeClip, sermonQuery, youtubeConnectHref } from "../lib/api";
 import { formatPreachedOn, formatTimestamp } from "../lib/format";
 import { ClipTrimEditor } from "./clip-trim";
 
@@ -86,8 +86,22 @@ const YOUTUBE_NOTICE: Record<string, { text: string; tone: "ok" | "error" }> = {
 function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boolean; notice?: string }) {
   const yt = s.publishing.youtube;
   const refresh = useRefresh(s.id);
-  const [title, setTitle] = useState(s.title);
-  const [description, setDescription] = useState([s.title, s.preacher, s.preachedOn ? formatPreachedOn(s.preachedOn) : null].filter(Boolean).join(" · "));
+  const suggestion = yt.suggestion;
+  const [title, setTitle] = useState(suggestion?.title ?? s.title);
+  const [description, setDescription] = useState(
+    suggestion?.description ?? [s.title, s.preacher, s.preachedOn ? formatPreachedOn(s.preachedOn) : null].filter(Boolean).join(" · "),
+  );
+  // AI copy can arrive while the page is open (Make clips writes it): fill the form unless the pastor typed in it.
+  const [touched, setTouched] = useState(false);
+  const suggestionKey = suggestion ? `${suggestion.title}\n${suggestion.description}` : "";
+  const [seenKey, setSeenKey] = useState(suggestionKey);
+  if (suggestionKey !== seenKey) {
+    setSeenKey(suggestionKey);
+    if (suggestion && !touched) {
+      setTitle(suggestion.title);
+      setDescription(suggestion.description);
+    }
+  }
   const publish = useMutation({ mutationFn: () => publishYouTube(s.id, { editRevision: s.editRevision, title, description }), onSettled: refresh });
   const running = isRunning(yt.job);
   const failed = yt.job?.status === "failed";
@@ -157,14 +171,39 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
                 <label htmlFor="yt-title" className="field-label">
                   Title
                 </label>
-                <input id="yt-title" className="field-input" value={title} maxLength={100} required onChange={(e) => setTitle(e.target.value)} />
+                <input
+                  id="yt-title"
+                  className="field-input"
+                  value={title}
+                  maxLength={100}
+                  required
+                  onChange={(e) => {
+                    setTouched(true);
+                    setTitle(e.target.value);
+                  }}
+                />
               </div>
               <div>
                 <label htmlFor="yt-description" className="field-label">
                   Description
                 </label>
-                <textarea id="yt-description" className="field-input" rows={3} value={description} maxLength={5000} onChange={(e) => setDescription(e.target.value)} />
+                <textarea
+                  id="yt-description"
+                  className="field-input"
+                  rows={suggestion ? 10 : 3}
+                  value={description}
+                  maxLength={5000}
+                  onChange={(e) => {
+                    setTouched(true);
+                    setDescription(e.target.value);
+                  }}
+                />
               </div>
+              {suggestion && (
+                <p className="text-xs text-muted" data-testid="youtube-suggested">
+                  Title and description written by AI from the transcript. Check them and change anything before you publish.
+                </p>
+              )}
               <button type="submit" className="btn-primary" disabled={disabled || publish.isPending || !title.trim()} data-testid="publish-youtube">
                 Publish to YouTube
               </button>
@@ -232,6 +271,8 @@ function ClipsCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
   const made = c.job?.status === "succeeded";
   const [trimmingId, setTrimmingId] = useState<string | null>(null);
   const trimming = current.find((x) => x.id === trimmingId && x.status !== "pending" && x.status !== "rendering") ?? null;
+  // Who chose the clips: "… Chosen by AI judge, …" or "… AI judge unavailable (…), so the rules picked".
+  const pickedBy = made ? c.job?.steps.find((x) => x.key === "pick_moments")?.detail : null;
 
   return (
     <Card id="clips-card" title="Vertical clips">
@@ -261,6 +302,11 @@ function ClipsCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
       )}
       <ErrorNote error={make.error} />
       {made && current.length === 0 && <p className="text-sm text-muted">You removed every clip from this edit.</p>}
+      {current.length > 0 && pickedBy && (
+        <p className="text-xs text-muted" data-testid="clips-picked-by">
+          {pickedBy}
+        </p>
+      )}
       {current.length > 0 && <ClipGrid clips={current} sermonId={s.id} trimmingId={trimming?.id ?? null} onTrim={setTrimmingId} />}
       {trimming && <ClipTrimEditor key={`${trimming.id}-${trimming.captionRevision}`} clip={trimming} sermon={s} onClose={() => setTrimmingId(null)} />}
       {earlier.length > 0 && (
@@ -330,6 +376,7 @@ function ClipCard({
   const refresh = useRefresh(sermonId);
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [editingPost, setEditingPost] = useState(false);
   const remove = useMutation({ mutationFn: () => removeClip(clip.id), onSettled: refresh });
   const rendering = clip.status === "pending" || clip.status === "rendering";
   const seconds = Math.round(clip.endSeconds - clip.startSeconds);
@@ -353,6 +400,11 @@ function ClipCard({
         {seconds} s · {formatTimestamp(clip.startSeconds)} to {formatTimestamp(clip.endSeconds)} in the edit
       </p>
       {clip.reason && <p className="mt-0.5 text-xs text-muted">{clip.reason}</p>}
+      {clip.socialCaption && !editingPost && (
+        <p className="mt-2 rounded-md bg-canvas px-2 py-1.5 text-xs whitespace-pre-line text-pretty" data-testid="clip-social-caption">
+          {clip.socialCaption}
+        </p>
+      )}
       {clip.status === "failed" && clip.lastError && <p className="mt-1 text-xs text-red-700">{clip.lastError}</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         {clip.url && !rendering && (
@@ -370,6 +422,12 @@ function ClipCard({
             {trimming ? "Close trim" : "Trim"}
           </button>
         )}
+        {!readOnly && (
+          <button type="button" className="btn-secondary" onClick={() => setEditingPost((v) => !v)} aria-expanded={editingPost} data-testid="clip-edit-post">
+            {editingPost ? "Close post" : "Edit post"}
+          </button>
+        )}
+        {clip.socialCaption && <CopyButton text={clip.socialCaption} />}
         {confirming ? (
           <span className="flex items-center gap-2 text-sm">
             Remove this clip?
@@ -387,8 +445,72 @@ function ClipCard({
         )}
       </div>
       <ErrorNote error={remove.error} />
+      {editingPost && <PostEditor clip={clip} sermonId={sermonId} onSaved={() => setEditingPost(false)} />}
       {editing && <CaptionEditor clip={clip} sermonId={sermonId} onSaved={() => setEditing(false)} />}
     </li>
+  );
+}
+
+/** Copies the post text for pasting into Instagram, TikTok or Shorts. */
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn-secondary"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        } catch {
+          setCopied(false);
+        }
+      }}
+      data-testid="clip-copy-caption"
+    >
+      <span aria-live="polite">{copied ? "Copied" : "Copy caption"}</span>
+    </button>
+  );
+}
+
+/** The clip's title and social caption. Saving only stores the text: nothing re-renders, nothing is posted. */
+function PostEditor({ clip, sermonId, onSaved }: { clip: ClipSummary; sermonId: string; onSaved: () => void }) {
+  const refresh = useRefresh(sermonId);
+  const [title, setTitle] = useState(clip.title);
+  const [caption, setCaption] = useState(clip.socialCaption ?? "");
+  const changed = title.trim() !== clip.title || caption.trim() !== (clip.socialCaption ?? "");
+  const save = useMutation({
+    mutationFn: () => editClipPost(clip.id, { title, socialCaption: caption.trim() || null }),
+    onSuccess: onSaved,
+    onSettled: refresh,
+  });
+  return (
+    <form
+      className="mt-3 space-y-2 border-t border-line pt-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+      data-testid="post-editor"
+    >
+      <div>
+        <label htmlFor={`post-title-${clip.id}`} className="field-label">
+          Title
+        </label>
+        <input id={`post-title-${clip.id}`} className="field-input" value={title} maxLength={100} required onChange={(e) => setTitle(e.target.value)} />
+      </div>
+      <div>
+        <label htmlFor={`post-caption-${clip.id}`} className="field-label">
+          Caption for the post
+        </label>
+        <textarea id={`post-caption-${clip.id}`} className="field-input" rows={5} value={caption} maxLength={2200} onChange={(e) => setCaption(e.target.value)} />
+      </div>
+      <button type="submit" className="btn-primary" disabled={!changed || !title.trim() || save.isPending} data-testid="post-save">
+        Save
+      </button>
+      <ErrorNote error={save.error} />
+    </form>
   );
 }
 

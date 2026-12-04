@@ -30,7 +30,7 @@ const FILLERS = new Set(["um", "uh", "umm", "uhh", "er"]);
  * caption and keep that moment by hand. Only unambiguous words: "ass", "hell" and "damn" are in the Bible.
  */
 const PROFANE = new Set(["shit", "shite", "shits", "shitty", "bullshit", "fuck", "fucking", "fucked", "fucker", "motherfucker", "bitch", "asshole", "cunt"]);
-const hasProfanity = (words: Word[]) => words.some((w) => PROFANE.has(norm(w.text)));
+export const hasProfanity = (words: Word[]) => words.some((w) => PROFANE.has(norm(w.text)));
 
 export interface PickOptions {
   /** Only words inside this range of the master are used (the sermon, not the opening/closing clips). */
@@ -104,29 +104,47 @@ export function scoreWindow(sentences: Sentence[], nextWordStart: number | null,
   };
 }
 
+/** The words a clip may use: inside the sermon range, non-empty, in time order. */
+export function usableWords(words: Word[], opts: Pick<PickOptions, "withinStartSeconds" | "withinEndSeconds"> = {}): Word[] {
+  const lo = opts.withinStartSeconds ?? -Infinity;
+  const hi = opts.withinEndSeconds ?? Infinity;
+  return words.filter((w) => w.startSeconds >= lo && w.endSeconds <= hi && w.text.trim()).sort((a, b) => a.startSeconds - b.startSeconds);
+}
+
+/**
+ * The cut points of a clip from sentence `i` through sentence `j`: padded so no consonant or breath is lost,
+ * never into a neighbouring sentence or outside [lo, hi].
+ */
+export function windowBounds(sentences: Sentence[], i: number, j: number, lo = -Infinity, hi = Infinity): { startSeconds: number; endSeconds: number } {
+  const prevEnd = i > 0 ? sentences[i - 1]!.endSeconds : -Infinity;
+  const nextStart = sentences[j + 1]?.startSeconds ?? Infinity;
+  return {
+    startSeconds: round(Math.max(lo, sentences[i]!.startSeconds - LEAD_IN, prevEnd)),
+    endSeconds: round(Math.min(hi, sentences[j]!.endSeconds + TAIL, nextStart - 0.05)),
+  };
+}
+
 /** Every 30–60 s window that starts and ends on sentence edges, ranked best first. */
 export function candidates(words: Word[], opts: PickOptions = {}): Candidate[] {
   const lo = opts.withinStartSeconds ?? -Infinity;
   const hi = opts.withinEndSeconds ?? Infinity;
   const min = opts.minSeconds ?? CLIP_RULES.minSeconds;
   const max = opts.maxSeconds ?? CLIP_RULES.maxSeconds;
-  const usable = words.filter((w) => w.startSeconds >= lo && w.endSeconds <= hi && w.text.trim()).sort((a, b) => a.startSeconds - b.startSeconds);
-  const sentences = toSentences(usable, opts.maxSentenceSeconds);
+  const sentences = toSentences(usableWords(words, opts), opts.maxSentenceSeconds);
   const profane = sentences.map((s) => hasProfanity(s.words));
   const out: Candidate[] = [];
   for (let i = 0; i < sentences.length; i++) {
     const prevEnd = i > 0 ? sentences[i - 1]!.endSeconds : null;
-    const start = Math.max(lo, sentences[i]!.startSeconds - LEAD_IN, prevEnd ?? -Infinity);
     for (let j = i; j < sentences.length; j++) {
       // Every longer window from i holds this sentence too.
       if (profane[j]) break;
       const nextStart = sentences[j + 1]?.startSeconds ?? null;
-      const end = Math.min(hi, sentences[j]!.endSeconds + TAIL, nextStart != null ? nextStart - 0.05 : Infinity);
-      const length = end - start;
+      const { startSeconds, endSeconds } = windowBounds(sentences, i, j, lo, hi);
+      const length = endSeconds - startSeconds;
       if (length > max) break;
       if (length < min) continue;
       const scored = scoreWindow(sentences.slice(i, j + 1), nextStart, prevEnd);
-      out.push({ startSeconds: round(start), endSeconds: round(end), ...scored });
+      out.push({ startSeconds, endSeconds, ...scored });
     }
   }
   return out.sort((a, b) => b.score - a.score || a.startSeconds - b.startSeconds);

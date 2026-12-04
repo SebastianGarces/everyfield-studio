@@ -5,7 +5,7 @@ import { serveFile } from "./media/serve.ts";
 import type { MediaStorage } from "./media/storage.ts";
 import { type DbPing, health } from "./routes/health.ts";
 import { podcastPublic, publishPodcast } from "./routes/podcast.ts";
-import { deleteClip, editCaptions, makeClipsRoute, publishYouTube, transcriptRoute, trimClip, waveformRoute, youtubeCallback, youtubeConnect } from "./routes/publishing.ts";
+import { deleteClip, editCaptions, editClipPost, makeClipsRoute, publishYouTube, transcriptRoute, trimClip, waveformRoute, youtubeCallback, youtubeConnect } from "./routes/publishing.ts";
 import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
 import { localTranscriber, type TranscriberSource } from "./edit/transcriber.ts";
 import type { YouTubeApi } from "./youtube/google.ts";
@@ -76,6 +76,7 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 3 && m === "DELETE") return deleteClip(deps.db, deps.storage, parts[2]);
       if (parts.length === 4 && parts[3] === "captions" && m === "PUT") return editCaptions(deps.db, parts[2], req);
       if (parts.length === 4 && parts[3] === "window" && m === "PUT") return trimClip(deps.db, deps.storage, parts[2], req);
+      if (parts.length === 4 && parts[3] === "post" && m === "PUT") return editClipPost(deps.db, parts[2], req);
     }
 
     if (parts[0] === "api" && parts[1] === "youtube" && parts.length === 3 && m === "GET") {

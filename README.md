@@ -54,6 +54,17 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   **Trim** on a clip previews a new start and end live from the edited master (the clip's 9:16 crop as CSS, the
   captions it will get) on a zoomable timeline; only Save renders. It reads the words Make clips cached, so it needs
   no transcriber of its own.
+- **AI (optional):** set `STUDIO_AI=claude` and Make clips uses the local Claude Code CLI (`claude -p`, your signed-in
+  subscription; `ANTHROPIC_API_KEY` is never passed to it) twice:
+  - **Clip judge:** reads the transcript and chooses the 3–5 clips, with a one-line reason each. Code checks every clip
+    (30–60 s, whole sentences, no overlap, no swear words) and asks once more with the problems; if it still fails,
+    times out or the CLI is missing, the rule picker chooses and the step says "AI judge unavailable".
+  - **Publishing copy:** a YouTube title (60 characters or fewer) and description (summary, scripture cited, chapters,
+    church name) that prefill the YouTube form, and a title and social caption with hashtags for each clip. All of it
+    stays editable and nothing is published on its own; if it fails, the usual titles stay ("AI copy unavailable").
+
+  `STUDIO_AI_MODEL` (default `haiku`), `STUDIO_CLAUDE_BIN`, `STUDIO_AI_TIMEOUT_SECONDS` (default 180). Try both on a
+  cached transcript: `bun apps/api/scripts/clip-judge-eval.ts <words-rN.json> [--model=sonnet] [--church=…] [--markdown=out.md]`.
 - **Podcast feed:** the API serves the feed, its episode MP3s and its cover on a second listener,
   `STUDIO_PUBLIC_PORT` (default 3002), and nothing else (`/api` and `/media` answer 404 there). Point the tunnel at
   that port, never at the API (3001) or the web app (3000), which both listen on localhost only and have no sign-in.

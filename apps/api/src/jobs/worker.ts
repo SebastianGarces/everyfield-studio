@@ -1,6 +1,7 @@
 import { type Db, processingJobs } from "@studio/db";
 import { and, eq } from "drizzle-orm";
 import type { MediaStorage } from "../media/storage.ts";
+import { type AiModelSource, localAiModel } from "../ai/model.ts";
 import { localTranscriber, type TranscriberSource } from "../edit/transcriber.ts";
 import { reapOrphans } from "../media/children.ts";
 import type { YouTubeApi } from "../youtube/google.ts";
@@ -18,6 +19,8 @@ export interface RunOnceOptions {
   youtube?: YouTubeApi | null;
   /** Speech-to-text for clips; the local whisper.cpp unless a test supplies one. */
   transcriber?: TranscriberSource;
+  /** The language model for AI features; `STUDIO_AI` decides unless a test supplies one. */
+  ai?: AiModelSource;
 }
 
 /** Claim and run one job. Returns false when the queue is empty. */
@@ -41,6 +44,7 @@ export async function runOnce(
     signal: opts.signal ?? new AbortController().signal,
     youtube: opts.youtube ?? null,
     transcriber: opts.transcriber ?? (() => localTranscriber()),
+    ai: opts.ai ?? (() => localAiModel()),
   };
   log("claimed", { attempt: job.attempts });
 
