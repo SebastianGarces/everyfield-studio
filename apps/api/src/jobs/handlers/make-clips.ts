@@ -7,7 +7,10 @@ import { dbUsageSink, metered } from "../../ai/metered.ts";
 import { chooseClips, clipJudge } from "../../clips/judge.ts";
 import { toSentences, usableWords, type Word } from "../../clips/pick.ts";
 import { extractAudioArgs, run } from "../../media/ffmpeg.ts";
-import { sermonKey } from "../../media/storage.ts";
+import { type MediaStorage, sermonKey } from "../../media/storage.ts";
+import { alignWordsToAudio, WORD_ALIGNMENT } from "../../clips/align.ts";
+import { readWavLevels } from "../../edit/analysis.ts";
+import type { TranscriberSource } from "../../edit/transcriber.ts";
 import { enqueueJob } from "../queue.ts";
 import { NonRetryableError } from "../errors.ts";
 import type { JobKindHandler } from "../types.ts";
@@ -18,6 +21,50 @@ export interface MakeClipsPayload {
 
 /** Where Make clips caches the word timings of one edit revision (the trim editor reads them too). */
 export const wordsKey = (churchId: string, sermonId: string, revision: number) => sermonKey(churchId, sermonId, `work/words-r${revision}.json`);
+
+interface CachedWords {
+  transcriber: string;
+  words: Word[];
+  /** `WORD_ALIGNMENT` once the boundaries sit on the audio's pauses; absent in caches from before. */
+  alignment?: string;
+}
+
+/**
+ * The word timings of one edit revision, cached: transcribed once (whisper.cpp, word by word), then each word
+ * boundary moved onto the pause the audio shows there (`alignWordsToAudio`), so clip padding has real gaps to
+ * use. A cache from before the alignment is aligned once and rewritten; the words themselves don't change.
+ */
+export async function clipWords(
+  storage: MediaStorage,
+  sermon: { id: string; churchId: string; masterStorageKey: string | null; durationSeconds: number | null },
+  revision: number,
+  opts: { findTranscriber?: TranscriberSource; signal?: AbortSignal; onListen?: (name: string) => Promise<unknown> | void } = {},
+): Promise<{ words: Word[]; transcriber: string }> {
+  const cacheKey = wordsKey(sermon.churchId, sermon.id, revision);
+  const cached = (await storage.exists(cacheKey)) ? ((await storage.file(cacheKey).json()) as CachedWords) : null;
+  if (cached?.alignment === WORD_ALIGNMENT) return cached;
+  if (!sermon.masterStorageKey) throw new NonRetryableError("The sermon has no edited master yet.");
+  const wavKey = sermonKey(sermon.churchId, sermon.id, `work/master-r${revision}-16k.wav`);
+  await run("ffmpeg", extractAudioArgs(storage.pathFor(sermon.masterStorageKey), await storage.prepareWrite(wavKey)), { signal: opts.signal });
+  try {
+    let transcriber = cached?.transcriber;
+    let words = cached?.words;
+    if (!words) {
+      const found = opts.findTranscriber ? await opts.findTranscriber() : null;
+      if (!found) throw new NonRetryableError("No speech-to-text is set up on this computer, so clips can't have captions.");
+      transcriber = found.name;
+      await opts.onListen?.(found.name);
+      const workDir = (await storage.prepareWrite(sermonKey(sermon.churchId, sermon.id, "work/x"))).replace(/\/x$/, "");
+      words = await found.transcribe(storage.pathFor(wavKey), { startSeconds: 0, endSeconds: sermon.durationSeconds ?? 0 }, workDir, { granularity: "word", signal: opts.signal });
+    }
+    const levels = await readWavLevels(storage.pathFor(wavKey));
+    const aligned: CachedWords = { transcriber: transcriber!, words: alignWordsToAudio(words, levels.db), alignment: WORD_ALIGNMENT };
+    await storage.write(cacheKey, JSON.stringify(aligned));
+    return { words: aligned.words, transcriber: aligned.transcriber };
+  } finally {
+    await storage.remove(wavKey);
+  }
+}
 
 export const reelJobKey = (clipId: string, captionRevision: number) => `reel_render:${clipId}:c${captionRevision}`;
 
@@ -55,26 +102,11 @@ export const makeClips: JobKindHandler = {
     const key = (name: string) => sermonKey(sermon.churchId, sermon.id, name);
 
     await step("transcribe", "running");
-    const cacheKey = wordsKey(sermon.churchId, sermon.id, payload.editRevision);
-    let words: Word[];
-    let transcriberName: string;
-    if (await storage.exists(cacheKey)) {
-      const cached = (await storage.file(cacheKey).json()) as { transcriber: string; words: Word[] };
-      words = cached.words;
-      transcriberName = cached.transcriber;
-    } else {
-      const transcriber = await findTranscriber();
-      if (!transcriber) throw new NonRetryableError("No speech-to-text is set up on this computer, so clips can't have captions.");
-      transcriberName = transcriber.name;
-      await step("transcribe", "running", `Listening with ${transcriber.name}`);
-      const wavKey = key(`work/master-r${payload.editRevision}-16k.wav`);
-      await run("ffmpeg", extractAudioArgs(storage.pathFor(sermon.masterStorageKey), await storage.prepareWrite(wavKey)), { signal });
-      const workDir = (await storage.prepareWrite(key("work/x"))).replace(/\/x$/, "");
-      const duration = sermon.durationSeconds ?? 0;
-      words = await transcriber.transcribe(storage.pathFor(wavKey), { startSeconds: 0, endSeconds: duration }, workDir, { granularity: "word", signal });
-      await storage.write(cacheKey, JSON.stringify({ transcriber: transcriberName, words }));
-      await storage.remove(wavKey);
-    }
+    const { words, transcriber: transcriberName } = await clipWords(storage, sermon, payload.editRevision, {
+      findTranscriber,
+      signal,
+      onListen: (name) => step("transcribe", "running", `Listening with ${name}`),
+    });
     await step("transcribe", "done", `${words.length} words (${transcriberName})`);
 
     await step("pick_moments", "running");
