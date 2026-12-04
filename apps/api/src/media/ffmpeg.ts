@@ -6,7 +6,8 @@ import { spawnTracked } from "./children.ts";
 export function probeArgs(input: string): string[] {
   return [
     "-v", "error",
-    "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,duration",
+    "-show_entries",
+    "format=duration,format_name:format_tags=creation_time,timecode:stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,duration,sample_rate,channels:stream_tags=creation_time,timecode",
     "-of", "json", input,
   ];
 }
@@ -122,7 +123,7 @@ function standardRate(rate: number): string {
   return Math.abs(evalRate(nearest)! - rate) / rate < 0.01 ? nearest : String(Math.round(rate));
 }
 
-function evalRate(r: string): number | null {
+export function evalRate(r: string): number | null {
   const [a, b] = r.split("/").map(Number);
   const v = b ? a! / b : a!;
   return Number.isFinite(v) && v > 0 ? v : null;
@@ -137,6 +138,14 @@ function evalRate(r: string): number | null {
  * loudnorm (measured first);
  * the clips get single-pass loudnorm to the same target, so the volume stays even from start to end.
  */
+/** Bring any video to the target frame: letterboxed (never stretched), one frame rate, yuv420p. */
+function frameFilter(target: RenderTarget): string {
+  return (
+    `scale=${target.width}:${target.height}:force_original_aspect_ratio=decrease,` +
+    `pad=${target.width}:${target.height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${target.fps},format=yuv420p`
+  );
+}
+
 export function renderEditArgs(opts: {
   raw: string;
   plan: { startSeconds: number; endSeconds: number; keeps: Keep[] };
@@ -147,9 +156,7 @@ export function renderEditArgs(opts: {
   output: string;
 }): string[] {
   const { target } = opts;
-  const frame =
-    `scale=${target.width}:${target.height}:force_original_aspect_ratio=decrease,` +
-    `pad=${target.width}:${target.height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${target.fps},format=yuv420p`;
+  const frame = frameFilter(target);
   const audioFmt = AUDIO_FMT;
 
   const inputs: string[] = ["-ss", opts.plan.startSeconds.toFixed(3), "-to", opts.plan.endSeconds.toFixed(3), "-i", opts.raw];
@@ -198,6 +205,83 @@ export function renderEditArgs(opts: {
     "-movflags", "+faststart",
     opts.output,
   ];
+}
+
+export interface JoinPart {
+  path: string;
+  durationSeconds: number;
+  hasAudio: boolean;
+  /** Seconds cut from the end of this file because the next file repeats them. */
+  trimEndSeconds: number;
+}
+
+/**
+ * ffconcat list for joining files without re-encoding. A file whose end the next one repeats gets an
+ * `outpoint`: packets from there on are dropped (whole packets, so the cut lands within a frame).
+ */
+export function joinListFile(parts: JoinPart[]): string {
+  const quote = (p: string) => `'${p.replaceAll("'", "'\\''")}'`;
+  const lines = ["ffconcat version 1.0"];
+  for (const p of parts) {
+    lines.push(`file ${quote(p.path)}`);
+    if (p.trimEndSeconds > 0) lines.push(`outpoint ${Math.max(0, p.durationSeconds - p.trimEndSeconds).toFixed(3)}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** Join files whose codecs match: stream copy of the first video and audio track (no camera telemetry). */
+export function joinCopyArgs(list: string, output: string): string[] {
+  return ["-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", output];
+}
+
+/**
+ * Join files whose formats differ: each is brought to one frame (`renderTarget` of the first file, so the
+ * frame rate snaps to a standard one) and 48 kHz stereo, trimmed, then concatenated and encoded once.
+ */
+export function joinReencodeArgs(parts: JoinPart[], target: RenderTarget, output: string): string[] {
+  const inputs: string[] = [];
+  const graph: string[] = [];
+  let labels = "";
+  let next = 0;
+  parts.forEach((p, k) => {
+    const vi = next++;
+    inputs.push("-i", p.path);
+    const d = Math.max(0, p.durationSeconds - p.trimEndSeconds).toFixed(3);
+    let ai = vi;
+    if (!p.hasAudio) {
+      ai = next++;
+      inputs.push("-f", "lavfi", "-t", d, "-i", "anullsrc=r=48000:cl=stereo");
+    }
+    graph.push(`[${vi}:v:0]trim=0:${d},setpts=PTS-STARTPTS,${frameFilter(target)}[v${k}]`);
+    graph.push(`[${ai}:a:0]${AUDIO_FMT},apad,atrim=0:${d},asetpts=PTS-STARTPTS[a${k}]`);
+    labels += `[v${k}][a${k}]`;
+  });
+  graph.push(`${labels}concat=n=${parts.length}:v=1:a=1[vout][aout]`);
+  return [
+    "-y", ...inputs,
+    "-filter_complex", graph.join(";"),
+    "-map", "[vout]", "-map", "[aout]",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+    "-movflags", "+faststart",
+    output,
+  ];
+}
+
+/** Seam frames are this small and gray: enough to tell one shot from another, cheap to compare. */
+export const SEAM_FRAME = { width: 64, height: 36 } as const;
+
+/** Grayscale frames, as raw bytes: the first two (`from: "start"`), or all of the last `seconds`. */
+export function seamFramesArgs(input: string, output: string, from: "start" | "end", seconds: number): string[] {
+  const seek = from === "end" ? ["-sseof", (-seconds).toFixed(3)] : [];
+  const limit = from === "start" ? ["-frames:v", "2"] : [];
+  return ["-y", ...seek, "-i", input, "-map", "0:v:0", ...limit, "-vf", `scale=${SEAM_FRAME.width}:${SEAM_FRAME.height},format=gray`, "-f", "rawvideo", output];
+}
+
+/** Mono float samples of the first or last `seconds` of a file's first audio track. */
+export function seamAudioArgs(input: string, output: string, from: "start" | "end", seconds: number, rate: number): string[] {
+  const range = from === "end" ? ["-sseof", (-seconds).toFixed(3), "-i", input] : ["-i", input, "-t", seconds.toFixed(3)];
+  return ["-y", ...range, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", String(rate), "-f", "f32le", output];
 }
 
 /** Podcast audio: 128k MP3 from the master edit. */
@@ -305,27 +389,54 @@ export async function run(bin: "ffmpeg" | "ffprobe", args: string[], opts: RunOp
 
 export interface ProbeResult {
   durationSeconds: number;
-  video: { width: number; height: number; fps: string | null; durationSeconds: number | null } | null;
+  /** ffprobe's container names, e.g. "mov,mp4,m4a,3gp,3g2,mj2". */
+  formatName: string | null;
+  video: { width: number; height: number; fps: string | null; durationSeconds: number | null; codec: string | null; pixFmt: string | null } | null;
   hasAudio: boolean;
+  audio: { codec: string | null; sampleRate: number | null; channels: number | null } | null;
+  /** The camera's `creation_time` tag (container or video track), as written. */
+  creationTime: string | null;
+  /** Start timecode tag (container, video or timecode track), e.g. "10:42:13:05". */
+  timecode: string | null;
 }
 
 export async function probe(input: string): Promise<ProbeResult> {
+  type Tags = { creation_time?: string; timecode?: string };
   const out = JSON.parse((await run("ffprobe", probeArgs(input))).stdout) as {
-    format?: { duration?: string };
-    streams?: { codec_type?: string; width?: number; height?: number; avg_frame_rate?: string; duration?: string }[];
+    format?: { duration?: string; format_name?: string; tags?: Tags };
+    streams?: {
+      codec_type?: string;
+      codec_name?: string;
+      width?: number;
+      height?: number;
+      pix_fmt?: string;
+      avg_frame_rate?: string;
+      duration?: string;
+      sample_rate?: string;
+      channels?: number;
+      tags?: Tags;
+    }[];
   };
   const video = out.streams?.find((s) => s.codec_type === "video" && s.width && s.height);
+  const audio = out.streams?.find((s) => s.codec_type === "audio");
   const vDur = Number(video?.duration);
+  const tag = (k: keyof Tags) => out.format?.tags?.[k] ?? video?.tags?.[k] ?? out.streams?.find((s) => s.tags?.[k])?.tags?.[k] ?? null;
   return {
     durationSeconds: Number(out.format?.duration ?? 0),
+    formatName: out.format?.format_name ?? null,
     video: video
       ? {
           width: video.width!,
           height: video.height!,
           fps: video.avg_frame_rate && video.avg_frame_rate !== "0/0" ? video.avg_frame_rate : null,
           durationSeconds: Number.isFinite(vDur) && vDur > 0 ? vDur : null,
+          codec: video.codec_name ?? null,
+          pixFmt: video.pix_fmt ?? null,
         }
       : null,
-    hasAudio: Boolean(out.streams?.some((s) => s.codec_type === "audio")),
+    hasAudio: Boolean(audio),
+    audio: audio ? { codec: audio.codec_name ?? null, sampleRate: Number(audio.sample_rate) || null, channels: audio.channels ?? null } : null,
+    creationTime: tag("creation_time"),
+    timecode: tag("timecode"),
   };
 }

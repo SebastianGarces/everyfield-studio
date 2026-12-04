@@ -4,6 +4,9 @@ import {
   type CreateSermonInput,
   HealthResponse,
   JobSummary,
+  JoinResult,
+  type OrderPartsInput,
+  PartsOrder,
   SermonDetail,
   SermonListResponse,
   SermonSummary,
@@ -134,6 +137,16 @@ const StartEditResponse = z.object({ revision: z.number().int(), job: JobSummary
 
 export function startEdit(sermonId: string, input: StartEditInput) {
   return request(`/api/sermons/${sermonId}/edit`, StartEditResponse, { method: "POST", body: JSON.stringify(input) });
+}
+
+/** Put a recording's uploaded files in order. Reading every file's ends takes a few seconds per file. */
+export function orderUploads(parts: OrderPartsInput["parts"], signal?: AbortSignal) {
+  return request("/api/uploads/order", PartsOrder, { method: "POST", body: JSON.stringify({ parts }), signal: signal ?? AbortSignal.timeout(10 * 60_000) });
+}
+
+/** Join the files in this order into one recording. Stitching takes seconds; re-encoding mixed formats takes minutes. */
+export function joinUploads(joinId: string, uploadIds: string[], signal?: AbortSignal) {
+  return request("/api/uploads/join", JoinResult, { method: "POST", body: JSON.stringify({ joinId, uploadIds }), signal: signal ?? AbortSignal.timeout(60 * 60_000) });
 }
 
 /**

@@ -120,3 +120,11 @@ export const EDIT_RULES = {
   /** Integrated loudness target (podcast/YouTube friendly). */
   loudnessLufs: -16,
 } as const;
+
+/** How sure Studio is of a file's place when it puts a recording's files in order. */
+export const ORDER_CONFIDENCES = ["high", "medium", "low"] as const;
+export const OrderConfidence = z.enum(ORDER_CONFIDENCES);
+export type OrderConfidence = z.infer<typeof OrderConfidence>;
+
+/** A recording split across files: how many files one upload may join. */
+export const RECORDING_PARTS = { max: 40 } as const;

@@ -9,7 +9,7 @@ import { deleteClip, editCaptions, makeClipsRoute, publishYouTube, youtubeCallba
 import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
 import { localTranscriber, type TranscriberSource } from "./edit/transcriber.ts";
 import type { YouTubeApi } from "./youtube/google.ts";
-import { putUpload } from "./routes/uploads.ts";
+import { joinUploads, orderUploads, putUpload } from "./routes/uploads.ts";
 
 export interface AppDeps {
   db: Db;
@@ -48,6 +48,10 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
 
     if (parts[0] === "api" && parts[1] === "churches" && parts.length === 2 && m === "GET") return listChurches(deps.db);
 
+    if (parts[0] === "api" && parts[1] === "uploads" && parts.length === 3 && m === "POST") {
+      if (parts[2] === "order") return orderUploads(deps.storage, req);
+      if (parts[2] === "join") return joinUploads(deps.storage, req);
+    }
     if (parts[0] === "api" && parts[1] === "uploads" && parts.length === 3 && m === "PUT") {
       if (!UUID_RE.test(parts[2]!)) return error(400, "upload id must be a uuid");
       return putUpload(deps.storage, parts[2]!.toLowerCase(), req, url);

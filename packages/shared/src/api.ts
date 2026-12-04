@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ClipStatus, JobKind, JobStatus, SermonStatus, StepStatus } from "./domain.ts";
+import { ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -49,6 +49,53 @@ export const UploadResult = z.object({
   video: z.object({ width: z.number(), height: z.number() }).nullable(),
 });
 export type UploadResult = z.infer<typeof UploadResult>;
+
+/**
+ * `POST /api/uploads/order`: put a recording's files (already uploaded) in order. `lastModifiedMs` is the
+ * file's date as the browser saw it (the server never sees the original file).
+ */
+export const OrderPartsInput = z.object({
+  parts: z
+    .array(z.object({ uploadId: z.string().uuid(), name: z.string().max(255), lastModifiedMs: z.number().nonnegative().optional() }))
+    .min(2)
+    .max(RECORDING_PARTS.max),
+});
+export type OrderPartsInput = z.infer<typeof OrderPartsInput>;
+
+export const OrderedPart = z.object({
+  uploadId: z.string().uuid(),
+  name: z.string(),
+  durationSeconds: z.number(),
+  confidence: OrderConfidence,
+  /** Why it sits here, in words a pastor can check ("Its first frame continues from the end of C0003.MP4."). */
+  reason: z.string(),
+  /** Seconds at its start that repeat the previous file; the join trims them. */
+  overlapSeconds: z.number(),
+  /** Seconds missing before it by the camera clock (negative: overlap), when the camera recorded the time. */
+  gapSeconds: z.number().nullable(),
+});
+export type OrderedPart = z.infer<typeof OrderedPart>;
+
+export const PartsOrder = z.object({ parts: z.array(OrderedPart), confidence: OrderConfidence, summary: z.string() });
+export type PartsOrder = z.infer<typeof PartsOrder>;
+
+/**
+ * `POST /api/uploads/join`: join the files, in this order, into one recording stored as upload `joinId`
+ * (then used as `rawUploadId`). Idempotent per `joinId`.
+ */
+export const JoinPartsInput = z.object({
+  joinId: z.string().uuid(),
+  uploadIds: z.array(z.string().uuid()).min(2).max(RECORDING_PARTS.max),
+});
+export type JoinPartsInput = z.infer<typeof JoinPartsInput>;
+
+/** The joined recording: an upload like any other, plus how it was joined. */
+export const JoinResult = UploadResult.extend({
+  /** `copy`: the files were stitched without re-encoding; `reencode`: their formats differed. */
+  method: z.enum(["copy", "reencode"]),
+  trimmedSeconds: z.number(),
+});
+export type JoinResult = z.infer<typeof JoinResult>;
 
 /** Create a sermon from finished uploads. Idempotent per `rawUploadId`. */
 export const CreateSermonInput = z.object({
