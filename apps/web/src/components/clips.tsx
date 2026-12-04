@@ -2,6 +2,7 @@ import { CLIP_RULES, CLIP_STEPS, type ClipSummary, type SermonDetail } from "@st
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { editCaptions, editClipPost, makeClips, removeClip } from "../lib/api";
+import { clipTools } from "../lib/clip-tools";
 import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
 import { ErrorNote, Failure, isRunning, useRefresh } from "./publishing";
@@ -199,9 +200,7 @@ export function ClipWorkspace({
   onStep: (dir: -1 | 1) => void;
   onRemoved: () => void;
 }) {
-  const readOnly = clip.editRevision !== sermon.editRevision;
-  const rendering = isRendering(clip);
-  const canEdit = !readOnly && !rendering && clip.status !== "failed" && Boolean(sermon.masterUrl);
+  const { readOnly, canEdit } = clipTools(clip, sermon);
   const effective: ClipTab = canEdit || tab === "watch" || (tab === "post" && !readOnly) ? tab : "watch";
 
   return (
@@ -307,7 +306,12 @@ function ClipWatch({
           <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-balance">{clip.title}</h2>
           {clip.reason && <p className="mt-2 text-sm text-muted text-pretty">{clip.reason}</p>}
           {readOnly && <p className="note-muted mt-3">From an earlier edit of this sermon. Download it, or make clips again for the current edit.</p>}
-          {clip.status === "failed" && clip.lastError && <p className="note-danger mt-3">{clip.lastError}</p>}
+          {clip.status === "failed" && (
+            <p className="note-danger mt-3">
+              {clip.lastError}
+              {canEdit && <span className="mt-1 block">Change a caption or the trim and save to render it again.</span>}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap gap-2">
