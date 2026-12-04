@@ -1,0 +1,23 @@
+{
+  "name": "@studio/public-pages",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/pages.tsx",
+    "./markdown": "./src/markdown.ts",
+    "./copy": "./src/copy.ts",
+    "./copy/*": "./copy/*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "peerDependencies": {
+    "react": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  }
+}

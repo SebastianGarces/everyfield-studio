@@ -32,7 +32,17 @@ export async function accessToken(db: Db, api: YouTubeApi, churchId: string, opt
   if (!conn) throw new NonRetryableError("YouTube is not connected for this church. Click Connect YouTube, then publish again.");
   const fresh = conn.accessTokenExpiresAt && conn.accessTokenExpiresAt.getTime() - Date.now() > REFRESH_MARGIN_MS;
   if (!opts.force && conn.accessToken && fresh) return conn.accessToken;
-  const t = await refreshAccessToken(api, conn.refreshToken, opts.signal);
+  let t;
+  try {
+    t = await refreshAccessToken(api, conn.refreshToken, opts.signal);
+  } catch (err) {
+    // Google no longer accepts the connection: access was removed in the Google account, or it expired. Delete what
+    // we keep from Google (tokens, channel id and name) now; the page then offers Connect YouTube again.
+    if (err instanceof GoogleError && err.reason === "invalid_grant") {
+      await db.delete(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
+    }
+    throw err;
+  }
   await db
     .update(youtubeConnections)
     .set({ accessToken: t.accessToken, accessTokenExpiresAt: t.expiresAt, ...(t.refreshToken ? { refreshToken: t.refreshToken } : {}) })

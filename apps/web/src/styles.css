@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* The public pages (home, privacy, terms) are shared with apps/site. */
+@source "../../../packages/public-pages/src";
 
 /*
  * Dark by default (design/suno-distilled.md). Neutral near-black, warm white ink and cream pills, and one warm

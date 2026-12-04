@@ -1,0 +1,69 @@
+/**
+ * The public site studio.everyfield.app serves: home, privacy policy and terms, as static files anyone can open
+ * signed-out (no API, no database, no redirect). Checks what Google and YouTube require each page to say
+ * (spec: google-oauth-production.md, "What the public pages must contain"), whatever the final wording is.
+ */
+import { describe, expect, test } from "bun:test";
+import { renderSite } from "./prerender.tsx";
+
+const site = renderSite({ cssHref: "/assets/site.css" });
+const text = (html: string) =>
+  html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ");
+const hrefs = (html: string) => [...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+
+const LIMITED_USE = "Everyfield Studio's use of information received from Google APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements.";
+
+describe("AC:PUB-1 the three public pages are static and need no sign-in", () => {
+  test("each page is a whole HTML document with the name, the stylesheet, and footer links to Privacy and Terms", () => {
+    for (const file of ["index.html", "privacy.html", "terms.html"]) {
+      const html = site[file]!;
+      expect(html.startsWith("<!doctype html><html")).toBe(true);
+      expect(text(html)).toContain("Everyfield Studio");
+      expect(hrefs(html)).toEqual(expect.arrayContaining(["/privacy", "/terms", "/assets/site.css"]));
+      // No script, so nothing can send a signed-out visitor elsewhere.
+      expect(html).not.toContain("<script");
+    }
+  });
+
+  test("the home page says what Studio does and is not only a sign-in page", () => {
+    const home = text(site["index.html"]!);
+    expect(home).toContain("What Studio does");
+    expect(home).toMatch(/upload the full recording/i);
+    expect(home).toMatch(/YouTube/);
+  });
+
+  test("the privacy policy says everything Google and YouTube require", () => {
+    const html = site["privacy.html"]!;
+    const t = text(html);
+    expect(t).toContain(LIMITED_USE);
+    expect(t).toContain("YouTube API Services");
+    expect(hrefs(html).some((h) => /^https?:\/\/www\.google\.com\/policies\/privacy\/?$/.test(h!))).toBe(true);
+    expect(hrefs(html)).toContain("https://security.google.com/settings/security/permissions");
+    expect(t).toMatch(/we delete the YouTube and Google information/i);
+    expect(t).toMatch(/what we read/i);
+    expect(t).toMatch(/what we keep/i);
+    expect(t).toMatch(/who we share it with/i);
+    expect(t).toMatch(/Questions about privacy\?/);
+  });
+
+  test("the terms link the YouTube Terms of Service and bind users to them", () => {
+    const html = site["terms.html"]!;
+    expect(hrefs(html)).toContain("https://www.youtube.com/t/terms");
+    expect(text(html)).toContain("you agree to be bound by the YouTube Terms of Service");
+  });
+
+  test("while the copy has open questions, the pages say it is a draft", () => {
+    for (const file of ["index.html", "privacy.html", "terms.html"]) expect(site[file]).toContain("Draft wording.");
+  });
+});
+
+test("AC:PUB-5 Google's return page hands the code and state to the editor on this computer", () => {
+  const html = renderSite({ cssHref: "/a.css", editorOrigin: "http://localhost:3000" })["youtube/callback.html"]!;
+  expect(html).toContain('location.replace("http://localhost:3000/api/youtube/callback" + location.search)');
+  expect(html).toContain('name="referrer" content="no-referrer"');
+});

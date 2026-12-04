@@ -10,6 +10,9 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AgreeRouteImport } from './routes/agree'
+import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as TermsRouteImport } from './routes/terms'
 import { Route as UploadRouteImport } from './routes/upload'
 import { Route as SermonsSermonIdRouteImport } from './routes/sermons.$sermonId'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
@@ -18,6 +21,21 @@ import { Route as SettingsConnectionsRouteImport } from './routes/settings.conne
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AgreeRoute = AgreeRouteImport.update({
+  id: '/agree',
+  path: '/agree',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
   getParentRoute: () => rootRouteImport,
 } as any)
 const UploadRoute = UploadRouteImport.update({
@@ -43,6 +61,9 @@ const SettingsConnectionsRoute = SettingsConnectionsRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/agree': typeof AgreeRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
   '/upload': typeof UploadRoute
   '/sermons/$sermonId': typeof SermonsSermonIdRoute
   '/settings/connections': typeof SettingsConnectionsRoute
@@ -50,6 +71,9 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/agree': typeof AgreeRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
   '/upload': typeof UploadRoute
   '/sermons/$sermonId': typeof SermonsSermonIdRoute
   '/settings/connections': typeof SettingsConnectionsRoute
@@ -58,6 +82,9 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/agree': typeof AgreeRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
   '/upload': typeof UploadRoute
   '/sermons/$sermonId': typeof SermonsSermonIdRoute
   '/settings/connections': typeof SettingsConnectionsRoute
@@ -67,6 +94,9 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/agree'
+    | '/privacy'
+    | '/terms'
     | '/upload'
     | '/sermons/$sermonId'
     | '/settings/connections'
@@ -74,6 +104,9 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/agree'
+    | '/privacy'
+    | '/terms'
     | '/upload'
     | '/sermons/$sermonId'
     | '/settings/connections'
@@ -81,6 +114,9 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/agree'
+    | '/privacy'
+    | '/terms'
     | '/upload'
     | '/sermons/$sermonId'
     | '/settings/connections'
@@ -89,6 +125,9 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AgreeRoute: typeof AgreeRoute
+  PrivacyRoute: typeof PrivacyRoute
+  TermsRoute: typeof TermsRoute
   UploadRoute: typeof UploadRoute
   SermonsSermonIdRoute: typeof SermonsSermonIdRoute
   SettingsConnectionsRoute: typeof SettingsConnectionsRoute
@@ -102,6 +141,27 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/agree': {
+      id: '/agree'
+      path: '/agree'
+      fullPath: '/agree'
+      preLoaderRoute: typeof AgreeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/upload': {
@@ -137,6 +197,9 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AgreeRoute: AgreeRoute,
+  PrivacyRoute: PrivacyRoute,
+  TermsRoute: TermsRoute,
   UploadRoute: UploadRoute,
   SermonsSermonIdRoute: SermonsSermonIdRoute,
   SettingsConnectionsRoute: SettingsConnectionsRoute,
