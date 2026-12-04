@@ -13,6 +13,9 @@ export interface MakeClipsPayload {
   editRevision: number;
 }
 
+/** Where Make clips caches the word timings of one edit revision (the trim editor reads them too). */
+export const wordsKey = (churchId: string, sermonId: string, revision: number) => sermonKey(churchId, sermonId, `work/words-r${revision}.json`);
+
 export const reelJobKey = (clipId: string, captionRevision: number) => `reel_render:${clipId}:c${captionRevision}`;
 
 /** Queue the render of one clip at its current caption revision. Same revision twice → same job. */
@@ -45,11 +48,11 @@ export const makeClips: JobKindHandler = {
     const key = (name: string) => sermonKey(sermon.churchId, sermon.id, name);
 
     await step("transcribe", "running");
-    const wordsKey = key(`work/words-r${payload.editRevision}.json`);
+    const cacheKey = wordsKey(sermon.churchId, sermon.id, payload.editRevision);
     let words: Word[];
     let transcriberName: string;
-    if (await storage.exists(wordsKey)) {
-      const cached = (await storage.file(wordsKey).json()) as { transcriber: string; words: Word[] };
+    if (await storage.exists(cacheKey)) {
+      const cached = (await storage.file(cacheKey).json()) as { transcriber: string; words: Word[] };
       words = cached.words;
       transcriberName = cached.transcriber;
     } else {
@@ -62,7 +65,7 @@ export const makeClips: JobKindHandler = {
       const workDir = (await storage.prepareWrite(key("work/x"))).replace(/\/x$/, "");
       const duration = sermon.durationSeconds ?? 0;
       words = await transcriber.transcribe(storage.pathFor(wavKey), { startSeconds: 0, endSeconds: duration }, workDir, { granularity: "word", signal });
-      await storage.write(wordsKey, JSON.stringify({ transcriber: transcriberName, words }));
+      await storage.write(cacheKey, JSON.stringify({ transcriber: transcriberName, words }));
       await storage.remove(wavKey);
     }
     await step("transcribe", "done", `${words.length} words (${transcriberName})`);

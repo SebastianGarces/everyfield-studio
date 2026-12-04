@@ -1,6 +1,7 @@
 import { Resvg } from "@resvg/resvg-js";
-import { type CaptionLine, REEL_ASPECT } from "@studio/shared";
-import type { Word } from "./pick.ts";
+import { CAPTION_STRIP, type CaptionLine, REEL_ASPECT } from "@studio/shared";
+
+export { CAPTION_STRIP, captionLines, displayText } from "@studio/shared";
 
 /**
  * Burned-in captions. Words become short on-screen lines (a few words each, the way Reels captions read);
@@ -9,45 +10,6 @@ import type { Word } from "./pick.ts";
  * (Homebrew's default build has neither).
  */
 
-const MAX_WORDS = 4;
-const MAX_CHARS = 18;
-const BREAK_GAP_SECONDS = 0.45;
-const MIN_ON_SCREEN = 0.6;
-
-/** Group words into caption lines, timed from `clipStartSeconds`. Same rules as the proven PoC (`make_clips.py`). */
-export function captionLines(words: Word[], clipStartSeconds: number, clipEndSeconds: number): CaptionLine[] {
-  // A word must start inside the clip: the next sentence's first word can end within the tail padding.
-  const inside = words.filter(
-    (w) => w.startSeconds >= clipStartSeconds - 0.05 && w.startSeconds < clipEndSeconds && w.endSeconds <= clipEndSeconds + 0.3 && w.text.trim(),
-  );
-  const groups: Word[][] = [];
-  let cur: Word[] = [];
-  inside.forEach((w, i) => {
-    cur.push(w);
-    const text = cur.map((x) => x.text.trim()).join(" ");
-    const next = inside[i + 1];
-    if (cur.length >= MAX_WORDS || text.length >= MAX_CHARS || /[.,?!;:]$/.test(w.text.trim()) || !next || next.startSeconds - w.endSeconds > BREAK_GAP_SECONDS) {
-      groups.push(cur);
-      cur = [];
-    }
-  });
-  const duration = clipEndSeconds - clipStartSeconds;
-  return groups.map((g, i) => {
-    const start = Math.max(0, g[0]!.startSeconds - clipStartSeconds);
-    let end = g.at(-1)!.endSeconds - clipStartSeconds;
-    const nextStart = groups[i + 1] ? groups[i + 1]![0]!.startSeconds - clipStartSeconds : duration;
-    end = Math.min(Math.max(end, start + MIN_ON_SCREEN), nextStart, duration);
-    return { startSeconds: round(start), endSeconds: round(end), text: displayText(g.map((w) => w.text.trim()).join(" ")) };
-  });
-}
-
-/** Captions read in capitals; stray spaces go. */
-export function displayText(text: string): string {
-  return text.replace(/\s+/g, " ").trim().toUpperCase();
-}
-
-/** The strip captions are drawn on, and where it sits: lower third, clear of the pastor's face. */
-export const CAPTION_STRIP = { width: REEL_ASPECT.width, height: 360, top: 1260 } as const;
 
 const FONT_CANDIDATES = [
   "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
