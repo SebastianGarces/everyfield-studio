@@ -4,9 +4,10 @@ import { and, eq } from "drizzle-orm";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { blankStripPng, CAPTION_STRIP, captionConcatList, captionFont, renderCaptionPng } from "../../clips/captions.ts";
-import { cropWidth, findCropX } from "../../clips/framing.ts";
+import { cropWidth, type Framing, findFraming } from "../../clips/framing.ts";
 import { probe, reelArgs, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
+import { NonRetryableError } from "../errors.ts";
 import type { JobKindHandler } from "../types.ts";
 
 export interface ReelRenderPayload {
@@ -21,27 +22,32 @@ export interface ReelRenderPayload {
  * clip still exists at this caption revision; a clip removed or re-captioned mid-render discards its output.
  */
 export const reelRender: JobKindHandler = {
-  async run(job, { db, storage, step }) {
+  async run(job, { db, storage, step, signal }) {
     const payload = job.payload as unknown as ReelRenderPayload;
-    if (!job.clipId) throw new Error("reel_render job has no clipId");
+    if (!job.clipId) throw new NonRetryableError("reel_render job has no clipId");
     const [clip] = await db.select().from(clips).where(eq(clips.id, job.clipId));
     if (!clip) return { removed: true };
     if (clip.captionRevision !== payload.captionRevision) return { superseded: true };
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, clip.sermonId));
     if (!sermon?.masterStorageKey || sermon.editRevision !== clip.editRevision) {
-      throw new Error("This clip was cut from an earlier edit of the sermon, which is gone. Make clips again.");
+      throw new NonRetryableError("This clip was cut from an earlier edit of the sermon, which is gone. Make clips again.");
     }
     await step("render", "running");
     await db.update(clips).set({ status: "rendering", lastError: null }).where(eq(clips.id, clip.id));
 
     const master = storage.pathFor(sermon.masterStorageKey);
     const source = (await probe(master)).video;
-    if (!source) throw new Error("the edited sermon has no video track");
+    if (!source) throw new NonRetryableError("the edited sermon has no video track");
     const duration = clip.endSeconds - clip.startSeconds;
-    let cropX = clip.cropX;
-    if (cropX == null) {
-      cropX = await findCropX(master, source, clip.startSeconds, duration);
-      await db.update(clips).set({ cropX }).where(eq(clips.id, clip.id));
+    // Found once and kept, so a caption fix re-renders with the same framing.
+    let framing: Framing | null =
+      clip.framing === "fit" ? { framing: "fit" } : clip.framing === "crop" && clip.cropX != null ? { framing: "crop", x: clip.cropX } : null;
+    if (!framing) {
+      framing = await findFraming(master, source, clip.startSeconds, duration, signal);
+      await db
+        .update(clips)
+        .set({ framing: framing.framing, cropX: framing.framing === "crop" ? framing.x : null })
+        .where(eq(clips.id, clip.id));
     }
 
     const base = `reels/${clip.id}-c${payload.captionRevision}`;
@@ -51,7 +57,9 @@ export const reelRender: JobKindHandler = {
       const lines = clip.captions.filter((l) => l.text.trim());
       let captions: { list: string; top: number } | null = null;
       if (lines.length) {
-        const font = await captionFont();
+        const font = await captionFont().catch((err: Error) => {
+          throw new NonRetryableError(err.message);
+        });
         const files = await Promise.all(
           lines.map(async (l, i) => {
             const path = join(workDir, `cap-${String(i).padStart(3, "0")}.png`);
@@ -72,10 +80,10 @@ export const reelRender: JobKindHandler = {
           output: await storage.prepareWrite(outKey),
           startSeconds: clip.startSeconds,
           endSeconds: clip.endSeconds,
-          crop: { x: cropX, width: cropWidth(source.width, source.height), height: source.height },
+          frame: framing.framing === "crop" ? { ...framing, width: cropWidth(source.width, source.height), height: source.height } : framing,
           captions,
         }),
-        { onProgress: (t) => void step("render", "running", `${Math.min(99, Math.floor((t / duration) * 100))}%`).catch(() => {}) },
+        { signal, onProgress: (t) => void step("render", "running", `${Math.min(99, Math.floor((t / duration) * 100))}%`).catch(() => {}) },
       );
     } finally {
       await rm(workDir, { recursive: true, force: true });
@@ -101,7 +109,7 @@ export const reelRender: JobKindHandler = {
     }
     if (clip.storageKey && clip.storageKey !== outKey) await storage.remove(clip.storageKey);
     await step("render", "done", `${out.durationSeconds.toFixed(1)} s, 1080x1920`);
-    return { key: outKey, durationSeconds: out.durationSeconds, cropX, captions: clip.captions.length };
+    return { key: outKey, durationSeconds: out.durationSeconds, ...framing, captions: clip.captions.length };
   },
   async onFailed(job, { db }, message) {
     if (!job.clipId) return;

@@ -119,7 +119,10 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
       ) : (
         <>
           <p className="text-sm text-muted">
-            Connected to <span className="font-medium text-ink">{yt.channel.title}</span>
+            Connected to <span className="font-medium text-ink">{yt.channel.title}</span> ·{" "}
+            <a className="underline" href={youtubeConnectHref(s.churchId, `/sermons/${s.id}`)} data-testid="youtube-reconnect">
+              Reconnect
+            </a>
           </p>
           {yt.video && (
             <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900" data-testid="youtube-published">
@@ -127,11 +130,20 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
               <a href={yt.video.url} target="_blank" rel="noreferrer" className="font-medium underline">
                 {yt.video.title}
               </a>
-              . Make it public on YouTube when you're ready.
+              . Google keeps videos from apps it hasn't reviewed Private.
             </p>
           )}
           {running && yt.job && <JobLine job={yt.job} />}
-          {failed && yt.job && <Failure job={yt.job} retryLabel="Try again" busy={publish.isPending} onRetry={() => publish.mutate()} />}
+          {failed && yt.job && yt.needsReconnect ? (
+            <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" data-testid="youtube-needs-reconnect">
+              <p>Google no longer accepts this YouTube connection. Connect again, then publish.</p>
+              <a className="btn-primary mt-2" href={youtubeConnectHref(s.churchId, `/sermons/${s.id}`)}>
+                Reconnect YouTube
+              </a>
+            </div>
+          ) : (
+            failed && yt.job && <Failure job={yt.job} retryLabel="Try again" busy={publish.isPending} onRetry={() => publish.mutate()} />
+          )}
           {!running && !yt.video && (
             <form
               className="space-y-3"
@@ -155,7 +167,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
               <button type="submit" className="btn-primary" disabled={disabled || publish.isPending || !title.trim()} data-testid="publish-youtube">
                 Publish to YouTube
               </button>
-              <p className="text-xs text-muted">Uploads as Private. Only you can see it until you make it public.</p>
+              <p className="text-xs text-muted">Uploads as Private. Google keeps videos from apps it hasn't reviewed Private.</p>
             </form>
           )}
           <ErrorNote error={publish.error} />
@@ -190,6 +202,12 @@ function PodcastCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
         </a>
       </p>
       <p className="text-xs text-muted">Give this link to Spotify for Creators and Apple Podcasts Connect once. New episodes then show there on their own.</p>
+      {pod.ownerEmailMissing && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="podcast-owner-email-missing">
+          Set the owner email before submitting to Spotify. Spotify sends its ownership code to it. Add{" "}
+          <code className="text-xs">STUDIO_PODCAST_OWNER_EMAIL</code> to the environment, then restart Studio.
+        </p>
+      )}
       {running && pod.job && <JobLine job={pod.job} />}
       {pod.job?.status === "failed" && <Failure job={pod.job} retryLabel="Try again" busy={publish.isPending} onRetry={() => publish.mutate()} />}
       {stale && !running && <p className="text-sm text-muted">The episode has the earlier edit. Publish again to replace its audio.</p>}

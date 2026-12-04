@@ -53,9 +53,9 @@ export function whisperCpp(bin: string, model: string): Transcriber {
       const outPrefix = join(workDir, `transcribe-${tag}`);
       await run("ffmpeg", extractAudioArgs(wavPath, clip, range), { signal });
       // -ml 1 -sow: one segment per word, split on word boundaries, so punctuation stays on its word.
-      // -dtw: word times aligned on the model's attention, so captions land on the word, not 0.2–0.8 s off.
-      const dtw = dtwPreset(model);
-      const wordArgs = words ? ["-ml", "1", "-sow", ...(dtw ? ["-dtw", dtw] : [])] : [];
+      // No -dtw: measured on real sermon audio (base.en, whisper.cpp 1.9), these word starts sit a median 0.09 s
+      // from the speech onset and DTW's 0.25 s, always late. DTW also needs -nfa and -ojf to have any effect.
+      const wordArgs = words ? ["-ml", "1", "-sow"] : [];
       const proc = await spawnTracked(() =>
         Bun.spawn([bin, "-m", model, "-f", clip, "-oj", "-of", outPrefix, "-np", "--prompt", STYLE_PROMPT, ...wordArgs], {
           stdin: "ignore",
@@ -71,18 +71,6 @@ export function whisperCpp(bin: string, model: string): Transcriber {
       return parseWhisperCppJson(await Bun.file(`${outPrefix}.json`).json(), range.startSeconds);
     },
   };
-}
-
-/**
- * The whisper.cpp `-dtw` preset for a ggml model file: `ggml-base.en.bin` → `base.en`,
- * `ggml-large-v3-turbo-q5_0.bin` → `large.v3.turbo`. Null when the name isn't one whisper.cpp knows.
- */
-export function dtwPreset(modelPath: string): string | null {
-  const m = /ggml-(tiny|base|small|medium|large)((?:\.en)?)(?:-(v[123]))?(-turbo)?(?:-q\d_\d)?\.bin$/.exec(modelPath.split("/").at(-1) ?? "");
-  if (!m) return null;
-  const [, size, en, version, turbo] = m;
-  if (size === "large") return version ? `large.${version}${turbo ? ".turbo" : ""}` : null;
-  return `${size}${en}`;
 }
 
 /** whisper.cpp `-oj` output: `transcription[].offsets.{from,to}` in milliseconds of the clip. */

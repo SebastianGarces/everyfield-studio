@@ -14,7 +14,8 @@ import { startServer } from "./server.ts";
  * processes, so a long render never blocks requests.
  */
 const { db, close } = createDb(env.databaseUrl);
-const storage = createLocalStorage(env.mediaDir, env.publicBaseUrl);
+// Media URLs are same-origin paths (`/media/...`): the web app proxies them to this local-only API.
+const storage = createLocalStorage(env.mediaDir, "");
 await useChildRegistry(join(env.mediaDir, ".run", "children"));
 const server = startServer(db, storage);
 const controller = new AbortController();

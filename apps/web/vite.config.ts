@@ -9,7 +9,7 @@ export default defineConfig({
   server: {
     port: Number(process.env.WEB_PORT ?? 3000),
     // Same origin for the browser: uploads stream through with real progress, video Range requests pass through.
-    proxy: { "/api": { target: api, timeout: 0, proxyTimeout: 0 }, "/media": { target: api }, "/podcast": { target: api } },
+    proxy: { "/api": { target: api, timeout: 0, proxyTimeout: 0 }, "/media": { target: api } },
   },
   plugins: [
     tailwindcss(),

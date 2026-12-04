@@ -197,18 +197,31 @@ export const YouTubeState = z.object({
   channel: z.object({ id: z.string(), title: z.string() }).nullable(),
   job: JobSummary.nullable(),
   video: z.object({ id: z.string(), url: z.string(), title: z.string(), privacy: z.literal("private") }).nullable(),
+  /** Google stopped accepting the stored connection (revoked, or 7 days old in Testing mode): connect again. */
+  needsReconnect: z.boolean(),
 });
 export type YouTubeState = z.infer<typeof YouTubeState>;
 
+/** YouTube rejects `<` and `>` in a title or description (400 invalidTitle / invalidDescription): drop them. */
+const withoutAngles = (s: string) => s.replace(/[<>]/g, "");
+const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+
 export const PublishYouTubeInput = z.object({
   editRevision: z.number().int().positive(),
-  title: z.string().trim().min(1).max(100),
-  description: z.string().max(5000).default(""),
+  title: z.string().transform(withoutAngles).pipe(z.string().trim().min(1).max(100)),
+  // YouTube counts the description limit in bytes, not characters.
+  description: z
+    .string()
+    .default("")
+    .transform(withoutAngles)
+    .refine((d) => utf8Bytes(d) <= 5000, "The description is too long for YouTube (5,000 bytes)."),
 });
 export type PublishYouTubeInput = z.infer<typeof PublishYouTubeInput>;
 
 export const PodcastState = z.object({
   feedUrl: z.string(),
+  /** No itunes:owner email: Spotify can't send its ownership code until one is set. */
+  ownerEmailMissing: z.boolean(),
   job: JobSummary.nullable(),
   episode: z.object({ title: z.string(), audioUrl: z.string(), publishedAt: z.string(), editRevision: z.number().int() }).nullable(),
 });

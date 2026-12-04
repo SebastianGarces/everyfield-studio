@@ -8,7 +8,7 @@ describe("ffmpeg argument builders", () => {
       output: "out.mp4",
       startSeconds: 12.5,
       endSeconds: 57.25,
-      crop: { x: 640, width: 608, height: 1080 },
+      frame: { framing: "crop", x: 640, width: 608, height: 1080 },
       captions: { list: "captions.ffconcat", top: 1260 },
     });
     expect(args[args.indexOf("-ss") + 1]).toBe("12.500");

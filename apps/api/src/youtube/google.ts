@@ -16,7 +16,12 @@ export interface YouTubeApi {
   tokenUrl: string;
   apiBase: string;
   uploadUrl: string;
+  /** Bytes per upload request; a multiple of 256 KiB (Google's rule). Tests use a small one. */
+  chunkBytes?: number;
 }
+
+/** 16 MiB: a progress update every few seconds on a church uplink, and a drop costs at most one chunk. */
+export const UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
 
 export const GOOGLE_ENDPOINTS = {
   authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
@@ -105,15 +110,20 @@ export interface Tokens {
   scope: string | null;
 }
 
-async function tokenRequest(api: YouTubeApi, params: Record<string, string>): Promise<Tokens> {
+async function tokenRequest(api: YouTubeApi, params: Record<string, string>, signal?: AbortSignal): Promise<Tokens> {
   const res = await fetch(api.tokenUrl, {
+    signal,
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: api.clientId, client_secret: api.clientSecret, ...params }),
   });
   const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; refresh_token?: string; scope?: string; error?: string; error_description?: string };
   if (!res.ok || !body.access_token) {
-    throw new GoogleError(`Google refused the sign-in (${body.error ?? res.status}${body.error_description ? `: ${body.error_description}` : ""})`, res.status);
+    if (body.error === "invalid_grant") {
+      // Revoked, or expired: Google ends refresh tokens after 7 days while the project is in Testing mode.
+      throw new GoogleError(YOUTUBE_RECONNECT_MESSAGE, res.status, "invalid_grant");
+    }
+    throw new GoogleError(`Google refused the sign-in (${body.error ?? res.status}${body.error_description ? `: ${body.error_description}` : ""})`, res.status, body.error);
   }
   return {
     accessToken: body.access_token,
@@ -127,16 +137,27 @@ export function exchangeCode(api: YouTubeApi, code: string): Promise<Tokens> {
   return tokenRequest(api, { code, grant_type: "authorization_code", redirect_uri: api.redirectUri });
 }
 
-export function refreshAccessToken(api: YouTubeApi, refreshToken: string): Promise<Tokens> {
-  return tokenRequest(api, { refresh_token: refreshToken, grant_type: "refresh_token" });
+export function refreshAccessToken(api: YouTubeApi, refreshToken: string, signal?: AbortSignal): Promise<Tokens> {
+  return tokenRequest(api, { refresh_token: refreshToken, grant_type: "refresh_token" }, signal);
 }
+
+/** The failure the page turns into a Reconnect YouTube button. */
+export const YOUTUBE_RECONNECT_MESSAGE = "Google no longer accepts this YouTube connection. Click Reconnect YouTube, then publish again.";
 
 export class GoogleError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Google's reason, e.g. `invalid_grant`, `invalidTitle`, `quotaExceeded`. */
+    readonly reason?: string,
   ) {
     super(message);
+    this.name = "GoogleError";
+  }
+
+  /** True when trying again gives the same answer: a 4xx other than 401 (token), 408 (timeout) or 429 (rate). */
+  get permanent(): boolean {
+    return this.reason === "invalid_grant" || (this.status >= 400 && this.status < 500 && ![401, 408, 429].includes(this.status));
   }
 }
 
@@ -144,13 +165,13 @@ async function googleError(res: Response, what: string): Promise<GoogleError> {
   const body = (await res.json().catch(() => null)) as { error?: { message?: string; errors?: { reason?: string }[] } } | null;
   const reason = body?.error?.errors?.[0]?.reason;
   const message = body?.error?.message ?? res.statusText;
-  if (reason === "uploadLimitExceeded" || reason === "quotaExceeded") return new GoogleError(`YouTube's daily limit is used up (${reason}). Try again tomorrow.`, res.status);
-  return new GoogleError(`${what} failed (${res.status}${reason ? ` ${reason}` : ""}): ${message}`, res.status);
+  if (reason === "uploadLimitExceeded" || reason === "quotaExceeded") return new GoogleError(`YouTube's daily limit is used up (${reason}). Try again tomorrow.`, res.status, reason);
+  return new GoogleError(`${what} failed (${res.status}${reason ? ` ${reason}` : ""}): ${message}`, res.status, reason);
 }
 
 /** The signed-in account's own channel. */
-export async function myChannel(api: YouTubeApi, accessToken: string): Promise<{ id: string; title: string }> {
-  const res = await fetch(`${api.apiBase}/channels?part=snippet&mine=true`, { headers: { authorization: `Bearer ${accessToken}` } });
+export async function myChannel(api: YouTubeApi, accessToken: string, signal?: AbortSignal): Promise<{ id: string; title: string }> {
+  const res = await fetch(`${api.apiBase}/channels?part=snippet&mine=true`, { signal, headers: { authorization: `Bearer ${accessToken}` } });
   if (!res.ok) throw await googleError(res, "Reading the channel");
   const body = (await res.json()) as { items?: { id: string; snippet?: { title?: string } }[] };
   const ch = body.items?.[0];
@@ -164,9 +185,10 @@ export interface VideoMetadata {
 }
 
 /** Start a resumable upload session. Returns the session URI that the bytes go to. */
-export async function startUpload(api: YouTubeApi, accessToken: string, meta: VideoMetadata, size: number): Promise<string> {
+export async function startUpload(api: YouTubeApi, accessToken: string, meta: VideoMetadata, size: number, signal?: AbortSignal): Promise<string> {
   const res = await fetch(`${api.uploadUrl}?uploadType=resumable&part=snippet,status`, {
     method: "POST",
+    signal,
     headers: {
       authorization: `Bearer ${accessToken}`,
       "content-type": "application/json; charset=UTF-8",
@@ -198,9 +220,10 @@ function progressFrom(res: Response): UploadProgress | null {
 }
 
 /** Ask a session how far it got (after a crash or a dropped connection). */
-export async function uploadStatus(sessionUri: string, accessToken: string, size: number): Promise<UploadProgress> {
+export async function uploadStatus(sessionUri: string, accessToken: string, size: number, signal?: AbortSignal): Promise<UploadProgress> {
   const res = await fetch(sessionUri, {
     method: "PUT",
+    signal,
     headers: { authorization: `Bearer ${accessToken}`, "content-range": `bytes */${size}`, "content-length": "0" },
   });
   const p = progressFrom(res);
@@ -209,18 +232,23 @@ export async function uploadStatus(sessionUri: string, accessToken: string, size
   throw await googleError(res, "Checking the upload");
 }
 
-/** Send the file from `fromByte` to the end. */
-export async function sendBytes(sessionUri: string, accessToken: string, file: Blob, fromByte: number): Promise<UploadProgress> {
+/**
+ * Send one chunk starting at `fromByte`. Google answers 308 with the bytes it has (the next chunk starts
+ * there, which may be before the end of this one) or, after the last chunk, the video.
+ */
+export async function sendChunk(sessionUri: string, accessToken: string, file: Blob, fromByte: number, chunkBytes: number, signal?: AbortSignal): Promise<UploadProgress> {
   const size = file.size;
+  const end = Math.min(fromByte + chunkBytes, size); // exclusive
   const res = await fetch(sessionUri, {
     method: "PUT",
+    signal,
     headers: {
       authorization: `Bearer ${accessToken}`,
       "content-type": "video/mp4",
-      "content-length": String(size - fromByte),
-      ...(fromByte > 0 ? { "content-range": `bytes ${fromByte}-${size - 1}/${size}` } : {}),
+      "content-length": String(end - fromByte),
+      "content-range": `bytes ${fromByte}-${end - 1}/${size}`,
     },
-    body: file.slice(fromByte),
+    body: file.slice(fromByte, end),
   });
   const p = progressFrom(res);
   if (p) return p;

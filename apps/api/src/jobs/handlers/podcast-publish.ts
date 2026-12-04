@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { podcastAudioArgs, probe, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
 import { ensureCover } from "../../podcast/cover.ts";
+import { NonRetryableError } from "../errors.ts";
 import type { JobKindHandler } from "../types.ts";
 
 export interface PodcastPublishPayload {
@@ -15,18 +16,18 @@ export interface PodcastPublishPayload {
  * kept, so the episode's guid and pubDate never move (podcast apps would show it twice otherwise).
  */
 export const podcastPublish: JobKindHandler = {
-  async run(job, { db, storage, step }) {
+  async run(job, { db, storage, step, signal }) {
     const payload = job.payload as unknown as PodcastPublishPayload;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
-    if (!sermon) throw new Error(`sermon ${job.sermonId} not found`);
+    if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
     if (sermon.editRevision !== payload.editRevision || !sermon.masterStorageKey || sermon.status !== "ready") {
-      throw new Error("The sermon was edited again after Publish was clicked. Publish again to send the new edit.");
+      throw new NonRetryableError("The sermon was edited again after Publish was clicked. Publish again to send the new edit.");
     }
     const [church] = await db.select().from(churches).where(eq(churches.id, sermon.churchId));
     await step("extract_mp3", "running");
-    await ensureCover(storage, church!);
+    await ensureCover(storage, church!, signal);
     const audioKey = sermonKey(sermon.churchId, sermon.id, `audio-r${payload.editRevision}.mp3`);
-    await run("ffmpeg", podcastAudioArgs(storage.pathFor(sermon.masterStorageKey), await storage.prepareWrite(audioKey)));
+    await run("ffmpeg", podcastAudioArgs(storage.pathFor(sermon.masterStorageKey), await storage.prepareWrite(audioKey)), { signal });
     const audio = await probe(storage.pathFor(audioKey));
     if (!audio.hasAudio || audio.durationSeconds <= 0) throw new Error("the episode MP3 has no audio");
     const audioBytes = storage.file(audioKey).size;

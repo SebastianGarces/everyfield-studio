@@ -28,12 +28,14 @@ async function proxy(req: Request, url: URL): Promise<Response> {
 }
 
 const server = Bun.serve({
+  // Local only: this server proxies the whole API, which has no sign-in. Podcast apps use the API's public listener.
+  hostname: process.env.WEB_HOST || "127.0.0.1",
   port: Number(process.env.WEB_PORT ?? 3000),
   maxRequestBodySize: 20 * 1024 ** 3,
   idleTimeout: 0,
   async fetch(req) {
     const url = new URL(req.url);
-    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/media/") || url.pathname.startsWith("/podcast/")) return proxy(req, url);
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/media/")) return proxy(req, url);
     if (req.method === "GET" && url.pathname.startsWith("/assets/")) {
       const path = normalize(join(clientDir, decodeURIComponent(url.pathname)));
       const file = Bun.file(path);

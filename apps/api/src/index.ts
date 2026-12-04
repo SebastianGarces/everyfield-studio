@@ -5,7 +5,7 @@ import { startServer } from "./server.ts";
 
 /** API only. `bun run worker` runs the job worker; `src/all.ts` runs both in one process (dev, demo). */
 const { db, close } = createDb(env.databaseUrl);
-const server = startServer(db, createLocalStorage(env.mediaDir, env.publicBaseUrl));
+const server = startServer(db, createLocalStorage(env.mediaDir, ""));
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {

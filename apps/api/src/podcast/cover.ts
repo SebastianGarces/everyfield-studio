@@ -26,7 +26,7 @@ export function coverLines(name: string): string[] {
  * A plain cover (the church name on a dark field) so the feed is valid before the church uploads its own.
  * Made once and kept; returns its storage key.
  */
-export async function ensureCover(storage: MediaStorage, church: { id: string; name: string }): Promise<string> {
+export async function ensureCover(storage: MediaStorage, church: { id: string; name: string }, signal?: AbortSignal): Promise<string> {
   const key = coverKey(church.id);
   if (await storage.exists(key)) return key;
   const lines = coverLines(church.name);
@@ -45,7 +45,7 @@ ${text}
   await Bun.write(pngPath, png);
   try {
     // JPEG: RGB with no alpha channel, and far smaller than a 3000 px PNG.
-    await run("ffmpeg", ["-y", "-i", pngPath, "-q:v", "3", "-pix_fmt", "yuvj444p", storage.pathFor(key)]);
+    await run("ffmpeg", ["-y", "-i", pngPath, "-q:v", "3", "-pix_fmt", "yuvj444p", storage.pathFor(key)], { signal });
   } finally {
     await storage.remove(`${key}.png`);
   }

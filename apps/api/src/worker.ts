@@ -9,7 +9,7 @@ import { createLocalStorage } from "./media/storage.ts";
 import { youtubeFromEnv } from "./youtube/google.ts";
 
 const { db, close } = createDb(env.databaseUrl);
-const storage = createLocalStorage(env.mediaDir, env.publicBaseUrl);
+const storage = createLocalStorage(env.mediaDir, "");
 await useChildRegistry(join(env.mediaDir, ".run", "children"));
 const controller = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"] as const) {

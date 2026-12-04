@@ -1,5 +1,5 @@
 {
-  "id": "b5366c28-d585-4339-b2b3-43cc62efcba3",
+  "id": "f18f6f05-cde8-4237-b29b-87e4dd1da24a",
   "prevId": "f5ed717c-f2f4-45df-a34e-f5c26d0cc4ba",
   "version": "7",
   "dialect": "postgresql",
@@ -391,6 +391,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "framing": {
+          "name": "framing",
+          "type": "clip_framing",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
         },
         "crop_x": {
           "name": "crop_x",
@@ -1058,6 +1065,14 @@
       "values": [
         "opening",
         "closing"
+      ]
+    },
+    "public.clip_framing": {
+      "name": "clip_framing",
+      "schema": "public",
+      "values": [
+        "crop",
+        "fit"
       ]
     },
     "public.clip_status": {

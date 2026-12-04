@@ -1,3 +1,4 @@
+CREATE TYPE "public"."clip_framing" AS ENUM('crop', 'fit');--> statement-breakpoint
 ALTER TYPE "public"."job_kind" ADD VALUE 'make_clips';--> statement-breakpoint
 CREATE TABLE "youtube_connections" (
 	"church_id" uuid PRIMARY KEY NOT NULL,
@@ -18,6 +19,7 @@ ALTER TABLE "clips" ADD COLUMN "reason" text;--> statement-breakpoint
 ALTER TABLE "clips" ADD COLUMN "score" double precision;--> statement-breakpoint
 ALTER TABLE "clips" ADD COLUMN "captions" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
 ALTER TABLE "clips" ADD COLUMN "caption_revision" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "clips" ADD COLUMN "framing" "clip_framing";--> statement-breakpoint
 ALTER TABLE "clips" ADD COLUMN "crop_x" integer;--> statement-breakpoint
 ALTER TABLE "clips" ADD COLUMN "last_error" text;--> statement-breakpoint
 ALTER TABLE "sermons" ADD COLUMN "youtube_title" text;--> statement-breakpoint

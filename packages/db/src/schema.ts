@@ -1,4 +1,4 @@
-import { BUMPER_POSITIONS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
+import { BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
 import { sql } from "drizzle-orm";
 import type { CaptionLine, EditReport, JobStep, TimelineRegion } from "@studio/shared";
 import {
@@ -23,6 +23,7 @@ export const jobKind = pgEnum("job_kind", JOB_KINDS);
 export const jobStatus = pgEnum("job_status", JOB_STATUSES);
 export const clipStatus = pgEnum("clip_status", CLIP_STATUSES);
 export const bumperPosition = pgEnum("bumper_position", BUMPER_POSITIONS);
+export const clipFraming = pgEnum("clip_framing", CLIP_FRAMINGS);
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () =>
@@ -163,7 +164,9 @@ export const clips = pgTable(
     /** Caption lines, timed from the clip start. Text is editable; timings come from the transcript. */
     captions: jsonb("captions").$type<CaptionLine[]>().notNull().default([]),
     captionRevision: integer("caption_revision").notNull().default(0),
-    /** Left edge of the steady 9:16 crop in master pixels, found once from where the motion is. */
+    /** Found once per clip from where the motion is (null until the first render), kept across caption fixes. */
+    framing: clipFraming("framing"),
+    /** Left edge of the steady 9:16 crop in master pixels, when `framing` is `crop`. */
     cropX: integer("crop_x"),
     lastError: text("last_error"),
     createdAt: createdAt(),

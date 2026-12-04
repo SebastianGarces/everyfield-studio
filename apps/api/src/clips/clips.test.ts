@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { captionConcatList, captionLines } from "./captions.ts";
-import { bestWindow, motionColumns } from "./framing.ts";
+import { bestWindow, chooseFraming, motionColumns } from "./framing.ts";
 import { pickClips, type Word } from "./pick.ts";
 
 /** Words at 2.5 a second from sentences; `gap` seconds of silence after each sentence. */
@@ -54,6 +54,22 @@ describe("clip picking", () => {
     }
     expect(pickClips(speak(filler(3)))).toEqual([]);
   });
+
+  test("still finds 3 clips when the transcript lost its punctuation and the pastor talks fast", () => {
+    // 3 minutes of unpunctuated speech, 3 words a second, and only short breaths (0.5 s) between thoughts.
+    const words: Word[] = [];
+    let t = 0;
+    for (let i = 0; t < 180; i++) {
+      words.push({ startSeconds: t, endSeconds: t + 0.25, text: `word${i}` });
+      t += i % 12 === 11 ? 0.75 : 0.33;
+    }
+    const clips = pickClips(words);
+    expect(clips.length).toBeGreaterThanOrEqual(3);
+    for (const c of clips) {
+      expect(c.endSeconds - c.startSeconds).toBeGreaterThanOrEqual(30);
+      expect(c.endSeconds - c.startSeconds).toBeLessThanOrEqual(60);
+    }
+  });
 });
 
 describe("captions", () => {
@@ -95,6 +111,30 @@ describe("framing", () => {
     const right = bestWindow(motionColumns(frames(52), W, H), 20)!;
     expect(right + 10).toBeGreaterThan(50); // near the right edge, never past it
     expect(right).toBeLessThanOrEqual(W - 20);
+  });
+
+  /** Motion per column: a block of `energy` over columns [from, to). */
+  const motion = (blocks: [from: number, to: number, energy: number][]) => {
+    const cols = new Float64Array(W);
+    for (const [from, to, e] of blocks) for (let x = from; x < to; x++) cols[x]! += e;
+    return cols;
+  };
+
+  test("a pastor who walks the stage gets the whole frame (fit), not a crop they walk out of", () => {
+    // Walks from column 8 to column 56 over the clip: motion spread across 48 of 64 columns, crop is 20.
+    expect(chooseFraming(motion([[8, 56, 10]]), 20)).toEqual({ framing: "fit" });
+    // Standing near the middle: a crop.
+    expect(chooseFraming(motion([[28, 36, 10]]), 20)).toMatchObject({ framing: "crop" });
+  });
+
+  test("a side screen showing the pastor live (IMAG) never takes the crop while the pastor moves too", () => {
+    // The pastor at the centre; the screen at the right edge moves more (it is bigger on camera).
+    expect(chooseFraming(motion([[30, 34, 10], [56, 64, 7]]), 20)).toEqual({ framing: "fit" });
+    // A small flicker at the edge does not move a crop off the pastor.
+    const centre = chooseFraming(motion([[29, 35, 10], [60, 64, 3]]), 20) as { framing: "crop"; left: number };
+    expect(centre.framing).toBe("crop");
+    expect(centre.left + 10).toBeGreaterThan(28);
+    expect(centre.left + 10).toBeLessThan(36);
   });
 
   test("no motion → no opinion (the caller centres the crop)", () => {

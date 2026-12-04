@@ -32,17 +32,38 @@ const ENDS_SENTENCE = /[.!?]["'”’)\]]*$/;
 /** A pause this long ends a sentence even if the transcriber left out the full stop. */
 const SENTENCE_GAP_SECONDS = 0.9;
 
-export function toSentences(words: Word[]): Sentence[] {
+/**
+ * A "sentence" longer than this was split by neither punctuation nor a long pause (whisper sometimes drops
+ * punctuation for a stretch). It is cut at its largest internal pause, again until every piece fits, so a
+ * fast talker still gives 30–60 s windows.
+ */
+export const MAX_SENTENCE_SECONDS = 20;
+
+export function toSentences(words: Word[], maxSentenceSeconds = MAX_SENTENCE_SECONDS): Sentence[] {
+  return punctuatedSentences(words).flatMap((s) => splitLong(s, maxSentenceSeconds));
+}
+
+function sentenceOf(words: Word[]): Sentence {
+  return { words, startSeconds: words[0]!.startSeconds, endSeconds: words.at(-1)!.endSeconds, text: words.map((w) => w.text.trim()).join(" ") };
+}
+
+function splitLong(s: Sentence, max: number): Sentence[] {
+  if (s.endSeconds - s.startSeconds <= max || s.words.length < 2) return [s];
+  let at = 1;
+  let widest = -Infinity;
+  for (let i = 1; i < s.words.length; i++) {
+    const gap = s.words[i]!.startSeconds - s.words[i - 1]!.endSeconds;
+    if (gap > widest) [widest, at] = [gap, i];
+  }
+  return [...splitLong(sentenceOf(s.words.slice(0, at)), max), ...splitLong(sentenceOf(s.words.slice(at)), max)];
+}
+
+function punctuatedSentences(words: Word[]): Sentence[] {
   const out: Sentence[] = [];
   let cur: Word[] = [];
   const flush = () => {
     if (!cur.length) return;
-    out.push({
-      words: cur,
-      startSeconds: cur[0]!.startSeconds,
-      endSeconds: cur.at(-1)!.endSeconds,
-      text: cur.map((w) => w.text.trim()).join(" "),
-    });
+    out.push(sentenceOf(cur));
     cur = [];
   };
   words.forEach((w, i) => {
@@ -68,6 +89,10 @@ export interface PickOptions {
   minSeconds?: number;
   maxSeconds?: number;
   maxCount?: number;
+  /** Cut sentences longer than this at their largest pause (see `MAX_SENTENCE_SECONDS`). */
+  maxSentenceSeconds?: number;
+  /** Seconds kept clear between two picked clips. */
+  spacingSeconds?: number;
 }
 
 /** Padding around the words so a clip never clips the first consonant or the last breath of a sentence. */
@@ -137,7 +162,7 @@ export function candidates(words: Word[], opts: PickOptions = {}): Candidate[] {
   const min = opts.minSeconds ?? CLIP_RULES.minSeconds;
   const max = opts.maxSeconds ?? CLIP_RULES.maxSeconds;
   const usable = words.filter((w) => w.startSeconds >= lo && w.endSeconds <= hi && w.text.trim()).sort((a, b) => a.startSeconds - b.startSeconds);
-  const sentences = toSentences(usable);
+  const sentences = toSentences(usable, opts.maxSentenceSeconds);
   const out: Candidate[] = [];
   for (let i = 0; i < sentences.length; i++) {
     const prevEnd = i > 0 ? sentences[i - 1]!.endSeconds : null;
@@ -155,13 +180,25 @@ export function candidates(words: Word[], opts: PickOptions = {}): Candidate[] {
   return out.sort((a, b) => b.score - a.score || a.startSeconds - b.startSeconds);
 }
 
-/** The best non-overlapping windows, in sermon order. Up to `maxCount` (5). */
+/**
+ * The best non-overlapping windows, in sermon order. Up to `maxCount` (5). When fewer than `minCount` (3) fit,
+ * it tries again with more places to cut (sentences cut at pauses every 8 s, no gap between clips) before
+ * settling for fewer: a short sermon can only hold so many 30 s clips.
+ */
 export function pickClips(words: Word[], opts: PickOptions = {}): Candidate[] {
+  const strict = greedy(words, opts);
+  if (strict.length >= CLIP_RULES.minCount) return strict;
+  const relaxed = greedy(words, { maxSentenceSeconds: 8, spacingSeconds: 0, ...opts });
+  return relaxed.length > strict.length ? relaxed : strict;
+}
+
+function greedy(words: Word[], opts: PickOptions): Candidate[] {
   const maxCount = opts.maxCount ?? CLIP_RULES.maxCount;
+  const gap = opts.spacingSeconds ?? 1;
   const chosen: Candidate[] = [];
   for (const c of candidates(words, opts)) {
     if (chosen.length >= maxCount) break;
-    if (chosen.some((x) => c.startSeconds < x.endSeconds + 1 && c.endSeconds > x.startSeconds - 1)) continue;
+    if (chosen.some((x) => c.startSeconds < x.endSeconds + gap && c.endSeconds > x.startSeconds - gap)) continue;
     chosen.push(c);
   }
   return chosen.sort((a, b) => a.startSeconds - b.startSeconds);

@@ -26,7 +26,7 @@ const ep = (guid: string, title: string, at: string) => ({
 describe("podcast RSS", () => {
   test("AC:PODCAST-6 a feed with episodes meets Apple's requirements and carries Spotify's owner email", () => {
     const xml = buildPodcastRss(channel, [ep("a", "Older", "2026-11-22T15:00:00Z"), ep("b", "Who is Like the Lord?", "2026-11-29T15:00:00Z")]);
-    expect(feedProblems(xml, { requireOwnerEmail: true })).toEqual([]);
+    expect(feedProblems(xml)).toEqual([]);
     expect(xml.indexOf("Who is Like the Lord?")).toBeLessThan(xml.indexOf("Older")); // newest first
     expect(xml).toContain('<enclosure url="https://studio.example.org/media/b.mp3" length="1234567" type="audio/mpeg"/>');
     expect(xml).toContain("<itunes:duration>2658</itunes:duration>");
@@ -40,7 +40,7 @@ describe("podcast RSS", () => {
 
   test("the rules catch what Apple rejects", () => {
     const bad = buildPodcastRss({ ...channel, imageUrl: "cover", category: "Sermons", ownerEmail: null }, [{ ...ep("d", "", "2026-11-29T15:00:00Z"), audioBytes: 0 }]);
-    const problems = feedProblems(bad, { requireOwnerEmail: true });
+    const problems = feedProblems(bad);
     expect(problems.some((p) => p.includes("itunes:image"))).toBe(true);
     expect(problems.some((p) => p.includes('"Sermons" is not an Apple category'))).toBe(true);
     expect(problems.some((p) => p.includes("enclosure length"))).toBe(true);

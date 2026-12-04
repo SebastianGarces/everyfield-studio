@@ -13,6 +13,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
+import { createPublicApp } from "../src/public.ts";
 import type { Transcriber, TranscriptSegment } from "../src/edit/transcriber.ts";
 import { handlers } from "../src/jobs/handlers/index.ts";
 import { runOnce } from "../src/jobs/worker.ts";
@@ -31,6 +32,8 @@ function fakeGoogle() {
   const calls: { method: string; path: string; body?: unknown; headers: Record<string, string> }[] = [];
   let received = 0;
   let interruptedOnce = false;
+  let chunks = 0;
+  let rejectToken = "";
   const server: Bun.Server<undefined> = Bun.serve({
     port: 0,
     async fetch(req): Promise<Response> {
@@ -52,17 +55,25 @@ function fakeGoogle() {
         return new Response(null, { status: 200, headers: { location: `${server.url}session/abc` } });
       }
       if (url.pathname === "/session/abc" && req.method === "PUT") {
-        const range = req.headers.get("content-range");
+        const range = req.headers.get("content-range") ?? "";
         const bytes = (await req.arrayBuffer()).byteLength;
         calls.push({ method: "PUT", path: url.pathname, headers });
-        if (range?.startsWith("bytes */")) return new Response(null, { status: 308, headers: { range: `bytes=0-${received - 1}` } });
-        // The first PUT "drops" after half the file: YouTube answers 308 with what it kept, Studio resumes.
-        if (!interruptedOnce) {
+        const kept = () => new Response(null, { status: 308, headers: received ? { range: `bytes=0-${received - 1}` } : {} });
+        if (range.startsWith("bytes */")) return kept();
+        // The access token "expires" mid-upload once: Studio must refresh it, not resend the same one.
+        if (headers.authorization === rejectToken) return Response.json({ error: { message: "Invalid Credentials" } }, { status: 401 });
+        const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
+        if (!m || Number(m[1]) !== received || Number(m[2]) - Number(m[1]) + 1 !== bytes) return new Response("bad range", { status: 400 });
+        chunks++;
+        // The second chunk "drops" after half: YouTube answers 308 with what it kept, Studio resumes from there.
+        if (chunks === 2 && !interruptedOnce) {
           interruptedOnce = true;
-          received = Math.floor(bytes / 2);
-          return new Response(null, { status: 308, headers: { range: `bytes=0-${received - 1}` } });
+          received += Math.floor(bytes / 2);
+          rejectToken = headers.authorization!;
+          return kept();
         }
         received += bytes;
+        if (received < Number(m[3])) return kept();
         return Response.json({ id: "vid-123", status: { privacyStatus: "private" } }, { status: 201 });
       }
       return new Response("not found", { status: 404 });
@@ -76,8 +87,9 @@ function fakeGoogle() {
     tokenUrl: `${server.url}token`,
     apiBase: `${server.url}youtube/v3`,
     uploadUrl: `${server.url}upload/youtube/v3/videos`,
+    chunkBytes: 256 * 1024,
   };
-  return { api, calls, received: () => received, stop: () => server.stop(true) };
+  return { api, calls, received: () => received, chunks: () => chunks, stop: () => server.stop(true) };
 }
 
 /** Hears sentences every 0.4 s per word, starting 1 s into whatever it is given. */
@@ -223,16 +235,22 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       // Connecting uploads nothing.
       expect(google.calls.filter((c) => c.path.startsWith("/upload"))).toHaveLength(0);
 
-      const pub = { editRevision: d.editRevision, title: "Who is Like the Lord?", description: "Micah 7" };
+      // `<` and `>` are stripped: YouTube rejects them with invalidTitle.
+      const pub = { editRevision: d.editRevision, title: "Who is Like the Lord? <Micah 7>", description: "Micah 7" };
       expect((await send("POST", `/api/sermons/${id}/youtube`, pub)).status).toBe(202);
       expect((await send("POST", `/api/sermons/${id}/youtube`, pub)).status).toBe(200); // double click: same job
       await work();
       d = await detail(id);
-      expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord?", privacy: "private" });
+      expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord? Micah 7", privacy: "private" });
       const starts = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload"));
       expect(starts).toHaveLength(1); // one video, though the upload was interrupted and resumed
-      expect(starts[0]!.body).toMatchObject({ snippet: { title: "Who is Like the Lord?", description: "Micah 7" }, status: { privacyStatus: "private" } });
+      expect(starts[0]!.body).toMatchObject({ snippet: { title: "Who is Like the Lord? Micah 7", description: "Micah 7" }, status: { privacyStatus: "private" } });
       expect(google.received()).toBe(Bun.file(storage.pathFor(decodeURIComponent(d.masterUrl!.slice(7)))).size);
+      expect(google.chunks()).toBeGreaterThan(2); // sent in chunks, so the page shows progress
+      // The 401 mid-upload forced a refresh instead of resending the rejected token.
+      expect(google.calls.filter((c) => c.path === "/token" && (c.body as Record<string, string>).grant_type === "refresh_token")).toHaveLength(1);
+      const ytJob = await db.select().from(processingJobs).where(eq(processingJobs.kind, "youtube_upload"));
+      expect(ytJob[0]!.attempts).toBe(1); // resumed inside one attempt
       // Clicking again after it finished does not upload again.
       await send("POST", `/api/sermons/${id}/youtube`, pub);
       await work();
@@ -248,19 +266,44 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const feed = await call("/podcast/vertical-test/feed.xml");
       expect(feed.headers.get("content-type")).toContain("application/rss+xml");
       const xml = await feed.text();
-      expect(feedProblems(xml, { requireOwnerEmail: true })).toEqual([]);
+      expect(feedProblems(xml)).toEqual([]);
       expect(xml).toContain("<title>Who is Like the Lord?</title>");
       expect(xml).toContain(`<guid isPermaLink="false">${id}</guid>`);
-      // Enclosure and cover use the public base URL, and the MP3 serves byte ranges.
-      const enclosure = /<enclosure url="([^"]+)" length="(\d+)"/.exec(xml)!;
-      expect(enclosure[1]!.startsWith(`${BASE}/media/`)).toBe(true);
-      const mp3 = await app(new Request(enclosure[1]!, { headers: { range: "bytes=0-1023" } }));
+      // Feed, enclosure and cover are fetched from the public listener: the only thing a tunnel exposes.
+      const publicApp = createPublicApp({ db, storage, podcast: { publicBaseUrl: BASE, ownerEmail: "media@example.org" } });
+      const pubXml = await (await publicApp(new Request(`${BASE}/podcast/vertical-test/feed.xml`))).text();
+      expect(feedProblems(pubXml)).toEqual([]);
+      const enclosure = /<enclosure url="([^"]+)" length="(\d+)"/.exec(pubXml)!;
+      expect(enclosure[1]).toBe(`${BASE}/podcast/vertical-test/episodes/${id}-r${d.editRevision}.mp3`); // no storage paths
+      const mp3 = await publicApp(new Request(enclosure[1]!, { headers: { range: "bytes=0-1023" } }));
       expect(mp3.status).toBe(206);
       expect(mp3.headers.get("content-type")).toBe("audio/mpeg");
       expect(mp3.headers.get("content-range")).toBe(`bytes 0-1023/${enclosure[2]}`);
-      const cover = /<itunes:image href="([^"]+)"/.exec(xml)![1]!;
-      const img = await probe(storage.pathFor(decodeURIComponent(cover.slice(`${BASE}/media/`.length))));
-      expect(img.video).toMatchObject({ width: 3000, height: 3000 });
+      const cover = /<itunes:image href="([^"]+)"/.exec(pubXml)![1]!;
+      expect(cover).toBe(`${BASE}/podcast/vertical-test/cover.jpg`);
+      const coverRes = await publicApp(new Request(cover));
+      expect(coverRes.headers.get("content-type")).toBe("image/jpeg");
+      const coverPath = join(mediaDir, "cover-check.jpg");
+      await Bun.write(coverPath, await coverRes.arrayBuffer());
+      expect((await probe(coverPath)).video).toMatchObject({ width: 3000, height: 3000 });
+      // Everything else is 404 on the public listener: the API, media (the unpublished master), other sermons.
+      const master = d.masterUrl!;
+      for (const path of [
+        "/api/sermons",
+        "/api/churches",
+        `/api/sermons/${id}`,
+        "/health",
+        master,
+        `/media/${decodeURIComponent(enclosure[1]!).split("/").at(-1)}`,
+        `/podcast/vertical-test/episodes/${id}-r${d.editRevision + 1}.mp3`,
+        `/podcast/vertical-test/episodes/${crypto.randomUUID()}-r1.mp3`,
+        "/podcast/vertical-test/../../media/x",
+      ]) {
+        expect([path, (await publicApp(new Request(`${BASE}${path}`))).status]).toEqual([path, 404]);
+      }
+      for (const method of ["POST", "PUT", "DELETE"]) {
+        expect((await publicApp(new Request(`${BASE}/podcast/vertical-test/feed.xml`, { method }))).status).toBe(404);
+      }
       // Re-publishing the same edit keeps one episode with the same pubDate.
       const pubDate = /<pubDate>([^<]+)<\/pubDate>/.exec(xml)![1];
       await send("POST", `/api/sermons/${id}/podcast`, { editRevision: d.editRevision });

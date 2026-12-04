@@ -1,4 +1,4 @@
-import { churches, type Clip, clips, type Db, processingJobs, type Sermon, sermons, youtubeConnections } from "@studio/db";
+import { churches, type Clip, clips, type Db, processingJobs, type Sermon, sermons, youtubeConnections, churchSettings } from "@studio/db";
 import {
   type ClipSummary,
   EditCaptionsInput,
@@ -15,7 +15,7 @@ import type { YouTubeUploadPayload } from "../jobs/handlers/youtube-upload.ts";
 import { enqueueOrRetry } from "../jobs/queue.ts";
 import { pendingSteps } from "../jobs/steps.ts";
 import type { MediaStorage } from "../media/storage.ts";
-import { authorizeUrl, exchangeCode, myChannel, signState, verifyState, watchUrl, type YouTubeApi } from "../youtube/google.ts";
+import { authorizeUrl, exchangeCode, myChannel, signState, verifyState, watchUrl, YOUTUBE_RECONNECT_MESSAGE, type YouTubeApi } from "../youtube/google.ts";
 import { feedUrl, podcastJobKey } from "./podcast.ts";
 import { mediaPath, toJobSummary } from "./sermons.ts";
 
@@ -28,6 +28,8 @@ export interface PublishingDeps {
   publicBaseUrl: string;
   youtube: YouTubeApi | null;
   transcriber: TranscriberSource;
+  /** `STUDIO_PODCAST_OWNER_EMAIL`, used when the church settings have no owner email. */
+  podcastOwnerEmail?: string | null;
 }
 
 export function toClipSummary(c: Clip): ClipSummary {
@@ -57,11 +59,12 @@ async function jobByKey(db: Db, key: string) {
 export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<SermonPublishing> {
   const { db } = deps;
   const rev = s.editRevision;
-  const [clipRows, transcriber, conn, church] = await Promise.all([
+  const [clipRows, transcriber, conn, church, settings] = await Promise.all([
     db.select().from(clips).where(eq(clips.sermonId, s.id)).orderBy(desc(clips.editRevision), asc(clips.startSeconds)),
     deps.transcriber(),
     db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, s.churchId)).then((r) => r[0]),
     db.select().from(churches).where(eq(churches.id, s.churchId)).then((r) => r[0]!),
+    db.select().from(churchSettings).where(eq(churchSettings.churchId, s.churchId)).then((r) => r[0]),
   ]);
   // The most recent publish job of each kind (any revision), so a running upload of the last edit still shows.
   const latest = async (kind: "youtube_upload" | "podcast_publish") => {
@@ -73,13 +76,15 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
       .limit(1);
     return j ? toJobSummary(j) : null;
   };
+  const ytJob = await latest("youtube_upload");
   return {
     clips: { transcriber: transcriber?.name ?? null, job: rev ? await jobByKey(db, makeClipsJobKey(s.id, rev)) : null, clips: clipRows.map(toClipSummary) },
     youtube: {
       configured: deps.youtube != null,
       redirectUri: deps.youtube?.redirectUri ?? null,
       channel: conn ? { id: conn.channelId, title: conn.channelTitle } : null,
-      job: await latest("youtube_upload"),
+      job: ytJob,
+      needsReconnect: ytJob?.status === "failed" && (ytJob.lastError ?? "").includes(YOUTUBE_RECONNECT_MESSAGE),
       video:
         s.youtubeVideoId && !s.youtubeUploadUri
           ? { id: s.youtubeVideoId, url: watchUrl(s.youtubeVideoId), title: s.youtubeTitle ?? s.title, privacy: "private" }
@@ -87,6 +92,7 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
     },
     podcast: {
       feedUrl: feedUrl(deps.publicBaseUrl, church.slug),
+      ownerEmailMissing: !(settings?.podcastOwnerEmail || deps.podcastOwnerEmail),
       job: await latest("podcast_publish"),
       episode:
         s.audioStorageKey && s.podcastPublishedAt

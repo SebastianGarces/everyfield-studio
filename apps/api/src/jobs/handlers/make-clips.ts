@@ -6,6 +6,7 @@ import { clipTitle, pickClips, type Word } from "../../clips/pick.ts";
 import { extractAudioArgs, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
 import { enqueueJob } from "../queue.ts";
+import { NonRetryableError } from "../errors.ts";
 import type { JobKindHandler } from "../types.ts";
 
 export interface MakeClipsPayload {
@@ -34,12 +35,12 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
  * revision has none yet (in one transaction with their render jobs), so a retry never doubles the clips.
  */
 export const makeClips: JobKindHandler = {
-  async run(job, { db, storage, step, transcriber: findTranscriber }) {
+  async run(job, { db, storage, step, signal, transcriber: findTranscriber }) {
     const payload = job.payload as unknown as MakeClipsPayload;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
-    if (!sermon) throw new Error(`sermon ${job.sermonId} not found`);
+    if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
     if (sermon.editRevision !== payload.editRevision || !sermon.masterStorageKey || sermon.status !== "ready") {
-      throw new Error("The sermon was edited again after Make clips was clicked. Click Make clips again for the new edit.");
+      throw new NonRetryableError("The sermon was edited again after Make clips was clicked. Click Make clips again for the new edit.");
     }
     const key = (name: string) => sermonKey(sermon.churchId, sermon.id, name);
 
@@ -53,14 +54,14 @@ export const makeClips: JobKindHandler = {
       transcriberName = cached.transcriber;
     } else {
       const transcriber = await findTranscriber();
-      if (!transcriber) throw new Error("No speech-to-text is set up on this computer, so clips can't have captions.");
+      if (!transcriber) throw new NonRetryableError("No speech-to-text is set up on this computer, so clips can't have captions.");
       transcriberName = transcriber.name;
       await step("transcribe", "running", `Listening with ${transcriber.name}`);
       const wavKey = key(`work/master-r${payload.editRevision}-16k.wav`);
-      await run("ffmpeg", extractAudioArgs(storage.pathFor(sermon.masterStorageKey), await storage.prepareWrite(wavKey)));
+      await run("ffmpeg", extractAudioArgs(storage.pathFor(sermon.masterStorageKey), await storage.prepareWrite(wavKey)), { signal });
       const workDir = (await storage.prepareWrite(key("work/x"))).replace(/\/x$/, "");
       const duration = sermon.durationSeconds ?? 0;
-      words = await transcriber.transcribe(storage.pathFor(wavKey), { startSeconds: 0, endSeconds: duration }, workDir, { granularity: "word" });
+      words = await transcriber.transcribe(storage.pathFor(wavKey), { startSeconds: 0, endSeconds: duration }, workDir, { granularity: "word", signal });
       await storage.write(wordsKey, JSON.stringify({ transcriber: transcriberName, words }));
       await storage.remove(wavKey);
     }
@@ -72,7 +73,7 @@ export const makeClips: JobKindHandler = {
     const closing = sermon.editReport?.closingClipSeconds ?? 0;
     const picked = pickClips(words, { withinStartSeconds: opening, withinEndSeconds: (sermon.durationSeconds ?? 0) - closing });
     if (picked.length === 0) {
-      throw new Error(`No ${CLIP_RULES.minSeconds}–${CLIP_RULES.maxSeconds} second stretch of speech that starts and ends on a full sentence was found.`);
+      throw new NonRetryableError(`No ${CLIP_RULES.minSeconds}–${CLIP_RULES.maxSeconds} second stretch of speech that starts and ends on a full sentence was found.`);
     }
 
     const made = await db.transaction(async (tx) => {

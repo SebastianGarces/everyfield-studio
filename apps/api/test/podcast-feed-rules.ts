@@ -22,7 +22,7 @@ type Node = Record<string, unknown>;
 const arr = <T>(v: T | T[] | undefined): T[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 const text = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v) : ((v as Node | undefined)?.["#text"] as string | undefined) ?? "");
 
-export function feedProblems(xml: string, opts: { requireOwnerEmail?: boolean } = {}): string[] {
+export function feedProblems(xml: string): string[] {
   const problems: string[] = [];
   const valid = XMLValidator.validate(xml);
   if (valid !== true) return [`not well-formed XML: ${valid.err.msg} (line ${valid.err.line})`];
@@ -57,7 +57,7 @@ export function feedProblems(xml: string, opts: { requireOwnerEmail?: boolean } 
   const owner = ch["itunes:owner"] as Node | undefined;
   const email = text(owner?.["itunes:email"]);
   if (owner && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) problems.push("<itunes:owner> has no valid <itunes:email>");
-  if (opts.requireOwnerEmail && !owner) problems.push("<itunes:owner><itunes:email> missing (Spotify verifies the show with it)");
+  if (!owner) problems.push("<itunes:owner><itunes:email> missing (Spotify verifies the show with it)");
 
   const guids = new Set<string>();
   arr(ch.item as Node | Node[] | undefined).forEach((item, i) => {

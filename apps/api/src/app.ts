@@ -4,7 +4,7 @@ import { error, UUID_RE } from "./http.ts";
 import { serveFile } from "./media/serve.ts";
 import type { MediaStorage } from "./media/storage.ts";
 import { type DbPing, health } from "./routes/health.ts";
-import { podcastFeed, publishPodcast } from "./routes/podcast.ts";
+import { podcastPublic, publishPodcast } from "./routes/podcast.ts";
 import { deleteClip, editCaptions, makeClipsRoute, publishYouTube, youtubeCallback, youtubeConnect } from "./routes/publishing.ts";
 import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
 import { localTranscriber, type TranscriberSource } from "./edit/transcriber.ts";
@@ -76,9 +76,8 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts[2] === "callback") return youtubeCallback(deps, url);
     }
 
-    if (m === "GET" && parts[0] === "podcast" && parts.length === 3 && parts[2] === "feed.xml") {
-      return podcastFeed(deps.db, deps.storage, decodeURIComponent(parts[1]!), { publicBaseUrl: deps.publicBaseUrl, ownerEmail: deps.podcastOwnerEmail });
-    }
+    // The same podcast routes as the public listener, so the page's feed and episode links work locally too.
+    if (parts[0] === "podcast") return podcastPublic(deps.db, deps.storage, req, { publicBaseUrl: deps.publicBaseUrl, ownerEmail: deps.podcastOwnerEmail });
 
     if ((m === "GET" || m === "HEAD") && parts[0] === "media" && parts.length > 1) {
       let key: string;

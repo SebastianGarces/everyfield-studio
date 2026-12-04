@@ -204,14 +204,21 @@ export function reelArgs(opts: {
   output: string;
   startSeconds: number;
   endSeconds: number;
-  crop: { x: number; width: number; height: number };
+  /** A steady 9:16 crop, or the whole frame centred over a blurred fill (`fit`). */
+  frame: { framing: "crop"; x: number; width: number; height: number } | { framing: "fit" };
   /** ffconcat list of caption strips, or null for no captions. */
   captions: { list: string; top: number } | null;
 }): string[] {
   const { width, height } = REEL_ASPECT;
   const d = opts.endSeconds - opts.startSeconds;
   const fadeOut = Math.max(0, d - 0.3).toFixed(3);
-  const base = `[0:v:0]crop=${opts.crop.width}:${opts.crop.height}:${opts.crop.x}:0,scale=${width}:${height}:flags=lanczos,setsar=1`;
+  const f = opts.frame;
+  const base =
+    f.framing === "crop"
+      ? `[0:v:0]crop=${f.width}:${f.height}:${f.x}:0,scale=${width}:${height}:flags=lanczos,setsar=1`
+      : `[0:v:0]split[bgsrc][fgsrc];` +
+        `[bgsrc]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=30,eq=brightness=-0.12[bg];` +
+        `[fgsrc]scale=${width}:-2:flags=lanczos[fg];[bg][fg]overlay=0:(H-h)/2,setsar=1`;
   const fades = `fade=t=in:d=0.2,fade=t=out:st=${fadeOut}:d=0.3,format=yuv420p`;
   const video = opts.captions
     ? `${base}[base];[1:v:0]format=rgba[cap];[base][cap]overlay=0:${opts.captions.top}:eof_action=pass:format=auto,${fades}[v]`

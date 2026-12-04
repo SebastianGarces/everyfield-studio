@@ -90,6 +90,13 @@ export const JOB_STEPS: Record<JobKind, readonly { key: string; label: string }[
   reel_render: [{ key: "render", label: "Render the clip" }],
 };
 
+/**
+ * How a clip is framed: `crop` is a steady 9:16 window on the pastor; `fit` is the whole frame over a blurred
+ * fill, used when the motion is wider than any 9:16 window (the pastor walks the stage).
+ */
+export const CLIP_FRAMINGS = ["crop", "fit"] as const;
+export type ClipFraming = (typeof CLIP_FRAMINGS)[number];
+
 /** Clip rules (spec criterion 7). */
 export const CLIP_RULES = {
   minSeconds: 30,
