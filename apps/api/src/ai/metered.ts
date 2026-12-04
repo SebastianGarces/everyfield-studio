@@ -27,7 +27,7 @@ export function metered(backend: AiBackend, sink: UsageSink, scope: { sermonId: 
     async generate({ feature, ...input }, opts) {
       const t0 = performance.now();
       const record = (ok: boolean, usage: typeof NO_USAGE, error: string | null) =>
-        sink({ feature, sermonId: scope.sermonId, backend: backend.name, ...usage, durationMs: Math.round(performance.now() - t0), ok, error });
+        sink({ feature, sermonId: scope.sermonId, backend: backend.name, ...usage, model: usage.model ?? backend.model ?? null, durationMs: Math.round(performance.now() - t0), ok, error });
       try {
         const { output, usage } = await backend.complete(input, opts);
         await record(true, usage, null);

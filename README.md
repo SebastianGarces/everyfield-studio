@@ -66,8 +66,10 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
     church name) that prefill the YouTube form, and a title and social caption with hashtags for each clip. All of it
     stays editable and nothing is published on its own; if it fails, the usual titles stay ("AI copy unavailable").
 
-  `STUDIO_AI_MODEL` (default `haiku`), `STUDIO_CLAUDE_BIN`, `STUDIO_AI_TIMEOUT_SECONDS` (default 180). Try both on a
-  cached transcript: `bun apps/api/scripts/clip-judge-eval.ts <words-rN.json> [--model=sonnet] [--church=…] [--markdown=out.md]`.
+  `STUDIO_AI_MODEL` (default `haiku`; e.g. `opus`, `sonnet`), `STUDIO_AI_EFFORT` (`low`, `medium`, `high`, `xhigh`,
+  `max`; blank is the model's default), `STUDIO_CLAUDE_BIN`, `STUDIO_AI_TIMEOUT_SECONDS` (default 180; give a larger
+  model more). The API logs `AI: Claude opus, medium effort (local CLI)` (or `AI: off …`) at startup. Try both on a
+  cached transcript: `bun apps/api/scripts/clip-judge-eval.ts <words-rN.json> [--model=sonnet] [--effort=medium] [--church=…] [--markdown=out.md]`.
 
   **Cost:** every model call goes through one wrapper (`apps/api/src/ai/metered.ts`; `ai/wrapper.test.ts` fails on a
   call that goes around it) and is recorded in the `ai_usage` table: feature, sermon, model, input/output/cache

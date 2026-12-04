@@ -44,6 +44,8 @@ export const NO_USAGE: AiUsageReport = { model: null, inputTokens: null, outputT
 
 export interface AiBackend {
   readonly name: string;
+  /** The configured model (e.g. "opus"): recorded when the provider's answer doesn't say which model ran. */
+  readonly model?: string;
   /** Run one call. Throws `AiError` (with `usage` when the provider still reported it). Only `metered()` calls this. */
   complete(input: AiInput, opts?: { signal?: AbortSignal }): Promise<{ output: unknown; usage: AiUsageReport }>;
 }
@@ -145,10 +147,17 @@ export function parseCliOutput(stdout: string): { output: unknown; usage: AiUsag
   }
 }
 
+/** The Claude CLI's `--effort` levels. */
+export const AI_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type AiEffort = (typeof AI_EFFORTS)[number];
+export const isAiEffort = (v: string): v is AiEffort => (AI_EFFORTS as readonly string[]).includes(v);
+
 export interface ClaudeCliOptions {
   bin: string;
   /** A small, fast model by default. */
   model?: string;
+  /** `--effort`; unset leaves the CLI's default for the model. */
+  effort?: AiEffort;
   timeoutMs?: number;
 }
 
@@ -164,7 +173,8 @@ export function claudeCli(opts: ClaudeCliOptions): AiBackend {
   const model = opts.model ?? "haiku";
   const timeoutMs = opts.timeoutMs ?? 180_000;
   return {
-    name: `Claude ${model} (local CLI)`,
+    name: `Claude ${model}${opts.effort ? `, ${opts.effort} effort` : ""} (local CLI)`,
+    model,
     async complete({ system, prompt, schema }, { signal } = {}) {
       if (!existsSync(opts.bin)) throw new AiError("the Claude Code CLI is not installed");
       const timeout = AbortSignal.timeout(timeoutMs);
@@ -174,6 +184,7 @@ export function claudeCli(opts: ClaudeCliOptions): AiBackend {
         opts.bin, "-p",
         "--output-format", "json",
         "--model", model,
+        ...(opts.effort ? ["--effort", opts.effort] : []),
         "--tools", "",
         "--strict-mcp-config",
         "--no-session-persistence",
@@ -232,7 +243,22 @@ export async function localAiBackend(env: Record<string, string | undefined> = p
   const bin = env.STUDIO_CLAUDE_BIN || Bun.which("claude") || join(homedir(), ".local", "bin", "claude");
   if (!existsSync(bin)) return null;
   const timeout = Number(env.STUDIO_AI_TIMEOUT_SECONDS);
-  return claudeCli({ bin, model: env.STUDIO_AI_MODEL || "haiku", timeoutMs: timeout > 0 ? timeout * 1000 : undefined });
+  return claudeCli({ bin, model: env.STUDIO_AI_MODEL?.trim() || "haiku", effort: aiEffort(env), timeoutMs: timeout > 0 ? timeout * 1000 : undefined });
+}
+
+/** `STUDIO_AI_EFFORT` (low, medium, high, xhigh, max). Blank or unknown: the CLI's default (unknown is logged). */
+export function aiEffort(env: Record<string, string | undefined> = process.env): AiEffort | undefined {
+  const v = (env.STUDIO_AI_EFFORT ?? "").trim().toLowerCase();
+  if (!v) return undefined;
+  if (isAiEffort(v)) return v;
+  console.warn(`STUDIO_AI_EFFORT=${v} is not one of ${AI_EFFORTS.join(", ")}; using the model's default effort.`);
+  return undefined;
+}
+
+/** One startup line saying which AI runs the clip judge and copy, or why none does. */
+export async function describeLocalAi(env: Record<string, string | undefined> = process.env): Promise<string> {
+  const b = await localAiBackend(env);
+  return b ? `AI: ${b.name}` : "AI: off (rule picker; set STUDIO_AI or install the Claude Code CLI)";
 }
 
 /** Why a model call failed, for a job step: the AiError's message, or a generic phrase for anything else. */

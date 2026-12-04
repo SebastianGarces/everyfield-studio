@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { createDb, type NewAiUsage } from "@studio/db";
 import { writeCopy } from "../src/ai/copy.ts";
 import { dbUsageSink, metered } from "../src/ai/metered.ts";
-import { claudeCli } from "../src/ai/model.ts";
+import { aiEffort, claudeCli } from "../src/ai/model.ts";
 import { chooseClips, type ClipPick, clipJudge, rulePicks } from "../src/clips/judge.ts";
 import { toSentences, usableWords, type Word } from "../src/clips/pick.ts";
 
@@ -44,7 +44,7 @@ const record = async (row: NewAiUsage) => {
   calls.push(row);
   await toDb(row);
 };
-const ai = metered(claudeCli({ bin, model }), record, { sermonId: flag("sermon") ?? null });
+const ai = metered(claudeCli({ bin, model, effort: aiEffort({ STUDIO_AI_EFFORT: flag("effort") }) }), record, { sermonId: flag("sermon") ?? null });
 const judged = await chooseClips(words, clipJudge(ai), { ...range, onError: (e) => console.error("judge error:", e) });
 const seconds = ((performance.now() - t0) / 1000).toFixed(1);
 
