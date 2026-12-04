@@ -38,7 +38,7 @@ export async function clipWords(
   storage: MediaStorage,
   sermon: { id: string; churchId: string; masterStorageKey: string | null; durationSeconds: number | null },
   revision: number,
-  opts: { findTranscriber?: TranscriberSource; signal?: AbortSignal; onListen?: (name: string) => Promise<unknown> | void } = {},
+  opts: { findTranscriber?: TranscriberSource; signal?: AbortSignal; onListen?: (name: string) => Promise<unknown> | void; dryRun?: boolean } = {},
 ): Promise<{ words: Word[]; transcriber: string }> {
   const cacheKey = wordsKey(sermon.churchId, sermon.id, revision);
   const cached = (await storage.exists(cacheKey)) ? ((await storage.file(cacheKey).json()) as CachedWords) : null;
@@ -59,7 +59,7 @@ export async function clipWords(
     }
     const levels = await readWavLevels(storage.pathFor(wavKey));
     const aligned: CachedWords = { transcriber: transcriber!, words: alignWordsToAudio(words, levels.db), alignment: WORD_ALIGNMENT };
-    await storage.write(cacheKey, JSON.stringify(aligned));
+    if (!opts.dryRun) await storage.write(cacheKey, JSON.stringify(aligned));
     return { words: aligned.words, transcriber: aligned.transcriber };
   } finally {
     await storage.remove(wavKey);
