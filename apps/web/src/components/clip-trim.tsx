@@ -25,6 +25,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { sermonQuery, transcriptQuery, trimClip, waveformQuery } from "../lib/api";
 import { formatTimestamp } from "../lib/format";
+import { Icon } from "./ui";
 
 /**
  * Trim a clip without rendering: the edited master plays the new range in a live 9:16 preview (the kept crop,
@@ -33,8 +34,7 @@ import { formatTimestamp } from "../lib/format";
  * dragging; holding Alt turns snapping off. Only Save renders.
  */
 
-const PREVIEW_HEIGHT = 480;
-const PREVIEW_WIDTH = (PREVIEW_HEIGHT * 9) / 16;
+const PREVIEW_HEIGHT = 520;
 /** Timeline rows, in CSS pixels. */
 const RULER = 24;
 const WAVE = 96;
@@ -154,7 +154,7 @@ export function ClipTrimEditor({ clip, sermon, onClose }: { clip: ClipSummary; s
   return (
     <section
       aria-labelledby={`trim-${clip.id}`}
-      className="rounded-lg border border-line bg-canvas p-4"
+      className="space-y-5"
       data-testid="clip-trim-editor"
       onKeyDown={(e) => {
         const target = e.target as HTMLElement;
@@ -164,43 +164,27 @@ export function ClipTrimEditor({ clip, sermon, onClose }: { clip: ClipSummary; s
         }
       }}
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h4 id={`trim-${clip.id}`} className="font-medium text-pretty">
-          Trim “{clip.title}”
-        </h4>
-        <button type="button" className="text-sm text-muted underline hover:text-ink" onClick={onClose}>
-          Close
-        </button>
-      </div>
+      <h2 id={`trim-${clip.id}`} className="sr-only">
+        Trim “{clip.title}”
+      </h2>
+      <div className="grid gap-6 lg:grid-cols-[auto_minmax(0,1fr)]">
+        <div className="mx-auto w-fit">
+          <LivePreview clip={clip} src={sermon.masterUrl} videoRef={video} caption={caption} onPlaying={setPlaying} onTime={setTime} start={clip.startSeconds} height={400} />
+        </div>
 
-      <div className="mt-3 flex flex-col gap-5 md:flex-row">
-        <LivePreview clip={clip} src={sermon.masterUrl} videoRef={video} caption={caption} onPlaying={setPlaying} onTime={setTime} start={clip.startSeconds} />
-
-        <div className="min-w-0 flex-1 space-y-4">
-          <dl className="grid grid-cols-3 gap-3 text-sm">
+        <div className="min-w-0 space-y-5">
+          <dl className="grid grid-cols-3 gap-2">
             <Stat label="Start" value={formatTimestamp(win.startSeconds)} testId="trim-start" />
             <Stat label="End" value={formatTimestamp(win.endSeconds)} testId="trim-end" />
-            <Stat label="Length" value={`${length.toFixed(1)} s`} testId="trim-length" />
+            <Stat label="Length" value={`${length.toFixed(1)} s`} testId="trim-length" warn={length < 30.05 || length > 59.95} />
           </dl>
           <BoundaryWords label="Starts" words={words} at={win.startSeconds} side="start" onPick={(t) => onDragEnd("start", setEdge("start", { ...win, startSeconds: t }))} />
           <BoundaryWords label="Ends" words={words} at={win.endSeconds} side="end" onPick={(t) => onDragEnd("end", setEdge("end", { ...win, endSeconds: t }))} />
-          {transcript.isError && <p className="text-sm text-muted">The transcript couldn't load, so edges won't snap to words.</p>}
+          {transcript.isPending && <div aria-label="Loading the transcript" className="shimmer h-12 rounded-xl bg-white/[0.04]" />}
+          {transcript.isError && <p className="note-muted">The transcript couldn't load, so edges won't snap to words.</p>}
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button type="button" className="btn-secondary min-w-20" onClick={togglePlay} data-testid="trim-play">
-              {playing ? "Pause" : "Play"}
-            </button>
-            <label className="flex items-center gap-1.5 text-sm">
-              <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} className="size-4 accent-brand" />
-              Loop
-            </label>
-            <span className="text-sm text-muted tabular-nums" aria-live="off">
-              {formatTimestamp(time)}
-            </span>
-          </div>
-
-          <div className="space-y-2 border-t border-line pt-4">
-            <p className="text-xs text-muted">
+          <div className="space-y-3 border-t border-line pt-4">
+            <p className="text-xs text-faint text-pretty">
               {length < 30.05 || length > 59.95 ? "Clips are 30 to 60 seconds long. " : ""}
               {loosesCaptionFixes ? "Saving rebuilds the captions from the transcript, replacing your caption fixes. " : "Saving rebuilds the captions for the new range. "}
               Nothing renders until you save.
@@ -212,9 +196,12 @@ export function ClipTrimEditor({ clip, sermon, onClose }: { clip: ClipSummary; s
               <button type="button" className="btn-secondary" disabled={!changed} onClick={() => onDragEnd("move", setEdge("move", saved))}>
                 Reset
               </button>
+              <button type="button" className="btn-ghost" onClick={onClose}>
+                Close
+              </button>
             </div>
             {save.error && (
-              <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+              <p role="alert" className="note-danger">
                 {save.error.message}
               </p>
             )}
@@ -222,37 +209,58 @@ export function ClipTrimEditor({ clip, sermon, onClose }: { clip: ClipSummary; s
         </div>
       </div>
 
-      <Timeline
-        duration={duration}
-        bounds={bounds}
-        win={win}
-        time={time}
-        words={words}
-        edges={edges}
-        peaks={waveform.data ?? null}
-        onWindow={(edge, w, final) => {
-          setWin(w);
-          if (final) onDragEnd(edge, w);
-          else onDragFrame(edge, w);
-        }}
-        onScrub={(t, final) => {
-          pause();
-          setTime(t);
-          seek(t);
-          if (final && t >= win.startSeconds && t < win.endSeconds) play(t, win.endSeconds);
-        }}
-      />
+      <div className="panel space-y-3 p-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            className="grid size-10 place-items-center rounded-full bg-cream text-canvas transition-transform duration-150 active:scale-95"
+            onClick={togglePlay}
+            aria-label={playing ? "Pause" : "Play"}
+            data-testid="trim-play"
+          >
+            <Icon name={playing ? "pause" : "play"} className={`size-4 ${playing ? "" : "translate-x-px"}`} />
+          </button>
+          <span className="font-mono text-sm tabular-nums" aria-live="off">
+            {formatTimestamp(Math.max(0, time - win.startSeconds))} <span className="text-faint">/ {formatTimestamp(length)}</span>
+          </span>
+          <label className="ml-auto flex items-center gap-2 text-sm text-muted">
+            <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} className="size-4 accent-brand" />
+            Loop
+          </label>
+        </div>
+        <Timeline
+          duration={duration}
+          bounds={bounds}
+          win={win}
+          time={time}
+          words={words}
+          edges={edges}
+          peaks={waveform.data ?? null}
+          peaksLoading={waveform.isPending}
+          onWindow={(edge, w, final) => {
+            setWin(w);
+            if (final) onDragEnd(edge, w);
+            else onDragFrame(edge, w);
+          }}
+          onScrub={(t, final) => {
+            pause();
+            setTime(t);
+            seek(t);
+            if (final && t >= win.startSeconds && t < win.endSeconds) play(t, win.endSeconds);
+          }}
+        />
+      </div>
     </section>
   );
 }
 
 const EMPTY: Word[] = [];
 
-function Stat({ label, value, testId }: { label: string; value: string; testId: string }) {
+function Stat({ label, value, testId, warn = false }: { label: string; value: string; testId: string; warn?: boolean }) {
   return (
-    <div>
-      <dt className="text-xs text-muted">{label}</dt>
-      <dd className="font-medium tabular-nums" data-testid={testId}>
+    <div className="rounded-xl bg-white/[0.04] px-3 py-2.5 ring-1 ring-line ring-inset">
+      <dt className="text-xs text-faint">{label}</dt>
+      <dd className={`mt-0.5 font-mono text-base font-medium tabular-nums ${warn ? "text-warn" : ""}`} data-testid={testId}>
         {value}
       </dd>
     </div>
@@ -281,8 +289,11 @@ function useSeeker(video: React.RefObject<HTMLVideoElement | null>) {
   );
 }
 
-/** The master in a 9:16 frame: the clip's kept crop as CSS, or the whole frame for `fit`, with the live caption. */
-function LivePreview({
+/**
+ * The master in a 9:16 frame: the clip's kept crop as CSS, or the whole frame for `fit`, with the live caption
+ * where the render burns it in. Clicking the caption calls `onCaptionClick` (the caption studio focuses its line).
+ */
+export function LivePreview({
   clip,
   src,
   videoRef,
@@ -290,6 +301,9 @@ function LivePreview({
   onPlaying,
   onTime,
   start,
+  height = PREVIEW_HEIGHT,
+  onCaptionClick,
+  hint = true,
 }: {
   clip: ClipSummary;
   src: string;
@@ -298,8 +312,19 @@ function LivePreview({
   onPlaying: (p: boolean) => void;
   onTime: (t: number) => void;
   start: number;
+  height?: number;
+  onCaptionClick?: () => void;
+  hint?: boolean;
 }) {
+  const PREVIEW_HEIGHT = height;
+  const PREVIEW_WIDTH = (height * 9) / 16;
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  // Server-rendered (a deep link to ?tab=captions or trim), the video can load its metadata before hydration
+  // attaches onLoadedMetadata: read it once on mount.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v && v.readyState >= 1 && v.videoWidth) setSize({ w: v.videoWidth, h: v.videoHeight });
+  }, [videoRef]);
   const style = useMemo((): React.CSSProperties => {
     if (!size) return { opacity: 0 };
     if (clip.framing === "fit") {
@@ -311,12 +336,13 @@ function LivePreview({
     const scale = PREVIEW_WIDTH / cw;
     const x = clip.cropX ?? (size.w - cw) / 2;
     return { width: size.w * scale, height: size.h * scale, left: -x * scale, top: 0 };
-  }, [size, clip.framing, clip.cropX]);
+  }, [size, clip.framing, clip.cropX, PREVIEW_WIDTH, PREVIEW_HEIGHT]);
 
   return (
     <div className="shrink-0">
-      <div className="relative overflow-hidden rounded-md bg-black" style={{ width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT }} data-testid="trim-preview">
-        {clip.framing === "fit" && <div aria-hidden className="absolute inset-0 bg-gradient-to-b from-zinc-800 to-zinc-900" />}
+      <div className="relative overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-line" style={{ width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT }} data-testid="trim-preview">
+        {!size && <div aria-hidden className="shimmer absolute inset-0 bg-white/[0.04]" />}
+        {clip.framing === "fit" && <div aria-hidden className="absolute inset-0 bg-gradient-to-b from-neutral-800 to-neutral-900" />}
         <video
           ref={videoRef}
           src={`${src}#t=${start}`}
@@ -332,17 +358,24 @@ function LivePreview({
         />
         {caption && (
           <div
-            className="pointer-events-none absolute inset-x-3 flex items-center justify-center text-center text-xl leading-tight font-extrabold text-white [text-shadow:0_0_3px_#000,0_2px_6px_#000]"
-            style={{ top: (PREVIEW_HEIGHT * CAPTION_STRIP.top) / REEL_ASPECT.height, height: (PREVIEW_HEIGHT * CAPTION_STRIP.height) / REEL_ASPECT.height }}
+            className={`absolute inset-x-3 flex items-center justify-center text-center leading-tight font-extrabold text-white [text-shadow:0_0_3px_#000,0_2px_6px_#000] ${
+              onCaptionClick ? "cursor-text rounded-lg outline-dashed outline-1 outline-transparent hover:outline-white/50" : "pointer-events-none"
+            }`}
+            style={{
+              top: (PREVIEW_HEIGHT * CAPTION_STRIP.top) / REEL_ASPECT.height,
+              height: (PREVIEW_HEIGHT * CAPTION_STRIP.height) / REEL_ASPECT.height,
+              fontSize: Math.round(PREVIEW_HEIGHT / 24),
+            }}
+            onClick={onCaptionClick}
             data-testid="trim-caption"
           >
             {caption}
           </div>
         )}
       </div>
-      <p className="mt-1.5 text-xs text-muted">
+      {hint && <p className="mt-2 text-xs text-faint">
         {clip.framing === "fit" ? "Whole frame, over a blurred fill in the render" : clip.framing === "crop" ? "The clip's 9:16 crop" : "Centre crop until the first render finds the pastor"}
-      </p>
+      </p>}
     </div>
   );
 }
@@ -356,7 +389,7 @@ function BoundaryWords({ label, words, at, side, onPick }: { label: string; word
     <button
       key={`${w.startSeconds}`}
       type="button"
-      className={`rounded px-0.5 hover:bg-brand/10 ${inside ? "text-ink" : "text-muted/60 line-through decoration-muted/40"}`}
+      className={`rounded px-0.5 hover:bg-brand/20 ${inside ? "text-ink" : "text-faint line-through decoration-faint/60"}`}
       title={`Cut ${side === "start" ? "before" : "after"} this word`}
       onClick={() => onPick(cutNextTo(words, w, side))}
     >
@@ -365,7 +398,7 @@ function BoundaryWords({ label, words, at, side, onPick }: { label: string; word
   ];
   return (
     <div className="text-sm" data-testid={`trim-words-${side}`}>
-      <p className="text-xs text-muted">{label}</p>
+      <p className="text-xs text-faint">{label}</p>
       <p className="mt-0.5 leading-relaxed">
         {before.map((w) => word(w, side === "end"))}
         <span aria-label={`${label} here`} className="mx-1 inline-block h-4 w-0.5 translate-y-0.5 rounded bg-brand" />
@@ -383,6 +416,7 @@ function Timeline({
   words,
   edges,
   peaks,
+  peaksLoading,
   onWindow,
   onScrub,
 }: {
@@ -393,6 +427,7 @@ function Timeline({
   words: Word[];
   edges: { starts: number[]; ends: number[] };
   peaks: { peaksPerSecond: number; peaks: Uint8Array } | null;
+  peaksLoading: boolean;
   onWindow: (edge: TrimEdge, w: ClipWindow, final: boolean) => void;
   onScrub: (t: number, final: boolean) => void;
 }) {
@@ -536,14 +571,14 @@ function Timeline({
   const width = (win.endSeconds - win.startSeconds) * pps;
 
   return (
-    <div className="mt-5 space-y-2" data-testid="trim-timeline">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted">
+    <div className="space-y-2" data-testid="trim-timeline">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-faint">
         <p>
           Drag the edges to trim, or the clip to move it. Edges snap to words{snapOff ? " (off while Alt is held)" : "; hold Alt to place them freely"}. Ctrl + scroll
           or pinch to zoom.
         </p>
         <div className="flex items-center gap-2">
-          <button type="button" className="underline hover:text-ink" onClick={() => viewport && setView(viewForWindow(win, duration, viewport))}>
+          <button type="button" className="btn-ghost px-2.5 py-1 text-xs" onClick={() => viewport && setView(viewForWindow(win, duration, viewport))}>
             Zoom to clip
           </button>
           <label htmlFor="trim-zoom" className="ml-2">
@@ -568,12 +603,18 @@ function Timeline({
             }}
             data-testid="trim-zoom"
           />
-          <span className="w-16 tabular-nums">{formatSpan(viewport / pps)}</span>
+          <span className="w-16 font-mono tabular-nums">{formatSpan(viewport / pps)}</span>
         </div>
       </div>
+      <div className="relative">
+      {peaksLoading && (
+        <div aria-live="polite" className="shimmer pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center text-xs text-faint" style={{ top: RULER, height: WAVE }}>
+          Drawing the waveform…
+        </div>
+      )}
       <div
         ref={scroller}
-        className="relative overflow-x-auto overflow-y-hidden rounded-md border border-line bg-white select-none [overscroll-behavior-x:contain]"
+        className="relative overflow-x-auto overflow-y-hidden rounded-xl bg-black/40 ring-1 ring-line select-none ring-inset [overscroll-behavior-x:contain]"
         onScroll={(e) => {
           const sl = e.currentTarget.scrollLeft;
           setView((v) => (v && Math.abs(v.scrollSeconds * v.pixelsPerSecond - sl) > 1 ? { ...v, scrollSeconds: sl / v.pixelsPerSecond } : v));
@@ -583,7 +624,7 @@ function Timeline({
           <canvas ref={canvas} className="sticky left-0 block" style={{ width: viewport, height: TRACK }} aria-hidden />
           {/* The clip: drag its body to move it. */}
           <div
-            className="absolute cursor-grab rounded-sm border-y-2 border-brand bg-brand/10 active:cursor-grabbing"
+            className="absolute cursor-grab border-y-2 border-brand bg-brand/[0.12] active:cursor-grabbing"
             style={{ left, width, top: RULER, height: WAVE + WORDS }}
             onPointerDown={begin("move")}
             data-testid="trim-region"
@@ -591,10 +632,11 @@ function Timeline({
           <Handle edge="start" at={left} win={win} onPointerDown={begin("start")} onKeyDown={handleKeys("start")} />
           <Handle edge="end" at={left + width} win={win} onPointerDown={begin("end")} onKeyDown={handleKeys("end")} />
           {/* Playhead. */}
-          <div aria-hidden className="pointer-events-none absolute top-0 bottom-0 w-px bg-red-600" style={{ left: time * pps }}>
-            <div className="absolute -top-px -left-[5px] size-0 border-x-[5.5px] border-t-[8px] border-x-transparent border-t-red-600" />
+          <div aria-hidden className="pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-cream" style={{ left: time * pps }}>
+            <div className="absolute -top-px -left-[4.5px] size-0 border-x-[5.5px] border-t-[8px] border-x-transparent border-t-cream" />
           </div>
         </div>
+      </div>
       </div>
     </div>
   );
@@ -622,7 +664,7 @@ function Handle({
       aria-valuenow={Math.round(value * 10) / 10}
       aria-valuetext={formatTimestamp(value)}
       aria-orientation="horizontal"
-      className={`absolute flex w-3.5 cursor-ew-resize items-center justify-center bg-brand outline-offset-2 focus-visible:outline-2 focus-visible:outline-brand ${
+      className={`absolute flex w-3.5 cursor-ew-resize items-center justify-center bg-brand outline-offset-2 focus-visible:outline-2 focus-visible:outline-cream ${
         edge === "start" ? "rounded-l-md" : "rounded-r-md"
       }`}
       style={{ left: edge === "start" ? at - 14 : at, top: RULER, height: WAVE + WORDS }}
@@ -642,10 +684,11 @@ function formatSpan(seconds: number): string {
   return `${Math.round(seconds / 60)} min`;
 }
 
-const INK = "oklch(0.21 0.02 265)";
-const MUTED = "oklch(0.52 0.02 265)";
-const LINE = "oklch(0.92 0.005 265)";
-const BRAND = "oklch(0.55 0.16 255)";
+/* Canvas colours: the design tokens in styles.css, for the dark theme. */
+const INK = "oklch(0.985 0 0)";
+const MUTED = "oklch(0.6 0.006 286)";
+const LINE = "oklch(1 0 0 / 0.09)";
+const BRAND = "oklch(0.68 0.23 356)";
 
 function drawTimeline(
   g: CanvasRenderingContext2D,
@@ -668,11 +711,11 @@ function drawTimeline(
   g.clearRect(0, 0, viewport, TRACK);
 
   // Opening and closing clips: outside the sermon, a clip can't go there.
-  g.fillStyle = "oklch(0.96 0.003 265)";
+  g.fillStyle = "oklch(1 0 0 / 0.04)";
   if (bounds.minSeconds > t0) g.fillRect(0, RULER, x(bounds.minSeconds), WAVE + WORDS);
   if (bounds.maxSeconds < t1) g.fillRect(x(bounds.maxSeconds), RULER, viewport - x(bounds.maxSeconds), WAVE + WORDS);
   if (x(duration) < viewport) {
-    g.fillStyle = "oklch(0.9 0.003 265)";
+    g.fillStyle = "oklch(0 0 0 / 0.35)";
     g.fillRect(x(duration), 0, viewport - x(duration), TRACK);
   }
 
@@ -710,7 +753,7 @@ function drawTimeline(
       // A square root lifts quiet speech so the shape of each phrase reads.
       const h = Math.max(1, Math.sqrt(peak / 255) * (WAVE / 2 - 6));
       const t = t0 + (px + 0.5) / pps;
-      g.fillStyle = t >= win.startSeconds && t < win.endSeconds ? BRAND : "oklch(0.78 0.01 265)";
+      g.fillStyle = t >= win.startSeconds && t < win.endSeconds ? BRAND : "oklch(1 0 0 / 0.28)";
       g.fillRect(px, mid - h, 1, h * 2);
     }
   }
@@ -724,7 +767,7 @@ function drawTimeline(
   g.font = "12px Inter, ui-sans-serif, system-ui, sans-serif";
   if (roomForText) {
     // Boxes first, then labels, so a box never covers the word before it.
-    g.fillStyle = "oklch(0.94 0.02 255)";
+    g.fillStyle = "oklch(1 0 0 / 0.07)";
     for (const w of visible) g.fillRect(x(w.startSeconds), top + 6, Math.max(1, (w.endSeconds - w.startSeconds) * pps - 1), WORDS - 12);
     let lastTextEnd = -Infinity;
     for (const w of visible) {

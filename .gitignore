@@ -16,3 +16,7 @@ coverage/
 
 # Local standalone tools (yt-dlp), never committed
 /tools/
+
+# Redesign proof screenshots show real footage; this repo is public. Kept locally only.
+design/proof/*.png
+design/proof/suno/

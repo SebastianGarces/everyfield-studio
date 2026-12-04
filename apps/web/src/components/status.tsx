@@ -1,28 +1,28 @@
 import type { HealthResponse, SermonStatus } from "@studio/shared";
 
 const SERMON_STATUS: Record<SermonStatus, { label: string; className: string }> = {
-  uploaded: { label: "Uploaded", className: "bg-slate-100 text-slate-700" },
-  processing: { label: "Editing", className: "bg-amber-50 text-amber-800" },
-  ready: { label: "Ready", className: "bg-emerald-50 text-emerald-800" },
-  failed: { label: "Failed", className: "bg-red-50 text-red-700" },
+  uploaded: { label: "Uploaded", className: "bg-white/[0.07] text-muted ring-line" },
+  processing: { label: "Editing", className: "shimmer bg-brand/15 text-[oklch(0.88_0.08_350)] ring-brand/30" },
+  ready: { label: "Ready", className: "bg-ok/10 text-[oklch(0.88_0.09_160)] ring-ok/25" },
+  failed: { label: "Failed", className: "bg-danger/10 text-[oklch(0.86_0.08_25)] ring-danger/25" },
 };
 
 export function SermonStatusBadge({ status }: { status: SermonStatus }) {
   const s = SERMON_STATUS[status];
-  return <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${s.className}`}>{s.label}</span>;
+  return <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${s.className}`}>{s.label}</span>;
 }
 
-/** API + database connection indicator for the header. */
+/** API + database connection indicator. */
 export function SystemStatus({ health, error }: { health: HealthResponse | null; error: string | null }) {
   const state = !health ? "down" : health.db.ok ? "ok" : "degraded";
-  const label = { ok: "API and database connected", degraded: "API up, database unreachable", down: "API unreachable" }[state];
-  const dot = { ok: "bg-emerald-500", degraded: "bg-amber-500", down: "bg-red-500" }[state];
-  const detail = state === "ok" ? `db ${health?.db.latencyMs} ms` : (health?.db.error ?? error ?? "");
+  const label = { ok: "Connected", degraded: "Database unreachable", down: "API unreachable" }[state];
+  const dot = { ok: "bg-ok", degraded: "bg-warn", down: "bg-danger" }[state];
+  const detail = state === "ok" ? `API and database connected · db ${health?.db.latencyMs} ms` : (health?.db.error ?? error ?? "");
   return (
-    <div data-testid="system-status" data-state={state} className="flex items-center gap-2 rounded-full border border-line bg-white px-3 py-1 text-xs" title={detail}>
-      <span aria-hidden className={`size-2 rounded-full ${dot}`} />
-      <span className="font-medium">{label}</span>
-      {state === "ok" && <span className="text-muted tabular-nums">{detail}</span>}
+    <div data-testid="system-status" data-state={state} className="flex items-center gap-2 text-xs text-muted" title={detail}>
+      <span aria-hidden className={`size-1.5 rounded-full ${dot}`} />
+      <span>{label}</span>
+      {state === "ok" && <span className="text-faint tabular-nums">{health?.db.latencyMs} ms</span>}
     </div>
   );
 }

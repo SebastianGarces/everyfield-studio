@@ -1,8 +1,9 @@
-import { type PartsOrder, RECORDING_PARTS, type UploadResult } from "@studio/shared";
+import { type JobStep, type PartsOrder, RECORDING_PARTS, type UploadResult } from "@studio/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useRef, useState } from "react";
 import { PartOrderList } from "../components/part-order";
+import { Icon, JobProgress } from "../components/ui";
 import { churchesQuery, createSermon, joinUploads, orderUploads, uploadFile } from "../lib/api";
 import { formatBytes, formatDuration, missingClipsNote } from "../lib/format";
 
@@ -154,16 +155,32 @@ function UploadPage() {
   }
 
   const reviewing = detected !== null && (phase === "review" || phase === "joining" || phase === "saving");
+  const multi = raw.length > 1;
+  // The upload as steps, shown the way an edit job is: what is done, what runs now, what comes next.
+  const defs = [
+    { key: "uploading", label: `Upload ${picked.length > 1 ? `${picked.length} files` : "the video"}` },
+    ...(multi ? [{ key: "ordering", label: "Put the files in order" }, { key: "review", label: "You check the order" }, { key: "joining", label: "Join the files" }] : []),
+    { key: "saving", label: "Check the video and create the sermon" },
+  ];
+  const at = defs.findIndex((d) => d.key === phase);
+  const steps: JobStep[] = defs.map((d, i) => ({
+    key: d.key,
+    status: i < at ? "done" : i === at ? "running" : "pending",
+    detail: d.key === "uploading" && phase === "uploading" ? `${percent}% · ${formatBytes(sent)} of ${formatBytes(total)}` : null,
+  }));
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-6 sm:px-8 sm:py-8">
-      <Link to="/" className="text-sm text-muted hover:text-ink">
-        ← Sermons
+    <div className="mx-auto grid max-w-6xl gap-8 px-4 py-6 sm:px-8 sm:py-8 lg:grid-cols-[minmax(0,1fr)_380px]">
+      <div className="min-w-0">
+      <Link to="/" className="btn-ghost -ml-3">
+        <Icon name="chevronLeft" />
+        Sermons
       </Link>
-      <h1 className="mt-2 text-xl font-semibold tracking-tight">Upload sermon</h1>
-      <p className="mt-0.5 text-sm text-muted">Nothing is published. You'll edit and review the sermon first.</p>
+      <h1 className="mt-3 text-3xl font-semibold tracking-tight">Upload a sermon</h1>
+      <p className="mt-1 text-sm text-muted">Nothing is published. You'll edit and review the sermon first.</p>
 
-      <form onSubmit={onSubmit} className="mt-6 space-y-6 rounded-xl border border-line bg-white p-5">
+      <form onSubmit={onSubmit} className="mt-6 space-y-6">
+        <div className="panel space-y-6 p-5 sm:p-6">
         <div className="grid gap-4 sm:grid-cols-[1fr_auto]">
           <label className="block">
             <span className="field-label">Title</span>
@@ -180,7 +197,7 @@ function UploadPage() {
             <PartOrderList detected={detected} order={order} onChange={setOrder} disabled={busy} />
             <button
               type="button"
-              className="text-sm font-medium text-brand underline-offset-2 hover:underline disabled:text-muted"
+              className="btn-ghost -ml-3 text-brand disabled:text-faint"
               disabled={busy}
               onClick={() => {
                 setDetected(null);
@@ -202,46 +219,27 @@ function UploadPage() {
         </div>
 
         {note && (
-          <p data-testid="missing-clips-note" className="rounded-lg bg-canvas px-3 py-2 text-sm text-muted">
+          <p data-testid="missing-clips-note" className="note-muted">
             {note}
           </p>
         )}
+        </div>
 
         {busy && (
-          <div aria-live="polite">
-            <div className="flex justify-between text-sm">
-              <span className="font-medium">{PHASE_LABEL[phase]}</span>
-              {phase === "uploading" && (
-                <span className="text-muted tabular-nums" data-testid="upload-percent">
-                  {percent}% · {formatBytes(sent)} of {formatBytes(total)}
-                </span>
-              )}
-            </div>
-            <div
-              className="mt-2 h-2 overflow-hidden rounded-full bg-canvas"
-              role="progressbar"
-              aria-label={PHASE_LABEL[phase]}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={phase === "uploading" ? percent : undefined}
-            >
-              {phase === "uploading" ? (
-                <div className="h-full rounded-full bg-brand transition-[width] duration-200" style={{ width: `${percent}%` }} />
-              ) : (
-                <div className="h-full w-1/3 rounded-full bg-brand/60 motion-safe:animate-pulse" />
-              )}
-            </div>
+          <div className="lg:hidden">
+            <UploadProgress defs={defs} steps={steps} percent={phase === "uploading" ? percent : null} />
           </div>
         )}
 
         {error && (
-          <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+          <p role="alert" className="note-danger">
             {error}
           </p>
         )}
 
         <div className="flex items-center gap-3">
-          <button type="submit" className="btn-primary" disabled={busy || raw.length === 0} data-testid="upload-submit">
+          <button type="submit" className="btn-create px-6 py-2.5 text-[15px]" disabled={busy || raw.length === 0} data-testid="upload-submit">
+            <Icon name={phase === "review" ? "check" : "upload"} />
             {phase === "review" ? `Join ${order.length} files and continue` : busy ? (PHASE_LABEL[phase] ?? "Uploading…") : "Upload"}
           </button>
           {phase === "uploading" && (
@@ -251,6 +249,83 @@ function UploadPage() {
           )}
         </div>
       </form>
+      </div>
+
+      <aside className="hidden lg:block">
+        <div className="sticky top-8 space-y-4">
+          {busy || reviewing ? (
+            <UploadProgress defs={defs} steps={steps} percent={phase === "uploading" ? percent : null} />
+          ) : (
+            <WhatHappens />
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+/** The upload's steps with the byte progress where there is one. */
+function UploadProgress({ defs, steps, percent }: { defs: { key: string; label: string }[]; steps: JobStep[]; percent: number | null }) {
+  const [since] = useState(() => new Date().toISOString());
+  const current = steps.find((x) => x.status === "running");
+  return (
+    <div className="space-y-3" data-testid="upload-progress">
+      <JobProgress
+        title={current?.key === "uploading" ? "Uploading" : current?.key === "review" || !current ? "Check the order" : (defs.find((d) => d.key === current.key)?.label ?? "Working")}
+        defs={defs}
+        steps={steps}
+        status={current ? "running" : "queued"}
+        since={since}
+        attempts={0}
+        lastError={null}
+        footer={
+          percent != null ? (
+            <div>
+              <div
+                className="h-2 overflow-hidden rounded-full bg-white/10"
+                role="progressbar"
+                aria-label="Upload"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+              >
+                <div className="grain bg-ember h-full rounded-full transition-[width] duration-200 ease-linear" style={{ width: `${percent}%` }} />
+              </div>
+              <p className="mt-2 font-mono text-xs text-muted tabular-nums" data-testid="upload-percent">
+                {percent}%
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-muted">Keep this tab open until the sermon is created.</p>
+          )
+        }
+      />
+    </div>
+  );
+}
+
+function WhatHappens() {
+  const rows: [string, string][] = [
+    ["Upload", "The full service video, straight from the camera. Split files are fine."],
+    ["Edit", "Studio finds the sermon, shortens long pauses and evens the sound."],
+    ["Clips", "Studio picks the strongest moments and frames them in 9:16 with captions."],
+    ["Review", "You check everything side by side, then publish when you're ready."],
+  ];
+  return (
+    <div className="grain grain-soft relative overflow-hidden rounded-2xl bg-surface p-6 ring-1 ring-line ring-inset">
+      <div className="aurora opacity-60" />
+      <h2 className="font-semibold">What happens next</h2>
+      <ol className="mt-4 space-y-4">
+        {rows.map(([k, v], i) => (
+          <li key={k} className="flex gap-3">
+            <span className="grid size-6 shrink-0 place-items-center rounded-full bg-white/10 font-mono text-xs">{i + 1}</span>
+            <span className="text-sm">
+              <span className="font-medium">{k}</span>
+              <span className="mt-0.5 block text-ink/70">{v}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }
@@ -267,7 +342,7 @@ function RecordingField({ picked, disabled, onPick }: { picked: Picked[]; disabl
       <label htmlFor="file-raw" className="field-label">
         Sunday's recording
       </label>
-      <p className="text-xs text-muted text-pretty">
+      <p className="mt-0.5 text-xs text-muted text-pretty">
         The full service video. If the camera split it into several files, add them all, in any order: Studio puts them in order and joins them.
       </p>
       <div
@@ -282,10 +357,13 @@ function RecordingField({ picked, disabled, onPick }: { picked: Picked[]; disabl
           setOver(false);
           if (!disabled) onPick(Array.from(e.dataTransfer.files));
         }}
-        className={`mt-1.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors ${over ? "border-brand bg-brand/5" : "border-line bg-canvas"}`}
+        className={`mt-2 rounded-2xl border border-dashed px-4 py-10 text-center transition-colors duration-150 ${over ? "border-brand bg-brand/[0.08]" : "border-line-strong bg-white/[0.02]"}`}
       >
-        <p className="text-sm font-medium">Drop the video files here</p>
-        <p className="mt-0.5 text-xs text-muted">or</p>
+        <span className="mx-auto grid size-12 place-items-center rounded-full bg-white/[0.07] text-muted">
+          <Icon name="upload" className="size-5" />
+        </span>
+        <p className="mt-3 text-sm font-medium">Drop the video files here</p>
+        <p className="mt-0.5 text-xs text-faint">or</p>
         <input
           id="file-raw"
           name="raw"
@@ -294,25 +372,36 @@ function RecordingField({ picked, disabled, onPick }: { picked: Picked[]; disabl
           accept={ACCEPT}
           disabled={disabled}
           onChange={(e) => onPick(Array.from(e.target.files ?? []))}
-          className="mx-auto mt-1.5 block max-w-full text-sm file:mr-3 file:rounded-lg file:border file:border-line file:bg-white file:px-3 file:py-1.5 file:text-sm file:font-medium hover:file:bg-canvas"
+          className="mx-auto mt-2 block max-w-full text-sm text-muted"
         />
       </div>
       {picked.length > 0 && (
-        <div className="mt-2 text-xs text-muted">
-          <p className="tabular-nums" data-testid="recording-picked">
-            {picked.length === 1 ? picked[0]!.file.name : `${picked.length} files`} · {formatBytes(total)}
-            {picked.length > 1 && " · Studio will put them in order after uploading"}
-          </p>
+        <div className="mt-3 text-xs text-muted">
           {picked.length > 1 && (
-            <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
-              {picked.map((p) => (
-                <li key={p.uploadId} className="tabular-nums">
-                  {p.file.name}
-                  {p.result && ` · ${formatDuration(p.result.durationSeconds)}`}
-                </li>
-              ))}
-            </ul>
+            <p className="tabular-nums">
+              {picked.length} files · {formatBytes(total)} · Studio will put them in order after uploading
+            </p>
           )}
+          <ul className="mt-2 space-y-1.5" data-testid="recording-picked">
+            {picked.map((p) => {
+              const pct = Math.floor((p.sent / Math.max(1, p.file.size)) * 100);
+              return (
+                <li key={p.uploadId} className="rounded-xl bg-white/[0.04] px-3 py-2 ring-1 ring-line ring-inset">
+                  <div className="flex items-center justify-between gap-3 font-mono">
+                    <span className="truncate text-ink">{p.file.name}</span>
+                    <span className="shrink-0 tabular-nums">
+                      {p.result ? `${formatDuration(p.result.durationSeconds)} · uploaded` : p.sent > 0 ? `${pct}%` : formatBytes(p.file.size)}
+                    </span>
+                  </div>
+                  {p.sent > 0 && !p.result && (
+                    <div aria-hidden className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/10">
+                      <div className="bg-ember h-full rounded-full transition-[width] duration-200 ease-linear" style={{ width: `${pct}%` }} />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </div>
       )}
     </div>
@@ -348,10 +437,10 @@ function FileField({
           disabled={disabled}
           required={slot.required}
           onChange={(e) => onPick(e.target.files?.[0])}
-          className="block max-w-full text-sm file:mr-3 file:rounded-lg file:border file:border-line file:bg-white file:px-3 file:py-1.5 file:text-sm file:font-medium hover:file:bg-canvas"
+          className="block max-w-full text-sm text-muted"
         />
         {picked && (
-          <span className="text-xs text-muted tabular-nums">
+          <span className="font-mono text-xs text-muted tabular-nums">
             {formatBytes(picked.file.size)}
             {done && ` · ${formatDuration(done.durationSeconds)} · uploaded`}
           </span>

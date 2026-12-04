@@ -1,16 +1,33 @@
-import { EDIT_RULES, EDIT_STEPS, type JobStep, type SermonDetail, type StepStatus, type TimelineRegion } from "@studio/shared";
+import { EDIT_RULES, EDIT_STEPS, type SermonDetail } from "@studio/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
-import { Publishing } from "../components/publishing";
+import { AiUsageCard, Publishing } from "../components/publishing";
+import { CLIP_TABS, type ClipTab, ClipWorkspace, ClipsRail, useOrderedClips } from "../components/clips";
+import { SermonReview } from "../components/sermon-review";
 import { SermonStatusBadge } from "../components/status";
+import { Cover, Icon, JobProgress, Tabs } from "../components/ui";
 import { sermonQuery, startEdit } from "../lib/api";
-import { formatDuration, formatPreachedOn, formatTimestamp, missingClipsNote, parseTimestamp } from "../lib/format";
+import { formatDuration, formatPreachedOn, formatTimestamp, missingClipsNote } from "../lib/format";
+
+type SermonTab = "watch" | "review" | "publish" | "details";
+const SERMON_TABS: readonly SermonTab[] = ["watch", "review", "publish", "details"];
+
+interface SermonSearch {
+  /** `?youtube=connected|denied|error`: where Google's consent screen sent the pastor back. */
+  youtube?: string;
+  /** What is on the stage: the sermon (default) or one clip, by id. */
+  clip?: string;
+  /** The tool open under the stage. */
+  tab?: string;
+}
 
 export const Route = createFileRoute("/sermons/$sermonId")({
-  // `?youtube=connected|denied|error`: where Google's consent screen sent the pastor back.
-  validateSearch: (search: Record<string, unknown>): { youtube?: string } =>
-    typeof search.youtube === "string" ? { youtube: search.youtube } : {},
+  validateSearch: (search: Record<string, unknown>): SermonSearch => ({
+    ...(typeof search.youtube === "string" ? { youtube: search.youtube } : {}),
+    ...(typeof search.clip === "string" ? { clip: search.clip } : {}),
+    ...(typeof search.tab === "string" ? { tab: search.tab } : {}),
+  }),
   loader: ({ context, params }) => context.queryClient.ensureQueryData(sermonQuery(params.sermonId)),
   component: SermonPage,
   errorComponent: ({ error }) => (
@@ -26,127 +43,307 @@ export const Route = createFileRoute("/sermons/$sermonId")({
 
 function SermonPage() {
   const { sermonId } = Route.useParams();
-  const { youtube } = Route.useSearch();
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
   const { data: s } = useQuery({ ...sermonQuery(sermonId), initialData: Route.useLoaderData() });
   const queryClient = useQueryClient();
   const edit = useMutation({
     mutationFn: (times?: { startSeconds: number; endSeconds: number }) => startEdit(s.id, { baseRevision: s.editRevision, ...times }),
+    onSuccess: () => go({ tab: undefined }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: sermonQuery(s.id).queryKey }),
   });
-  const job = s.editJob;
+  const clips = useOrderedClips(s);
+  const clipIndex = search.clip ? clips.findIndex((c) => c.id === search.clip) : -1;
+  const clip = clipIndex >= 0 ? clips[clipIndex]! : null;
   const editing = s.status === "processing";
-  const note = missingClipsNote(s.opening != null, s.closing != null);
+
+  function go(next: { clip?: string | null; tab?: string }) {
+    navigate({
+      search: (prev) => {
+        const out: SermonSearch = { ...prev, tab: next.tab };
+        if (next.clip !== undefined) out.clip = next.clip ?? undefined;
+        if (!out.clip) delete out.clip;
+        if (!out.tab) delete out.tab;
+        return out;
+      },
+      replace: true,
+      resetScroll: false,
+    });
+  }
 
   return (
-    <div className="mx-auto max-w-4xl px-4 py-6 sm:px-8 sm:py-8">
-      <Link to="/" className="text-sm text-muted hover:text-ink">
-        ← Sermons
-      </Link>
-      <header className="mt-2 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight">{s.title}</h1>
-            <SermonStatusBadge status={s.status} />
-          </div>
-          <p className="mt-0.5 text-sm text-muted tabular-nums">
-            {formatPreachedOn(s.preachedOn)} · recording {formatDuration(s.rawDurationSeconds)}
-            {s.durationSeconds != null && <> · edited {formatDuration(s.durationSeconds)}</>}
-          </p>
-          {note && <p className="mt-1 text-sm text-muted">{note}</p>}
-        </div>
-        {!editing && (
-          <button
-            type="button"
-            className={s.masterUrl ? "btn-secondary" : "btn-primary"}
-            disabled={edit.isPending}
-            onClick={() => edit.mutate(undefined)}
-            data-testid="edit-sermon"
-          >
-            {s.masterUrl ? "Edit again from scratch" : "Edit sermon"}
-          </button>
-        )}
-      </header>
-
+    <div className="mx-auto max-w-[1500px] px-4 py-5 sm:px-6 lg:px-8">
+      <Header s={s} editing={editing} pending={edit.isPending} onEdit={() => edit.mutate(undefined)} />
       {edit.error && (
-        <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+        <p role="alert" className="note-danger mt-4">
           {edit.error.message}
         </p>
       )}
 
-      {!job && !s.masterUrl && (
-        <section className="mt-6 rounded-xl border border-line bg-white p-5 text-sm">
-          <p className="font-medium">Ready to edit</p>
-          <p className="mt-1 text-muted">
-            Edit sermon removes the worship songs and announcements around the sermon, shortens pauses longer than{" "}
-            {EDIT_RULES.minPauseSeconds} seconds, evens out the volume and adds your opening and closing clips. Nothing is published.
-          </p>
-        </section>
-      )}
-
-      {job && (editing || job.status === "failed" || s.status === "failed") && <EditProgress steps={job.steps} job={job} />}
-
-      {s.masterUrl && (
-        <section aria-label="Edited sermon" className="mt-6 space-y-6">
-          <div className="overflow-hidden rounded-xl border border-line bg-black">
-            {/* key: a new render is a new file; remount so the player loads it. */}
-            <video key={s.masterUrl} src={s.masterUrl} controls preload="metadata" className="aspect-video w-full" data-testid="master-video" />
-          </div>
-          {editing && <p className="text-sm text-muted">Showing the previous edit while the new one renders.</p>}
-          {s.report && <EditSummary s={s} />}
-          {s.sermonStartSeconds != null && s.sermonEndSeconds != null && (
-            <Nudge
-              key={`${s.sermonStartSeconds}-${s.sermonEndSeconds}`}
+      <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0">
+          {clip ? (
+            <ClipWorkspace
+              clip={clip}
+              sermon={s}
+              index={clipIndex}
+              count={clips.length}
+              tab={(CLIP_TABS as readonly string[]).includes(search.tab ?? "") ? (search.tab as ClipTab) : "watch"}
+              onTab={(tab) => go({ tab: tab === "watch" ? undefined : tab })}
+              onStep={(dir) => go({ clip: clips[(clipIndex + dir + clips.length) % clips.length]!.id, tab: search.tab })}
+              onRemoved={() => go({ clip: clips[clipIndex + 1]?.id ?? clips[clipIndex - 1]?.id ?? null, tab: undefined })}
+            />
+          ) : (
+            <SermonStage
               s={s}
-              disabled={editing || edit.isPending}
-              onRender={(times) => edit.mutate(times)}
+              tab={(SERMON_TABS as readonly string[]).includes(search.tab ?? "") ? (search.tab as SermonTab) : "watch"}
+              onTab={(tab) => go({ tab: tab === "watch" ? undefined : tab })}
+              youtubeNotice={search.youtube}
+              rendering={edit.isPending}
+              onEdit={(times) => edit.mutate(times)}
             />
           )}
-          <Publishing s={s} youtubeNotice={youtube} />
+        </div>
+
+        <aside aria-label="Sermon and clips" className="space-y-6 xl:sticky xl:top-5 xl:max-h-[calc(100dvh-2.5rem)] xl:self-start xl:overflow-y-auto xl:pr-1">
+          <SermonRailItem s={s} selected={!clip} onSelect={() => go({ clip: null, tab: undefined })} />
+          {s.masterUrl && <ClipsRail s={s} selectedId={clip?.id ?? null} onSelect={(id) => go({ clip: id, tab: undefined })} />}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function Header({ s, editing, pending, onEdit }: { s: SermonDetail; editing: boolean; pending: boolean; onEdit: () => void }) {
+  const note = missingClipsNote(s.opening != null, s.closing != null);
+  return (
+    <header className="flex flex-wrap items-center gap-4">
+      <Link to="/" className="btn-ghost size-9 shrink-0 p-0" aria-label="Back to sermons">
+        <Icon name="chevronLeft" />
+      </Link>
+      <Cover id={s.id} className="size-12 shrink-0 rounded-xl" />
+      <div className="min-w-0 flex-1 basis-56">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="truncate text-xl font-semibold tracking-tight">{s.title}</h1>
+          <SermonStatusBadge status={s.status} />
+        </div>
+        <p className="mt-0.5 text-sm text-muted tabular-nums">
+          {formatPreachedOn(s.preachedOn)} · recording {formatDuration(s.rawDurationSeconds)}
+          {s.durationSeconds != null && <> · edited {formatDuration(s.durationSeconds)}</>}
+          {note && <span className="text-faint"> · {note}</span>}
+        </p>
+      </div>
+      {!editing && (
+        <button type="button" className={s.masterUrl ? "btn-ghost" : "btn-create"} disabled={pending} onClick={onEdit} data-testid="edit-sermon">
+          <Icon name="sparkle" />
+          {s.masterUrl ? "Edit again from scratch" : "Edit sermon"}
+        </button>
+      )}
+    </header>
+  );
+}
+
+/** The sermon's entry in the rail: the edited master, or where it will be while the first edit runs. */
+function SermonRailItem({ s, selected, onSelect }: { s: SermonDetail; selected: boolean; onSelect: () => void }) {
+  const editing = s.status === "processing";
+  return (
+    <section aria-labelledby="rail-sermon" className="space-y-3">
+      <h2 id="rail-sermon" className="px-1 text-sm font-semibold">
+        Sermon
+      </h2>
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-current={selected ? "true" : undefined}
+        className={`group flex w-full items-center gap-3 rounded-xl p-2 text-left transition-colors duration-150 ${selected ? "bg-white/[0.09] ring-1 ring-line-strong ring-inset" : "hover:bg-white/[0.05]"}`}
+        data-testid="rail-sermon"
+      >
+        <span className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-lg bg-black ring-1 ring-line">
+          {s.masterUrl ? (
+            <video src={`${s.masterUrl}#t=40`} preload="metadata" muted playsInline tabIndex={-1} aria-hidden className="size-full object-cover" />
+          ) : (
+            <Cover id={s.id} className={`size-full ${editing ? "shimmer" : ""}`} />
+          )}
+          {editing && (
+            <span className="absolute inset-0 grid place-items-center bg-black/40">
+              <span className="size-4 rounded-full border-2 border-white/30 border-t-white motion-safe:animate-spin" />
+            </span>
+          )}
+        </span>
+        <span className="min-w-0">
+          <span className="block text-sm font-medium">Edited sermon</span>
+          <span className="mt-0.5 block font-mono text-xs text-faint">
+            {editing ? "editing…" : s.durationSeconds != null ? formatTimestamp(s.durationSeconds) : "not edited yet"}
+          </span>
+        </span>
+      </button>
+    </section>
+  );
+}
+
+function SermonStage({
+  s,
+  tab,
+  onTab,
+  youtubeNotice,
+  rendering,
+  onEdit,
+}: {
+  s: SermonDetail;
+  tab: SermonTab;
+  onTab: (t: SermonTab) => void;
+  youtubeNotice?: string;
+  rendering: boolean;
+  onEdit: (times?: { startSeconds: number; endSeconds: number }) => void;
+}) {
+  const job = s.editJob;
+  const editing = s.status === "processing";
+  // An edit can be marked as running before its job row is visible: show it as waiting rather than offering a new one.
+  const shown = job ?? (editing ? { status: "queued" as const, steps: [], createdAt: null, finishedAt: null, attempts: 0, lastError: null } : null);
+  const showJob = shown && (editing || shown.status === "failed" || s.status === "failed");
+  const progress = showJob && shown && (
+    <JobProgress
+      title={shown.status === "failed" ? "The edit stopped" : s.masterUrl ? "Rendering the new edit" : "Editing the sermon"}
+      defs={EDIT_STEPS}
+      steps={shown.steps}
+      status={shown.status}
+      since={shown.createdAt}
+      until={shown.finishedAt}
+      attempts={shown.attempts}
+      lastError={shown.lastError}
+      variant={s.masterUrl ? "compact" : "hero"}
+      testId="edit-progress"
+      footer={
+        shown.status === "failed" ? (
+          <button type="button" className="btn-create" onClick={() => onEdit(undefined)} disabled={rendering}>
+            Try the edit again
+          </button>
+        ) : (
+          <p className="text-xs text-muted">
+            {s.masterUrl
+              ? "The previous edit stays below until the new one is ready."
+              : "A full service takes a few minutes. You can leave this page; the edit keeps going."}
+          </p>
+        )
+      }
+    />
+  );
+
+  if (!s.masterUrl) {
+    return (
+      <div className="space-y-4">
+        {progress}
+        {!shown && (
+          <section className="grain grain-soft relative overflow-hidden rounded-3xl bg-surface p-8 ring-1 ring-line ring-inset sm:p-12">
+            <div className="aurora motion-safe:animate-drift" />
+            <p className="text-xs font-medium tracking-[0.14em] text-ink/70 uppercase">Ready to edit</p>
+            <h2 className="mt-2 max-w-xl text-3xl font-semibold tracking-tight text-balance">Turn the service recording into a finished sermon</h2>
+            <p className="mt-3 max-w-xl text-sm text-ink/80 text-pretty">
+              Studio removes the worship songs and announcements around the sermon, shortens pauses longer than {EDIT_RULES.minPauseSeconds} seconds, evens out the volume
+              and adds your opening and closing clips. Nothing is published.
+            </p>
+            <button type="button" className="btn-create mt-6 px-5 py-2.5 text-[15px]" onClick={() => onEdit(undefined)} disabled={rendering} data-testid="edit-sermon-hero">
+              <Icon name="sparkle" />
+              Edit sermon
+            </button>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <Tabs
+        label="Sermon tools"
+        value={tab}
+        onChange={onTab}
+        options={[
+          { value: "watch", label: "Watch", icon: "play" },
+          ...(s.sermonStartSeconds != null && s.sermonEndSeconds != null ? ([{ value: "review", label: "Review the cut", icon: "columns", testId: "tab-review" }] as const) : []),
+          { value: "publish", label: "Publish", icon: "send", testId: "tab-publish" },
+          { value: "details", label: "Details", icon: "film", testId: "tab-details" },
+        ]}
+      />
+      {progress}
+
+      {tab === "watch" && (
+        <section aria-label="Edited sermon" className="space-y-4">
+          {/* key: a new render is a new file; remount so the player loads it. */}
+          <MasterPlayer key={s.masterUrl} s={s} src={s.masterUrl} />
+          {s.report && <Highlights s={s} />}
         </section>
+      )}
+      {tab === "review" && s.sermonStartSeconds != null && s.sermonEndSeconds != null && (
+        <SermonReview key={`${s.sermonStartSeconds}-${s.sermonEndSeconds}`} s={s} disabled={editing || rendering} onRender={(times) => onEdit(times)} />
+      )}
+      {tab === "publish" && <Publishing s={s} youtubeNotice={youtubeNotice} />}
+      {tab === "details" && (
+        <div className="space-y-4">
+          {s.report && <EditSummary s={s} />}
+          <AiUsageCard s={s} />
+        </div>
       )}
     </div>
   );
 }
 
-const STEP_ICON: Record<StepStatus, string> = { pending: "○", running: "◐", done: "✓", skipped: "–", failed: "✕" };
-const STEP_CLASS: Record<StepStatus, string> = {
-  pending: "text-muted",
-  running: "text-brand",
-  done: "text-emerald-700",
-  skipped: "text-muted",
-  failed: "text-red-700",
-};
-
-function EditProgress({ steps, job }: { steps: JobStep[]; job: NonNullable<SermonDetail["editJob"]> }) {
-  const failed = job.status === "failed";
-  const retrying = job.status === "queued" && job.attempts > 0;
+/**
+ * The edited master. Its first frame is the fade-in from black, so until it plays it shows the sermon's cover with
+ * one big play button, the way a song page does.
+ */
+function MasterPlayer({ s, src }: { s: SermonDetail; src: string }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [started, setStarted] = useState(false);
   return (
-    <section aria-label="Edit progress" className="mt-6 rounded-xl border border-line bg-white p-5" data-testid="edit-progress">
-      <h2 className="font-medium">{failed ? "The edit stopped" : job.status === "queued" && !retrying ? "Waiting to start…" : "Editing the sermon…"}</h2>
-      <ol className="mt-3 space-y-2 text-sm" aria-live="polite">
-        {EDIT_STEPS.map((def) => {
-          const st = steps.find((x) => x.key === def.key) ?? { status: "pending" as const, detail: null };
-          return (
-            <li key={def.key} className="flex gap-3" data-step={def.key} data-status={st.status}>
-              <span aria-hidden className={`w-4 text-center ${STEP_CLASS[st.status]} ${st.status === "running" ? "motion-safe:animate-pulse" : ""}`}>
-                {STEP_ICON[st.status]}
-              </span>
-              <span className={st.status === "pending" ? "text-muted" : ""}>
-                {def.label}
-                <span className="sr-only"> ({st.status})</span>
-                {st.detail && <span className="text-muted tabular-nums"> · {st.detail}</span>}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-      {retrying && <p className="mt-3 text-sm text-muted">The last try failed ({job.lastError}). Trying again shortly.</p>}
-      {failed && (
-        <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
-          {job.lastError ?? "Unknown error"}. Click Edit sermon to try again.
-        </p>
+    <div className="relative overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-line">
+      <video ref={video} src={src} controls={started} preload="metadata" onPlay={() => setStarted(true)} className="aspect-video w-full" data-testid="master-video" />
+      {!started && (
+        <button
+          type="button"
+          onClick={() => {
+            setStarted(true);
+            void video.current?.play().catch(() => {});
+          }}
+          className="group absolute inset-0 text-left"
+          aria-label={`Play ${s.title}`}
+        >
+          <Cover id={s.id} className="absolute inset-0 opacity-90" />
+          <span className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+          <span className="absolute inset-0 grid place-items-center">
+            <span className="grid size-14 place-items-center rounded-full bg-cream sm:size-20 text-canvas shadow-2xl transition-transform duration-150 ease-(--ease-out) group-hover:scale-105 group-active:scale-[0.97]">
+              <Icon name="play" className="size-6 translate-x-0.5 sm:size-8" />
+            </span>
+          </span>
+          <span className="absolute inset-x-6 bottom-5 hidden sm:inset-x-8 sm:bottom-7 sm:block">
+            <span className="block text-xs font-medium tracking-[0.14em] text-white/75 uppercase">Edited sermon</span>
+            <span className="mt-1 block text-2xl font-semibold tracking-tight text-balance text-white sm:text-3xl">{s.title}</span>
+            <span className="mt-1 block font-mono text-sm text-white/75">{formatTimestamp(s.durationSeconds)}</span>
+          </span>
+        </button>
       )}
-    </section>
+    </div>
+  );
+}
+
+/** Four numbers under the player that say what the edit did. */
+function Highlights({ s }: { s: SermonDetail }) {
+  const r = s.report!;
+  const items: [string, string][] = [
+    ["Edited length", formatDuration(r.outputDurationSeconds)],
+    ["Cut from the service", formatDuration(r.rawDurationSeconds - (r.sermonEndSeconds - r.sermonStartSeconds))],
+    ["Pauses shortened", r.pausesShortened ? `${r.pausesShortened} · ${r.pauseSecondsRemoved.toFixed(0)} s` : "None"],
+    ["Volume", r.inputLoudnessLufs != null ? `${r.inputLoudnessLufs.toFixed(0)} → ${r.targetLoudnessLufs} LUFS` : `${r.targetLoudnessLufs} LUFS`],
+  ];
+  return (
+    <dl className="grid grid-cols-2 gap-2 md:grid-cols-4">
+      {items.map(([k, v]) => (
+        <div key={k} className="rounded-2xl bg-surface px-4 py-3 ring-1 ring-line ring-inset">
+          <dt className="text-xs text-faint">{k}</dt>
+          <dd className="mt-1 font-mono text-base font-medium tabular-nums">{v}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -168,237 +365,14 @@ function EditSummary({ s }: { s: SermonDetail }) {
     ["Edited length", `${formatDuration(r.outputDurationSeconds)} (recording was ${formatDuration(r.rawDurationSeconds)})`],
   ];
   return (
-    <dl className="grid gap-x-6 gap-y-2 rounded-xl border border-line bg-white p-5 text-sm sm:grid-cols-[auto_1fr]" data-testid="edit-summary">
+    <dl className="panel grid gap-x-6 gap-y-2.5 p-5 text-sm sm:grid-cols-[auto_1fr]" data-testid="edit-summary">
       {rows.map(([k, v]) => (
         <div key={k} className="contents">
           <dt className="text-muted">{k}</dt>
-          <dd className="tabular-nums">{v}</dd>
+          <dd className="text-ink tabular-nums">{v}</dd>
         </div>
       ))}
     </dl>
   );
 }
 
-function Nudge({ s, disabled, onRender }: { s: SermonDetail; disabled: boolean; onRender: (t: { startSeconds: number; endSeconds: number }) => void }) {
-  const [start, setStart] = useState(s.sermonStartSeconds!);
-  const [end, setEnd] = useState(s.sermonEndSeconds!);
-  const raw = useRef<HTMLVideoElement>(null);
-  const rawPanel = useRef<HTMLDetailsElement>(null);
-  const [rawUnplayable, setRawUnplayable] = useState(false);
-  const max = s.rawDurationSeconds ?? end;
-  const changed = Math.abs(start - s.sermonStartSeconds!) > 0.05 || Math.abs(end - s.sermonEndSeconds!) > 0.05;
-  const tooShort = end - start < 5;
-
-  const listen = (at: number) => {
-    const v = raw.current;
-    if (!v) return;
-    if (rawPanel.current) rawPanel.current.open = true;
-    v.currentTime = Math.max(0, Math.min(max, at));
-    void v.play();
-  };
-
-  return (
-    <section aria-labelledby="nudge-heading" className="rounded-xl border border-line bg-white p-5">
-      <h2 id="nudge-heading" className="font-medium">
-        Where the sermon starts and ends
-      </h2>
-      <p className="mt-0.5 text-sm text-muted">
-        Times are in the original recording. Move either end, listen to check it, then render again. Long pauses at
-        either end are still shortened.
-      </p>
-      {s.boundaryMethod === "audio" && (
-        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="check-start">
-          Check the start: no transcript was used, so announcements spoken right before the sermon may still be in.
-          Listen to the first few seconds.
-        </p>
-      )}
-
-      {s.timeline.length > 0 && <Timeline regions={s.timeline} total={max} start={start} end={end} />}
-
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <TimeControl
-          label="Start"
-          value={start}
-          detected={s.detectedStartSeconds}
-          min={0}
-          max={end - 5}
-          onChange={setStart}
-          onListen={() => listen(start - 3)}
-          listenLabel="Listen from 3 s before"
-          disabled={disabled}
-        />
-        <TimeControl
-          label="End"
-          value={end}
-          detected={s.detectedEndSeconds}
-          min={start + 5}
-          max={max}
-          onChange={setEnd}
-          onListen={() => listen(end - 6)}
-          listenLabel="Listen to the last 6 s"
-          disabled={disabled}
-        />
-      </div>
-
-      {s.rawUrl && (
-        <details ref={rawPanel} className="mt-4">
-          <summary className="cursor-pointer text-sm text-muted hover:text-ink">Original recording</summary>
-          {rawUnplayable ? (
-            <p className="mt-2 rounded-lg bg-canvas px-3 py-2 text-sm text-muted" data-testid="raw-unplayable">
-              This browser can't play the original recording's format. Check the start and end in the edited video above.
-            </p>
-          ) : (
-            <video
-              ref={raw}
-              src={s.rawUrl}
-              controls
-              preload="metadata"
-              onError={() => setRawUnplayable(true)}
-              className="mt-2 aspect-video w-full rounded-lg bg-black"
-            />
-          )}
-        </details>
-      )}
-
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          className="btn-primary"
-          disabled={disabled || !changed || tooShort}
-          onClick={() => onRender({ startSeconds: round1(start), endSeconds: round1(end) })}
-          data-testid="rerender"
-        >
-          Render with these times
-        </button>
-        {changed && (
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={disabled}
-            onClick={() => {
-              setStart(s.sermonStartSeconds!);
-              setEnd(s.sermonEndSeconds!);
-            }}
-          >
-            Undo changes
-          </button>
-        )}
-        {tooShort && <p className="text-sm text-red-700">The sermon must be at least 5 seconds long.</p>}
-      </div>
-    </section>
-  );
-}
-
-const round1 = (n: number) => Math.round(n * 10) / 10;
-
-function TimeControl(props: {
-  label: string;
-  value: number;
-  detected: number | null;
-  min: number;
-  max: number;
-  onChange: (v: number) => void;
-  onListen: () => void;
-  listenLabel: string;
-  disabled: boolean;
-}) {
-  const { label, value, detected, min, max, onChange, disabled } = props;
-  const [text, setText] = useState<string | null>(null);
-  const [invalid, setInvalid] = useState(false);
-  const id = `time-${label.toLowerCase()}`;
-  const set = (v: number) => {
-    onChange(round1(Math.min(Math.max(v, Math.max(0, min)), max)));
-    setText(null);
-    setInvalid(false);
-  };
-  const commit = () => {
-    if (text == null) return;
-    const v = parseTimestamp(text);
-    if (v == null) return setInvalid(true);
-    set(v);
-  };
-  const moved = detected != null ? value - detected : 0;
-
-  return (
-    <div data-testid={`nudge-${label.toLowerCase()}`}>
-      <label htmlFor={id} className="field-label">
-        {label}
-      </label>
-      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-        {[-5, -1].map((d) => (
-          <button key={d} type="button" className="btn-secondary px-2 tabular-nums" disabled={disabled} onClick={() => set(value + d)} aria-label={`${label} ${-d} seconds earlier`}>
-            {d}s
-          </button>
-        ))}
-        <input
-          id={id}
-          className="w-24 rounded-lg border border-line px-2 py-1.5 text-center text-sm tabular-nums focus-visible:outline-2 focus-visible:outline-brand aria-invalid:border-red-500"
-          value={text ?? formatTimestamp(value)}
-          onChange={(e) => setText(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), commit())}
-          disabled={disabled}
-          inputMode="decimal"
-          aria-invalid={invalid}
-          aria-describedby={`${id}-hint`}
-        />
-        {[1, 5].map((d) => (
-          <button key={d} type="button" className="btn-secondary px-2 tabular-nums" disabled={disabled} onClick={() => set(value + d)} aria-label={`${label} ${d} seconds later`}>
-            +{d}s
-          </button>
-        ))}
-      </div>
-      <p id={`${id}-hint`} className={`mt-1 text-xs ${invalid ? "text-red-700" : "text-muted"}`}>
-        {invalid
-          ? "Use minutes and seconds, like 12:05 or 1:02:30."
-          : detected == null || Math.abs(moved) < 0.05
-            ? `Detected at ${formatTimestamp(detected)}`
-            : `Detected at ${formatTimestamp(detected)}, moved ${moved > 0 ? "+" : "−"}${Math.abs(moved).toFixed(1)} s`}
-      </p>
-      <button type="button" className="mt-1 text-sm font-medium text-brand hover:underline" onClick={props.onListen}>
-        {props.listenLabel}
-      </button>
-    </div>
-  );
-}
-
-const REGION_CLASS: Record<TimelineRegion["kind"], string> = {
-  speech: "bg-sky-400",
-  music: "bg-violet-400",
-  silence: "bg-transparent",
-};
-
-/** The raw recording as a bar: speech and music stretches, with the sermon window outlined. */
-function Timeline({ regions, total, start, end }: { regions: TimelineRegion[]; total: number; start: number; end: number }) {
-  const pct = (t: number) => `${(Math.min(Math.max(t, 0), total) / total) * 100}%`;
-  return (
-    <figure className="mt-4">
-      <div className="relative h-6 overflow-hidden rounded-md bg-canvas ring-1 ring-line" aria-hidden>
-        {regions
-          .filter((r) => r.kind !== "silence")
-          .map((r) => (
-            <div
-              key={`${r.kind}-${r.startSeconds}`}
-              className={`absolute inset-y-1 ${REGION_CLASS[r.kind]} opacity-70`}
-              style={{ left: pct(r.startSeconds), width: `calc(${pct(r.endSeconds)} - ${pct(r.startSeconds)})` }}
-            />
-          ))}
-        <div
-          className="absolute inset-y-0 rounded-sm border-2 border-ink"
-          style={{ left: pct(start), width: `calc(${pct(end)} - ${pct(start)})` }}
-        />
-      </div>
-      <figcaption className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-        <span className="flex items-center gap-1.5">
-          <span aria-hidden className="size-2.5 rounded-sm bg-sky-400" /> Speech
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span aria-hidden className="size-2.5 rounded-sm bg-violet-400" /> Music
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span aria-hidden className="size-2.5 rounded-sm border-2 border-ink" /> Sermon ({formatTimestamp(start)} to {formatTimestamp(end)})
-        </span>
-      </figcaption>
-    </figure>
-  );
-}

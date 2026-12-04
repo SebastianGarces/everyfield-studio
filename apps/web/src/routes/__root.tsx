@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRootRouteWithContext, HeadContent, Link, Outlet, Scripts } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { Icon } from "../components/ui";
 import appCss from "../styles.css?url";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -10,8 +11,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "Everyfield Studio" },
+      { name: "theme-color", content: "#101012" },
     ],
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "preconnect", href: "https://fonts.googleapis.com" },
+      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
+      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500&display=swap" },
+      { rel: "stylesheet", href: appCss },
+    ],
   }),
   component: RootComponent,
   notFoundComponent: () => <p className="p-8 text-muted">Page not found.</p>,
@@ -25,11 +32,15 @@ function RootComponent() {
         <div className="flex min-h-dvh bg-canvas text-ink">
           <Sidebar />
           <main className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 border-b border-line bg-white px-4 py-3 md:hidden">
-              <span aria-hidden className="grid size-6 place-items-center rounded-md bg-brand text-xs font-semibold text-white">
-                E
-              </span>
-              <span className="text-sm font-semibold tracking-tight">Everyfield Studio</span>
+            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 md:hidden">
+              <Link to="/" className="flex items-center gap-2">
+                <Mark />
+                <span className="text-sm font-semibold tracking-tight">Everyfield Studio</span>
+              </Link>
+              <Link to="/upload" className="btn-create px-3.5 py-1.5">
+                <Icon name="upload" className="size-3.5" />
+                Upload
+              </Link>
             </div>
             <Outlet />
           </main>
@@ -39,21 +50,26 @@ function RootComponent() {
   );
 }
 
+function Mark() {
+  return <span aria-hidden className="grain bg-ember size-7 shrink-0 overflow-hidden rounded-lg" />;
+}
+
+const NAV_LINK = "flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-muted transition-colors duration-150 hover:bg-white/[0.06] hover:text-ink";
+
 function Sidebar() {
   return (
-    <aside className="hidden w-60 shrink-0 border-r border-line bg-white px-4 py-5 md:block">
-      <div className="mb-8 flex items-center gap-2 px-2">
-        <span aria-hidden className="grid size-7 place-items-center rounded-lg bg-brand text-sm font-semibold text-white">
-          E
-        </span>
+    <aside className="sticky top-0 hidden h-dvh w-56 shrink-0 flex-col border-r border-line bg-canvas px-3 py-5 md:flex">
+      <Link to="/" className="mb-7 flex items-center gap-2.5 px-2">
+        <Mark />
         <span className="text-[15px] font-semibold tracking-tight">Everyfield Studio</span>
-      </div>
-      <nav aria-label="Main" className="space-y-0.5 text-sm">
-        <Link
-          to="/"
-          className="block rounded-md px-2 py-1.5 font-medium text-muted hover:bg-canvas hover:text-ink"
-          activeProps={{ className: "bg-canvas !text-ink" }}
-        >
+      </Link>
+      <Link to="/upload" className="btn-create mb-5 w-full py-2.5" data-testid="nav-upload">
+        <Icon name="upload" className="size-4" />
+        Upload sermon
+      </Link>
+      <nav aria-label="Main" className="space-y-0.5">
+        <Link to="/" className={NAV_LINK} activeOptions={{ exact: true }} activeProps={{ className: "bg-white/[0.07] !text-ink" }}>
+          <Icon name="library" />
           Sermons
         </Link>
       </nav>
@@ -63,7 +79,7 @@ function Sidebar() {
 
 function RootDocument({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" className="dark">
       <head>
         <HeadContent />
       </head>
