@@ -11,6 +11,8 @@ export interface Word {
   startSeconds: number;
   endSeconds: number;
   text: string;
+  /** What speech-to-text wrote, when a caption correction changed `text` ("naval" for "navel"). */
+  heard?: string;
 }
 
 export interface Sentence {

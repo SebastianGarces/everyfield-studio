@@ -70,6 +70,11 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   - **Publishing copy:** a YouTube title (60 characters or fewer) and description (summary, scripture cited, chapters,
     church name) that prefill the YouTube form, and a title and social caption with hashtags for each clip. All of it
     stays editable and nothing is published on its own; if it fails, the usual titles stay ("AI copy unavailable").
+  - **Caption corrections:** the same call names words speech-to-text misheard ("naval" for "navel"). Code accepts
+    only one word for one word that sounds alike (same Soundex code, at most two letters different), at most five
+    per clip; it never rewords. Accepted fixes change the cached words before captions are built (Trim keeps them),
+    and each changed word keeps whisper's text in `heard`. Existing clips: `bun scripts/correct-captions.ts
+    --sermon=<id> [--dry-run]` (from `apps/api`, app running; one copy call; lines the pastor edited stay).
 
   `STUDIO_AI_MODEL` (default `opus`; `haiku` is about 28× cheaper at API price, see PR #4), `STUDIO_AI_EFFORT`
   (`low`, `medium`, `high`, `xhigh`, `max`; blank is `medium` for the default model, else that model's own default),

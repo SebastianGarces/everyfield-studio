@@ -2,6 +2,7 @@ import { churches, clips, type Db, type DbTx, sermons } from "@studio/db";
 import { CLIP_RULES } from "@studio/shared";
 import { and, eq } from "drizzle-orm";
 import { captionLines } from "../../clips/captions.ts";
+import { applyCorrections, type Correction } from "../../ai/corrections.ts";
 import { type CopyResult, writeCopy } from "../../ai/copy.ts";
 import { dbUsageSink, metered } from "../../ai/metered.ts";
 import { chooseClips, clipJudge } from "../../clips/judge.ts";
@@ -64,6 +65,29 @@ export async function clipWords(
   } finally {
     await storage.remove(wavKey);
   }
+}
+
+/**
+ * Apply each clip's accepted caption corrections to the words inside it and, when any word changed, rewrite the
+ * cached words, so captions now and after a Trim read the corrected word. Each changed word keeps whisper's
+ * original in `heard`.
+ */
+export async function correctWords(
+  storage: MediaStorage,
+  sermon: { id: string; churchId: string },
+  revision: number,
+  cached: { words: Word[]; transcriber: string },
+  clipFixes: { startSeconds: number; endSeconds: number; corrections: Correction[] }[],
+  opts: { dryRun?: boolean } = {},
+): Promise<{ words: Word[]; changed: { heard: string; meant: string; seconds: number }[] }> {
+  let words = cached.words;
+  for (const c of clipFixes) words = applyCorrections(words, c, c.corrections).words;
+  const changed = words.flatMap((w, i) => (w !== cached.words[i] ? [{ heard: cached.words[i]!.text, meant: w.text, seconds: w.startSeconds }] : []));
+  if (changed.length && !opts.dryRun) {
+    const next: CachedWords = { transcriber: cached.transcriber, words, alignment: WORD_ALIGNMENT };
+    await storage.write(wordsKey(sermon.churchId, sermon.id, revision), JSON.stringify(next));
+  }
+  return { words, changed };
 }
 
 export const reelJobKey = (clipId: string, captionRevision: number) => `reel_render:${clipId}:c${captionRevision}`;
@@ -152,6 +176,17 @@ export const makeClips: JobKindHandler = {
       if (copy.problems.length) log("AI copy answers had problems", { problems: copy.problems });
     }
     const clipCopy = (i: number) => copy?.copy?.clips.get(`clip${i + 1}`);
+    // Misheard words the copy call named (and the rules accepted) are fixed before captions are built.
+    let captionWords = words;
+    let corrected: { heard: string; meant: string }[] = [];
+    if (copy?.copy) {
+      if (copy.copy.refusedCorrections.length) log("caption corrections refused", { refused: copy.copy.refusedCorrections });
+      const fixes = picked.map((c, i) => ({ startSeconds: c.startSeconds, endSeconds: c.endSeconds, corrections: clipCopy(i)?.corrections ?? [] }));
+      const out = await correctWords(storage, sermon, payload.editRevision, { words, transcriber: transcriberName }, fixes);
+      captionWords = out.words;
+      corrected = out.changed;
+      if (corrected.length) log("caption words corrected", { corrected });
+    }
 
     const made = await db.transaction(async (tx) => {
       await tx.select({ id: sermons.id }).from(sermons).where(eq(sermons.id, sermon.id)).for("update");
@@ -180,7 +215,7 @@ export const makeClips: JobKindHandler = {
                 score: c.score,
                 reason: c.why,
                 socialCaption: clipCopy(i)?.socialCaption ?? null,
-                captions: captionLines(words, c.startSeconds, c.endSeconds),
+                captions: captionLines(captionWords, c.startSeconds, c.endSeconds),
               })),
             )
             .returning();
@@ -188,7 +223,7 @@ export const makeClips: JobKindHandler = {
       return rows;
     });
     await step("pick_moments", "done", pickDetail(made.map((c) => c.endSeconds - c.startSeconds), saved.length ? null : chosen.note));
-    if (copy) await step("write_copy", "done", capitalize(copy.note));
+    if (copy) await step("write_copy", "done", capitalize(copy.note) + correctedNote(corrected));
     else await step("write_copy", "skipped", saved.length ? null : "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)");
     return {
       pickedBy: saved.length ? "earlier run" : chosen.by,
@@ -205,3 +240,10 @@ const pickDetail = (lengths: number[], note: string | null) => {
   const base = `${lengths.length} clips, ${lengths.map((l) => `${Math.round(l)} s`).join(", ")}`;
   return note ? `${base}. ${capitalize(note)}` : base;
 };
+
+/** "; caption fixed: naval → navel" for the job step, or nothing. */
+function correctedNote(corrected: { heard: string; meant: string }[]): string {
+  if (!corrected.length) return "";
+  const pairs = [...new Set(corrected.map((c) => `${c.heard.replace(/[^A-Za-z']/g, "")} → ${c.meant.replace(/[^A-Za-z']/g, "")}`))];
+  return `; caption ${pairs.length === 1 ? "fix" : "fixes"}: ${pairs.join(", ")}`;
+}
