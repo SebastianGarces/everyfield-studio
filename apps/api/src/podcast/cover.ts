@@ -6,7 +6,9 @@ import type { MediaStorage } from "../media/storage.ts";
 /** Apple wants square JPEG or PNG artwork, 1400–3000 px, RGB. Spotify reads the same tag. */
 export const COVER_SIZE = 3000;
 
-export const coverKey = (churchId: string) => `churches/${churchId}/podcast/cover.jpg`;
+/** Keyed by the name it shows too, so renaming the church makes a new cover instead of serving the old name. */
+export const coverKey = (church: { id: string; name: string }) =>
+  `churches/${church.id}/podcast/cover-${new Bun.CryptoHasher("sha256").update(church.name).digest("hex").slice(0, 12)}.jpg`;
 
 const escapeSvg = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -27,7 +29,7 @@ export function coverLines(name: string): string[] {
  * Made once and kept; returns its storage key.
  */
 export async function ensureCover(storage: MediaStorage, church: { id: string; name: string }, signal?: AbortSignal): Promise<string> {
-  const key = coverKey(church.id);
+  const key = coverKey(church);
   if (await storage.exists(key)) return key;
   const lines = coverLines(church.name);
   const size = 300;
