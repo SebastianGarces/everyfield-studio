@@ -16,6 +16,7 @@ export interface YouTubeApi {
   tokenUrl: string;
   apiBase: string;
   uploadUrl: string;
+  revokeUrl: string;
   /** Bytes per upload request; a multiple of 256 KiB (Google's rule). Tests use a small one. */
   chunkBytes?: number;
 }
@@ -28,6 +29,7 @@ export const GOOGLE_ENDPOINTS = {
   tokenUrl: "https://oauth2.googleapis.com/token",
   apiBase: "https://www.googleapis.com/youtube/v3",
   uploadUrl: "https://www.googleapis.com/upload/youtube/v3/videos",
+  revokeUrl: "https://oauth2.googleapis.com/revoke",
 } as const;
 
 /** Upload a video, and read the channel's own name so the page can say which channel is connected. */
@@ -141,6 +143,24 @@ export function refreshAccessToken(api: YouTubeApi, refreshToken: string, signal
   return tokenRequest(api, { refresh_token: refreshToken, grant_type: "refresh_token" }, signal);
 }
 
+/**
+ * Tell Google to forget this connection (Disconnect). Best effort: the local tokens are deleted either way, and a
+ * token Google already dropped answers 400, which is the same outcome.
+ */
+export async function revokeToken(api: YouTubeApi, token: string): Promise<boolean> {
+  try {
+    const res = await fetch(api.revokeUrl, {
+      method: "POST",
+      signal: AbortSignal.timeout(5000),
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** The failure the page turns into a Reconnect YouTube button. */
 export const YOUTUBE_RECONNECT_MESSAGE = "Google no longer accepts this YouTube connection. Click Reconnect YouTube, then publish again.";
 
@@ -169,13 +189,16 @@ async function googleError(res: Response, what: string): Promise<GoogleError> {
   return new GoogleError(`${what} failed (${res.status}${reason ? ` ${reason}` : ""}): ${message}`, res.status, reason);
 }
 
+/** The reason on the error `myChannel` throws when the account has no channel. */
+export const NO_CHANNEL = "noChannel";
+
 /** The signed-in account's own channel. */
 export async function myChannel(api: YouTubeApi, accessToken: string, signal?: AbortSignal): Promise<{ id: string; title: string }> {
   const res = await fetch(`${api.apiBase}/channels?part=snippet&mine=true`, { signal, headers: { authorization: `Bearer ${accessToken}` } });
   if (!res.ok) throw await googleError(res, "Reading the channel");
   const body = (await res.json()) as { items?: { id: string; snippet?: { title?: string } }[] };
   const ch = body.items?.[0];
-  if (!ch) throw new GoogleError("This Google account has no YouTube channel. Create one at youtube.com, then connect again.", 404);
+  if (!ch) throw new GoogleError("This Google account has no YouTube channel. Create one at youtube.com, then connect again.", 404, NO_CHANNEL);
   return { id: ch.id, title: ch.snippet?.title ?? ch.id };
 }
 

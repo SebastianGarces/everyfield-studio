@@ -1,6 +1,6 @@
 import { AI_FEATURES, BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
 import { sql } from "drizzle-orm";
-import type { CaptionLine, EditReport, JobStep, TimelineRegion, YouTubeSuggestion } from "@studio/shared";
+import type { CaptionLine, EditReport, JobStep, TimelineRegion, YouTubeConnectProblem, YouTubeSuggestion } from "@studio/shared";
 import {
   bigint,
   boolean,
@@ -72,6 +72,9 @@ export const churchSettings = pgTable("church_settings", {
   defaultOpeningBumperId: uuid("default_opening_bumper_id").references(() => bumpers.id, { onDelete: "set null" }),
   defaultClosingBumperId: uuid("default_closing_bumper_id").references(() => bumpers.id, { onDelete: "set null" }),
   youtubeChannelId: text("youtube_channel_id"),
+  /** Why the last Connect YouTube attempt failed; cleared when a connect succeeds or on Disconnect. */
+  youtubeConnectProblem: text("youtube_connect_problem").$type<YouTubeConnectProblem>(),
+  youtubeConnectProblemAt: timestamp("youtube_connect_problem_at", { withTimezone: true }),
   podcastTitle: text("podcast_title"),
   podcastDescription: text("podcast_description"),
   podcastAuthor: text("podcast_author"),
@@ -177,6 +180,13 @@ export const clips = pgTable(
     /** Left edge of the steady 9:16 crop in master pixels, when `framing` is `crop`. */
     cropX: integer("crop_x"),
     lastError: text("last_error"),
+    /** The clip on YouTube (Private), once posted. */
+    youtubeVideoId: text("youtube_video_id"),
+    youtubeTitle: text("youtube_title"),
+    /** The caption revision (render) that was posted, or is being posted. */
+    youtubeCaptionRevision: integer("youtube_caption_revision"),
+    /** The resumable upload session in flight, saved before any bytes go out so a retry resumes it. */
+    youtubeUploadUri: text("youtube_upload_uri"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

@@ -2,11 +2,13 @@ import {
   AiUsageSummary,
   ChurchListResponse,
   ClipSummary,
+  ConnectionsResponse,
   type CreateSermonInput,
   HealthResponse,
   JobSummary,
   JoinResult,
   type OrderPartsInput,
+  type PostClipYouTubeInput,
   PartsOrder,
   SermonDetail,
   SermonListResponse,
@@ -101,7 +103,7 @@ export function isBusy(s: SermonDetail): boolean {
     running(p.clips.job) ||
     running(p.youtube.job) ||
     running(p.podcast.job) ||
-    p.clips.clips.some((c) => c.status === "pending" || c.status === "rendering")
+    p.clips.clips.some((c) => c.status === "pending" || c.status === "rendering" || running(c.youtubeJob))
   );
 }
 
@@ -165,6 +167,23 @@ export function publishYouTube(sermonId: string, input: { editRevision: number; 
 
 export function publishPodcast(sermonId: string, editRevision: number) {
   return request(`/api/sermons/${sermonId}/podcast`, z.object({ jobId: z.string() }), { method: "POST", body: JSON.stringify({ editRevision }) });
+}
+
+/** Post one render of a clip to YouTube (Private). The title and description are saved as the clip's post text. */
+export function postClipYouTube(clipId: string, input: PostClipYouTubeInput) {
+  return request(`/api/clips/${clipId}/youtube`, JobResponse, { method: "POST", body: JSON.stringify(input) });
+}
+
+/** YouTube, the podcast feed and their states for the Connections page. */
+export const connectionsQuery = (churchId: string) =>
+  queryOptions({
+    queryKey: ["studio", "connections", churchId],
+    queryFn: () => request(`/api/churches/${churchId}/connections`, ConnectionsResponse),
+  });
+
+export async function disconnectYouTube(churchId: string) {
+  const res = await fetch(`/api/churches/${churchId}/youtube`, { method: "DELETE" });
+  if (!res.ok) throw new ApiError(`Couldn't disconnect YouTube (${res.status})`, res.status);
 }
 
 /** A full-page navigation to Google's consent screen; the API redirects back to `returnTo`. */

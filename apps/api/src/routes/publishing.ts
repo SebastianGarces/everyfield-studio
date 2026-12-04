@@ -5,7 +5,9 @@ import {
   type ClipSummary,
   EditCaptionsInput,
   EditClipPostInput,
+  type JobSummary,
   MakeClipsInput,
+  PostClipYouTubeInput,
   PublishYouTubeInput,
   type SermonPublishing,
   TrimClipInput,
@@ -17,17 +19,18 @@ import { displayText } from "../clips/captions.ts";
 import type { TranscriberSource } from "../edit/transcriber.ts";
 import { error, json, readJson } from "../http.ts";
 import { enqueueReel, type MakeClipsPayload, wordsKey } from "../jobs/handlers/make-clips.ts";
-import type { YouTubeUploadPayload } from "../jobs/handlers/youtube-upload.ts";
+import type { ClipYouTubeUploadPayload, YouTubeUploadPayload } from "../jobs/handlers/youtube-upload.ts";
 import { enqueueOrRetry } from "../jobs/queue.ts";
 import { pendingSteps } from "../jobs/steps.ts";
 import { run } from "../media/ffmpeg.ts";
 import { type MediaStorage, sermonKey } from "../media/storage.ts";
-import { authorizeUrl, exchangeCode, myChannel, signState, verifyState, watchUrl, YOUTUBE_RECONNECT_MESSAGE, type YouTubeApi } from "../youtube/google.ts";
+import { watchUrl, YOUTUBE_RECONNECT_MESSAGE, type YouTubeApi } from "../youtube/google.ts";
 import { feedUrl, podcastJobKey } from "./podcast.ts";
 import { mediaPath, toJobSummary } from "./sermons.ts";
 
 export const makeClipsJobKey = (sermonId: string, revision: number) => `make_clips:${sermonId}:r${revision}`;
 export const youtubeJobKey = (sermonId: string, revision: number) => `youtube_upload:${sermonId}:r${revision}`;
+export const clipYouTubeJobKey = (clipId: string, captionRevision: number) => `clip_youtube_upload:${clipId}:c${captionRevision}`;
 
 export interface PublishingDeps {
   db: Db;
@@ -39,7 +42,8 @@ export interface PublishingDeps {
   podcastOwnerEmail?: string | null;
 }
 
-export function toClipSummary(c: Clip): ClipSummary {
+/** `youtubeJob`: the clip's latest Post to YouTube job, which only the sermon page's read looks up. */
+export function toClipSummary(c: Clip, youtubeJob: JobSummary | null = null): ClipSummary {
   const url = c.storageKey ? mediaPath(c.storageKey) : null;
   return {
     id: c.id,
@@ -57,6 +61,8 @@ export function toClipSummary(c: Clip): ClipSummary {
     lastError: c.lastError,
     framing: c.framing,
     cropX: c.cropX,
+    youtube: c.youtubeVideoId && !c.youtubeUploadUri ? { id: c.youtubeVideoId, url: watchUrl(c.youtubeVideoId), title: c.youtubeTitle ?? c.title } : null,
+    youtubeJob,
   };
 }
 
@@ -87,8 +93,20 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
     return j ? toJobSummary(j) : null;
   };
   const ytJob = await latest("youtube_upload");
+  // Each clip's latest Post to YouTube job: the newest per clip id wins.
+  const clipJobs = new Map<string, JobSummary>();
+  const clipJobRows = await db
+    .select()
+    .from(processingJobs)
+    .where(and(eq(processingJobs.sermonId, s.id), eq(processingJobs.kind, "clip_youtube_upload")))
+    .orderBy(asc(processingJobs.createdAt));
+  for (const j of clipJobRows) clipJobs.set(String(j.payload.clipId), toJobSummary(j));
   return {
-    clips: { transcriber: transcriber?.name ?? null, job: rev ? await jobByKey(db, makeClipsJobKey(s.id, rev)) : null, clips: clipRows.map(toClipSummary) },
+    clips: {
+      transcriber: transcriber?.name ?? null,
+      job: rev ? await jobByKey(db, makeClipsJobKey(s.id, rev)) : null,
+      clips: clipRows.map((c) => toClipSummary(c, clipJobs.get(c.id) ?? null)),
+    },
     youtube: {
       configured: deps.youtube != null,
       redirectUri: deps.youtube?.redirectUri ?? null,
@@ -99,6 +117,7 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
           ? { title: s.youtubeSuggestion.title, description: s.youtubeSuggestion.description, by: s.youtubeSuggestion.by }
           : null,
       needsReconnect: ytJob?.status === "failed" && (ytJob.lastError ?? "").includes(YOUTUBE_RECONNECT_MESSAGE),
+      problem: deps.youtube && !conn ? (settings?.youtubeConnectProblem ?? null) : null,
       video:
         s.youtubeVideoId && !s.youtubeUploadUri
           ? { id: s.youtubeVideoId, url: watchUrl(s.youtubeVideoId), title: s.youtubeTitle ?? s.title, privacy: "private" }
@@ -305,49 +324,6 @@ export async function editClipPost(db: Db, clipId: string, req: Request): Promis
 
 // ── YouTube ──
 
-/** `GET /api/youtube/connect?churchId&returnTo`: send the browser to Google's consent screen. */
-export async function youtubeConnect(deps: PublishingDeps, url: URL): Promise<Response> {
-  if (!deps.youtube) return error(409, "YouTube is not set up on this computer.");
-  const churchId = url.searchParams.get("churchId") ?? "";
-  const [church] = await deps.db.select({ id: churches.id }).from(churches).where(eq(churches.id, churchId));
-  if (!church) return error(404, "church not found");
-  const returnTo = url.searchParams.get("returnTo") ?? "/";
-  const state = await signState(deps.youtube, { churchId, returnTo: returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : "/", issuedAt: Date.now() });
-  return Response.redirect(authorizeUrl(deps.youtube, state), 302);
-}
-
-const back = (returnTo: string, params: Record<string, string>) =>
-  new Response(null, { status: 302, headers: { location: `${returnTo}${returnTo.includes("?") ? "&" : "?"}${new URLSearchParams(params)}` } });
-
-/** `GET /api/youtube/callback?code&state`: save the channel's tokens, then go back to the page. */
-export async function youtubeCallback(deps: PublishingDeps, url: URL): Promise<Response> {
-  if (!deps.youtube) return error(409, "YouTube is not set up on this computer.");
-  const state = await verifyState(deps.youtube, url.searchParams.get("state") ?? "");
-  if (!state) return error(400, "This sign-in link expired or was changed. Click Connect YouTube again.");
-  const denied = url.searchParams.get("error");
-  if (denied) return back(state.returnTo, { youtube: denied === "access_denied" ? "denied" : "error" });
-  const code = url.searchParams.get("code");
-  if (!code) return error(400, "Google sent no authorization code.");
-  try {
-    const tokens = await exchangeCode(deps.youtube, code);
-    if (!tokens.refreshToken) throw new Error("Google returned no refresh token");
-    const channel = await myChannel(deps.youtube, tokens.accessToken);
-    const values = {
-      channelId: channel.id,
-      channelTitle: channel.title,
-      refreshToken: tokens.refreshToken,
-      accessToken: tokens.accessToken,
-      accessTokenExpiresAt: tokens.expiresAt,
-      scope: tokens.scope,
-    };
-    await deps.db.insert(youtubeConnections).values({ churchId: state.churchId, ...values }).onConflictDoUpdate({ target: youtubeConnections.churchId, set: values });
-    return back(state.returnTo, { youtube: "connected" });
-  } catch (err) {
-    console.error("youtube callback", err);
-    return back(state.returnTo, { youtube: "error" });
-  }
-}
-
 /** `POST /api/sermons/:id/youtube`: the explicit Publish to YouTube click. Same edit twice → same upload. */
 export async function publishYouTube(deps: PublishingDeps, sermonId: string, req: Request): Promise<Response> {
   if (!deps.youtube) return error(409, "YouTube is not set up on this computer.");
@@ -364,6 +340,35 @@ export async function publishYouTube(deps: PublishingDeps, sermonId: string, req
     idempotencyKey: youtubeJobKey(sermonId, s.editRevision),
     payload: { ...payload },
     steps: pendingSteps("youtube_upload"),
+  });
+  return json({ job: toJobSummary(job) }, { status: created ? 202 : 200 });
+}
+
+/**
+ * `POST /api/clips/:id/youtube`: the Post to YouTube click on a clip's Post tab. Saves the title and description as
+ * the clip's post text, then queues the upload of this render. Same render twice → same upload.
+ */
+export async function postClipYouTube(deps: PublishingDeps, clipId: string, req: Request): Promise<Response> {
+  if (!deps.youtube) return error(409, "YouTube is not set up on this computer.");
+  const input = await readJson(req, PostClipYouTubeInput);
+  if (!input.ok) return input.response;
+  const { db } = deps;
+  const [row] = await db.select({ clip: clips, churchId: sermons.churchId }).from(clips).innerJoin(sermons, eq(sermons.id, clips.sermonId)).where(eq(clips.id, clipId));
+  if (!row) return error(404, "clip not found");
+  const { clip } = row;
+  if (clip.captionRevision !== input.data.captionRevision) return error(409, "The clip changed since this page loaded. Reload and try again.");
+  if (clip.status !== "ready" || !clip.storageKey) return error(409, "Wait for the clip to finish rendering, then post it.");
+  const [conn] = await db.select({ id: youtubeConnections.churchId }).from(youtubeConnections).where(eq(youtubeConnections.churchId, row.churchId));
+  if (!conn) return error(409, "Connect the church's YouTube channel first.");
+  const { title, description } = input.data;
+  await db.update(clips).set({ title, socialCaption: description.trim() || null }).where(eq(clips.id, clip.id));
+  const payload: ClipYouTubeUploadPayload = { clipId: clip.id, captionRevision: clip.captionRevision, title, description };
+  const { job, created } = await enqueueOrRetry(db, {
+    sermonId: clip.sermonId,
+    kind: "clip_youtube_upload",
+    idempotencyKey: clipYouTubeJobKey(clip.id, clip.captionRevision),
+    payload: { ...payload },
+    steps: pendingSteps("clip_youtube_upload"),
   });
   return json({ job: toJobSummary(job) }, { status: created ? 202 : 200 });
 }

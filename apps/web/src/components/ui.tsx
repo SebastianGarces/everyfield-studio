@@ -23,6 +23,12 @@ const ICONS = {
   library: "M5 4v16M10 4v16M15 4.5l4.5 15",
   loop: "M17 3l3 3-3 3M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3m16 -2v2a3 3 0 0 1-3 3H4",
   waveform: "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2",
+  plug: "M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0V8Zm6 9v4",
+  sliders: "M4 7h10m4 0h2M4 17h4m4 0h8M14 5v4M8 15v4",
+  mic: "M12 4a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3Zm-6.5 8a6.5 6.5 0 0 0 13 0M12 18.5V21",
+  camera: "M4 8.5A2.5 2.5 0 0 1 6.5 6h11A2.5 2.5 0 0 1 20 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-9ZM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm4.5-6.5h.01",
+  note: "M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm10-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+  external: "M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10",
 } as const;
 
 export type IconName = keyof typeof ICONS;

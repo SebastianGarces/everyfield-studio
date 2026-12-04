@@ -7,7 +7,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { aiUsage, churches, churchSettings, processingJobs, youtubeConnections } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
-import type { AiUsageSummary, ClipSummary, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
+import type { AiUsageSummary, ClipSummary, ConnectionsResponse, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,10 +30,14 @@ const tdb = await createTestDatabase();
 const hasFfmpeg = Bun.which("ffmpeg") !== null && Bun.which("ffprobe") !== null;
 const mediaDir = await mkdtemp(join(tmpdir(), "studio-publish-"));
 
-/** A fake of the three Google endpoints Studio calls, recording every request. */
+/**
+ * A fake of the Google endpoints Studio calls, recording every request. Each upload session keeps its own byte
+ * count; the first is `abc` (the sermon, video `vid-123`), later ones are `s2`, `s3`… (video `vid-s2`…).
+ * The authorization code `no-channel-code` signs in an account that has no YouTube channel.
+ */
 function fakeGoogle() {
   const calls: { method: string; path: string; body?: unknown; headers: Record<string, string> }[] = [];
-  let received = 0;
+  const sessions = new Map<string, number>();
   let interruptedOnce = false;
   let chunks = 0;
   let rejectToken = "";
@@ -45,22 +49,33 @@ function fakeGoogle() {
       if (url.pathname === "/token") {
         const form = new URLSearchParams(await req.text());
         calls.push({ method: "POST", path: "/token", body: Object.fromEntries(form), headers });
-        if (form.get("grant_type") === "authorization_code" && form.get("code") !== "good-code") return Response.json({ error: "invalid_grant" }, { status: 400 });
-        return Response.json({ access_token: `at-${calls.length}`, expires_in: 3600, refresh_token: "rt-1", scope: "youtube.upload youtube.readonly" });
+        const code = form.get("code");
+        if (form.get("grant_type") === "authorization_code" && code !== "good-code" && code !== "no-channel-code") return Response.json({ error: "invalid_grant" }, { status: 400 });
+        const accessToken = code === "no-channel-code" ? "at-nochannel" : `at-${calls.length}`;
+        return Response.json({ access_token: accessToken, expires_in: 3600, refresh_token: "rt-1", scope: "youtube.upload youtube.readonly" });
+      }
+      if (url.pathname === "/revoke") {
+        calls.push({ method: "POST", path: "/revoke", body: Object.fromEntries(new URLSearchParams(await req.text())), headers });
+        return new Response(null, { status: 200 });
       }
       if (url.pathname === "/youtube/v3/channels") {
         calls.push({ method: "GET", path: url.pathname + url.search, headers });
+        if (headers.authorization === "Bearer at-nochannel") return Response.json({ items: [] });
         return Response.json({ items: [{ id: "UC-vertical-test", snippet: { title: "Vertical Church (test)" } }] });
       }
       if (url.pathname === "/upload/youtube/v3/videos" && req.method === "POST") {
         const body = await req.json();
         calls.push({ method: "POST", path: url.pathname + url.search, body, headers });
-        return new Response(null, { status: 200, headers: { location: `${server.url}session/abc` } });
+        const name = sessions.size === 0 ? "abc" : `s${sessions.size + 1}`;
+        sessions.set(name, 0);
+        return new Response(null, { status: 200, headers: { location: `${server.url}session/${name}` } });
       }
-      if (url.pathname === "/session/abc" && req.method === "PUT") {
+      const session = /^\/session\/(\w+)$/.exec(url.pathname)?.[1];
+      if (session && sessions.has(session) && req.method === "PUT") {
         const range = req.headers.get("content-range") ?? "";
         const bytes = (await req.arrayBuffer()).byteLength;
         calls.push({ method: "PUT", path: url.pathname, headers });
+        let received = sessions.get(session)!;
         const kept = () => new Response(null, { status: 308, headers: received ? { range: `bytes=0-${received - 1}` } : {} });
         if (range.startsWith("bytes */")) return kept();
         // The access token "expires" mid-upload once: Studio must refresh it, not resend the same one.
@@ -72,12 +87,14 @@ function fakeGoogle() {
         if (chunks === 2 && !interruptedOnce) {
           interruptedOnce = true;
           received += Math.floor(bytes / 2);
+          sessions.set(session, received);
           rejectToken = headers.authorization!;
           return kept();
         }
         received += bytes;
+        sessions.set(session, received);
         if (received < Number(m[3])) return kept();
-        return Response.json({ id: "vid-123", status: { privacyStatus: "private" } }, { status: 201 });
+        return Response.json({ id: session === "abc" ? "vid-123" : `vid-${session}`, status: { privacyStatus: "private" } }, { status: 201 });
       }
       return new Response("not found", { status: 404 });
     },
@@ -90,9 +107,10 @@ function fakeGoogle() {
     tokenUrl: `${server.url}token`,
     apiBase: `${server.url}youtube/v3`,
     uploadUrl: `${server.url}upload/youtube/v3/videos`,
+    revokeUrl: `${server.url}revoke`,
     chunkBytes: 256 * 1024,
   };
-  return { api, calls, received: () => received, chunks: () => chunks, stop: () => server.stop(true) };
+  return { api, calls, received: (session = "abc") => sessions.get(session) ?? 0, chunks: () => chunks, stop: () => server.stop(true) };
 }
 
 /** Hears sentences every 0.4 s per word, starting 1 s into whatever it is given. */
@@ -312,6 +330,10 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const trimmedFile = await probe(storage.pathFor(decodeURIComponent(trimmed.url!.slice(7))));
       expect(trimmedFile.durationSeconds).toBeCloseTo(30, 0);
 
+      // A clip can't go to YouTube before the channel is connected.
+      const early = await send("POST", `/api/clips/${trimmed.id}/youtube`, { captionRevision: 2, title: "x", description: "" });
+      expect([early.status, ((await early.json()) as { error: string }).error]).toEqual([409, "Connect the church's YouTube channel first."]);
+
       // ── Criterion 5: YouTube ──
       const connect = await call(`/api/youtube/connect?churchId=${church!.id}&returnTo=${encodeURIComponent(`/sermons/${id}`)}`);
       expect(connect.status).toBe(302);
@@ -319,7 +341,9 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(consent.searchParams.get("access_type")).toBe("offline");
       expect(consent.searchParams.get("scope")).toContain("youtube.upload");
       const state = consent.searchParams.get("state")!;
-      expect((await call(`/api/youtube/callback?code=good-code&state=${encodeURIComponent(state)}x`)).status).toBe(400); // tampered
+      // A changed link records nothing (it can't be trusted to name the church) and lands on Connections.
+      const tampered = await call(`/api/youtube/callback?code=good-code&state=${encodeURIComponent(state)}x`);
+      expect([tampered.status, tampered.headers.get("location")]).toEqual([302, "/settings/connections?youtube=expired"]);
       const cb = await call(`/api/youtube/callback?code=good-code&state=${encodeURIComponent(state)}`);
       expect(cb.headers.get("location")).toBe(`/sermons/${id}?youtube=connected`);
       d = await detail(id);
@@ -349,6 +373,28 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload"))).toHaveLength(1);
       const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, church!.id));
       expect(conn!.refreshToken).toBe("rt-1");
+
+      // ── Connections 8: a clip's Post tab posts that render to YouTube as Private, with the edited title and description ──
+      const clipPost = { captionRevision: 2, title: "Not alone <short>", description: "You were never meant to carry this alone. #grace" };
+      expect((await send("POST", `/api/clips/${trimmed.id}/youtube`, { ...clipPost, captionRevision: 1 })).status).toBe(409); // an older render
+      expect((await send("POST", `/api/clips/${trimmed.id}/youtube`, clipPost)).status).toBe(202);
+      expect((await send("POST", `/api/clips/${trimmed.id}/youtube`, clipPost)).status).toBe(200); // double click: same job
+      expect(await work()).toBe(1);
+      const posted = (await detail(id)).publishing.clips.clips.find((c) => c.id === trimmed.id)!;
+      expect(posted).toMatchObject({
+        title: "Not alone short", // saved as the clip's post text too
+        socialCaption: clipPost.description,
+        youtube: { id: "vid-s2", url: "https://www.youtube.com/watch?v=vid-s2", title: "Not alone short" },
+        youtubeJob: { kind: "clip_youtube_upload", status: "succeeded" },
+      });
+      const clipStart = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload")).at(-1)!;
+      expect(clipStart.body).toMatchObject({ snippet: { title: "Not alone short", description: clipPost.description }, status: { privacyStatus: "private" } });
+      expect(google.received("s2")).toBe(Bun.file(storage.pathFor(decodeURIComponent(trimmed.url!.slice(7)))).size);
+      // Posting the same render again does not upload again; the sermon's own video is untouched.
+      await send("POST", `/api/clips/${trimmed.id}/youtube`, clipPost);
+      await work();
+      expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload"))).toHaveLength(2);
+      expect((await detail(id)).publishing.youtube.video?.id).toBe("vid-123");
 
       // ── Criterion 6: podcast ──
       expect((await send("POST", `/api/sermons/${id}/podcast`, { editRevision: d.editRevision })).status).toBe(202);
@@ -406,6 +452,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
 
       const kinds = (await db.select({ kind: processingJobs.kind }).from(processingJobs).where(eq(processingJobs.sermonId, id))).map((j) => j.kind);
       expect(kinds.filter((k) => k === "youtube_upload")).toHaveLength(1);
+      expect(kinds.filter((k) => k === "clip_youtube_upload")).toHaveLength(1);
       expect(kinds.filter((k) => k === "podcast_publish")).toHaveLength(1);
 
       // Renaming the show keeps the old feed and episode URLs working: a 301 to the new slug.
@@ -423,6 +470,53 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
     },
     240_000,
   );
+
+  test("AC:CONN-1 AC:CONN-2 AC:CONN-3 AC:CONN-4 AC:CONN-5 AC:CONN-7 Connections: not set up, not connected, cancelled and failed attempts, connected, disconnected", async () => {
+    const [church] = await db.insert(churches).values({ name: "Connections Church", slug: "connections-church" }).returning();
+    const churchId = church!.id;
+    const connections = async (a = app) => (await (await a(new Request(`${BASE}/api/churches/${churchId}/connections`))).json()) as ConnectionsResponse;
+    const podcast = { feedUrl: `${BASE}/podcast/connections-church/feed.xml`, ownerEmailMissing: false, reachable: true };
+
+    // Without Google sign-in credentials there is nothing to click: not set up, and connecting refuses.
+    const unset = createApp({ db, storage, publicBaseUrl: BASE, version: "test", youtube: null, podcastOwnerEmail: "media@example.org", transcriber });
+    expect(await connections(unset)).toEqual({ churchId, youtube: { status: "not_set_up" }, podcast });
+    expect((await unset(new Request(`${BASE}/api/youtube/connect?churchId=${churchId}&returnTo=/settings/connections`))).status).toBe(409);
+
+    expect((await connections()).youtube).toEqual({ status: "not_connected", problem: null });
+
+    // Start from a clip's Post tab; the pastor cancels on Google's screen: back to that clip, and the reason is kept.
+    const clipPage = "/sermons/00000000-0000-4000-8000-000000000001?clip=00000000-0000-4000-8000-000000000002&tab=post";
+    const consent = async (returnTo: string) => {
+      const res = await call(`/api/youtube/connect?churchId=${churchId}&returnTo=${encodeURIComponent(returnTo)}`);
+      expect(res.status).toBe(302);
+      return encodeURIComponent(new URL(res.headers.get("location")!).searchParams.get("state")!);
+    };
+    let back = await call(`/api/youtube/callback?error=access_denied&state=${await consent(clipPage)}`);
+    expect(back.headers.get("location")).toBe(`${clipPage}&youtube=cancelled`);
+    expect((await connections()).youtube).toEqual({ status: "not_connected", problem: "cancelled" });
+
+    // Try again from Connections with an account that has no channel: a plain reason, still not connected.
+    back = await call(`/api/youtube/callback?code=no-channel-code&state=${await consent("/settings/connections")}`);
+    expect(back.headers.get("location")).toBe("/settings/connections?youtube=no_channel");
+    expect((await connections()).youtube).toEqual({ status: "not_connected", problem: "no_channel" });
+
+    // Google refuses the code: failed.
+    back = await call(`/api/youtube/callback?code=bad-code&state=${await consent("/settings/connections")}`);
+    expect((await connections()).youtube).toEqual({ status: "not_connected", problem: "failed" });
+
+    // Try again and finish: connected with the channel's name, and the old failure is gone.
+    back = await call(`/api/youtube/callback?code=good-code&state=${await consent("/settings/connections")}`);
+    expect(back.headers.get("location")).toBe("/settings/connections?youtube=connected");
+    expect(await connections()).toEqual({ churchId, youtube: { status: "connected", channel: { id: "UC-vertical-test", title: "Vertical Church (test)" } }, podcast });
+
+    // Disconnect: Google is asked to forget the token, the tokens are deleted, and it reads Not connected. Twice is fine.
+    const revokes = google.calls.filter((c) => c.path === "/revoke").length;
+    expect((await call(`/api/churches/${churchId}/youtube`, { method: "DELETE" })).status).toBe(204);
+    expect((await call(`/api/churches/${churchId}/youtube`, { method: "DELETE" })).status).toBe(204);
+    expect(google.calls.filter((c) => c.path === "/revoke").map((c) => c.body).slice(revokes)).toEqual([{ token: "rt-1" }]);
+    expect(await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId))).toEqual([]);
+    expect((await connections()).youtube).toEqual({ status: "not_connected", problem: null });
+  });
 
   test("without speech-to-text, Make clips refuses plainly instead of making captionless clips", async () => {
     const plain = createApp({ db, storage, publicBaseUrl: BASE, version: "test", youtube: null, transcriber: async () => null });

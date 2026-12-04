@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { aiUsageQuery, publishPodcast, publishYouTube, sermonQuery, youtubeConnectHref } from "../lib/api";
 import { formatPreachedOn } from "../lib/format";
+import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
 import { JobLine } from "./ui";
 
 export const isRunning = (j: JobSummary | null) => j != null && (j.status === "queued" || j.status === "running");
@@ -68,7 +69,7 @@ export function Publishing({ s, youtubeNotice }: { s: SermonDetail; youtubeNotic
         <h2 id="publish-heading" className="sr-only">
           Publish
         </h2>
-        <p className="text-sm text-muted">Nothing goes to YouTube or the podcast feed until you click Publish.</p>
+        <p className="text-sm text-muted">Nothing goes to YouTube or the podcast feed until you click Post or Publish.</p>
         {busyEditing && <p className="mt-1 text-sm text-warn">Publishing waits until the new edit finishes.</p>}
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
@@ -76,6 +77,15 @@ export function Publishing({ s, youtubeNotice }: { s: SermonDetail; youtubeNotic
         <PodcastCard s={s} disabled={busyEditing} />
       </div>
     </section>
+  );
+}
+
+/** Google keeps uploads from an app it hasn't reviewed Private, so every post is Private for now. */
+export function PrivateNote() {
+  return (
+    <p className="text-xs text-muted" data-testid="posts-as-private">
+      Posts as <span className="font-medium text-ink">Private</span>. Only you can see it until you make it public on YouTube.
+    </p>
   );
 }
 
@@ -119,12 +129,6 @@ export function AiUsageCard({ s }: { s: SermonDetail }) {
   );
 }
 
-const YOUTUBE_NOTICE: Record<string, { text: string; tone: "ok" | "error" }> = {
-  connected: { text: "YouTube connected.", tone: "ok" },
-  denied: { text: "YouTube wasn't connected: access was not allowed.", tone: "error" },
-  error: { text: "YouTube couldn't be connected. Try again.", tone: "error" },
-};
-
 function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boolean; notice?: string }) {
   const yt = s.publishing.youtube;
   const refresh = useRefresh(s.id);
@@ -147,37 +151,18 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
   const publish = useMutation({ mutationFn: () => publishYouTube(s.id, { editRevision: s.editRevision, title, description }), onSettled: refresh });
   const running = isRunning(yt.job);
   const failed = yt.job?.status === "failed";
-  const shown = notice ? YOUTUBE_NOTICE[notice] : undefined;
+  const returnTo = `/sermons/${s.id}?tab=publish`;
 
   return (
     <Card id="youtube-card" title="YouTube" icon={<Badge className="bg-[oklch(0.6_0.22_27)]" />}>
-      {shown && <p className={shown.tone === "ok" ? "note-ok" : "note-danger"}>{shown.text}</p>}
-      {!yt.configured ? (
-        <div className="text-sm" data-testid="youtube-not-configured">
-          <p className="font-medium">YouTube isn't set up on this computer.</p>
-          <p className="mt-1 text-muted">
-            Add <code className="kbd">YOUTUBE_CLIENT_ID</code> and <code className="kbd">YOUTUBE_CLIENT_SECRET</code> from a Google Cloud OAuth
-            client to the environment, then restart Studio.
-          </p>
-          <button type="button" className="btn-secondary mt-3" disabled>
-            Connect YouTube
-          </button>
-        </div>
-      ) : !yt.channel ? (
-        <div className="text-sm">
-          <p className="text-muted">Connect the church's channel once. Studio can then upload sermons to it as Private videos.</p>
-          <a className="btn-primary mt-3" href={youtubeConnectHref(s.churchId, `/sermons/${s.id}`)} data-testid="youtube-connect">
-            Connect YouTube
-          </a>
-          <p className="mt-2 text-xs text-muted">
-            Google sends you back to <span className="break-all">{yt.redirectUri}</span>. It must be listed on the OAuth client.
-          </p>
-        </div>
+      {notice === "connected" && yt.channel && <p className="note-ok">YouTube connected.</p>}
+      {!yt.channel ? (
+        <YouTubeConnectPrompt youtube={{ ...yt, problem: yt.problem ?? problemFromNotice(notice) }} churchId={s.churchId} returnTo={returnTo} what="this sermon" />
       ) : (
         <>
           <p className="text-sm text-muted">
             Connected to <span className="font-medium text-ink">{yt.channel.title}</span> ·{" "}
-            <a className="underline" href={youtubeConnectHref(s.churchId, `/sermons/${s.id}`)} data-testid="youtube-reconnect">
+            <a className="underline" href={youtubeConnectHref(s.churchId, returnTo)} data-testid="youtube-reconnect">
               Reconnect
             </a>
           </p>
@@ -194,7 +179,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
           {failed && yt.job && yt.needsReconnect ? (
             <div className="note-danger" data-testid="youtube-needs-reconnect">
               <p>Google no longer accepts this YouTube connection. Connect again, then publish.</p>
-              <a className="btn-primary mt-2" href={youtubeConnectHref(s.churchId, `/sermons/${s.id}`)}>
+              <a className="btn-primary mt-2" href={youtubeConnectHref(s.churchId, returnTo)}>
                 Reconnect YouTube
               </a>
             </div>
@@ -243,13 +228,15 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
               </div>
               {suggestion && (
                 <p className="text-xs text-muted" data-testid="youtube-suggested">
-                  Title and description written by AI from the transcript. Check them and change anything before you publish.
+                  Title and description written by AI from the transcript. Check them and change anything before you post.
                 </p>
               )}
-              <button type="submit" className="btn-primary" disabled={disabled || publish.isPending || !title.trim()} data-testid="publish-youtube">
-                Publish to YouTube
-              </button>
-              <p className="text-xs text-muted">Uploads as Private. Google keeps videos from apps it hasn't reviewed Private.</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="submit" className="btn-primary" disabled={disabled || publish.isPending || !title.trim()} data-testid="publish-youtube">
+                  Post to YouTube
+                </button>
+                <PrivateNote />
+              </div>
             </form>
           )}
           <ErrorNote error={publish.error} />
@@ -286,8 +273,8 @@ function PodcastCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
       <p className="text-xs text-muted">Give this link to Spotify for Creators and Apple Podcasts Connect once. New episodes then show there on their own.</p>
       {pod.ownerEmailMissing && (
         <p className="note-warn" data-testid="podcast-owner-email-missing">
-          Set the owner email before submitting to Spotify. Spotify sends its ownership code to it. Add{" "}
-          <code className="kbd">STUDIO_PODCAST_OWNER_EMAIL</code> to the environment, then restart Studio.
+          Spotify emails a code to the show's owner to confirm it's yours, and no owner email is set yet. Ask whoever runs Studio to add one
+          before you add the show to Spotify.
         </p>
       )}
       {running && pod.job && <RunningJob job={pod.job} />}

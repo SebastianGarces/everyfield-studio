@@ -14,7 +14,7 @@ type SermonTab = "watch" | "review" | "publish" | "details";
 const SERMON_TABS: readonly SermonTab[] = ["watch", "review", "publish", "details"];
 
 interface SermonSearch {
-  /** `?youtube=connected|denied|error`: where Google's consent screen sent the pastor back. */
+  /** `?youtube=connected|cancelled|no_channel|failed`: how Google's sign-in sent the pastor back. */
   youtube?: string;
   /** What is on the stage: the sermon (default) or one clip, by id. */
   clip?: string;
@@ -60,7 +60,9 @@ function SermonPage() {
   function go(next: { clip?: string | null; tab?: string }) {
     navigate({
       search: (prev) => {
-        const out: SermonSearch = { ...prev, tab: next.tab };
+        // Google's `?youtube=` note is for the page it returned to: moving on drops it.
+        const { youtube: _note, ...rest } = prev;
+        const out: SermonSearch = { ...rest, tab: next.tab };
         if (next.clip !== undefined) out.clip = next.clip ?? undefined;
         if (!out.clip) delete out.clip;
         if (!out.tab) delete out.tab;
@@ -92,6 +94,7 @@ function SermonPage() {
               onTab={(tab) => go({ tab: tab === "watch" ? undefined : tab })}
               onStep={(dir) => go({ clip: clips[(clipIndex + dir + clips.length) % clips.length]!.id, tab: search.tab })}
               onRemoved={() => go({ clip: clips[clipIndex + 1]?.id ?? clips[clipIndex - 1]?.id ?? null, tab: undefined })}
+              youtubeNotice={search.youtube}
             />
           ) : (
             <SermonStage

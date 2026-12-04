@@ -1,12 +1,13 @@
 import { CLIP_RULES, CLIP_STEPS, type ClipSummary, type SermonDetail } from "@studio/shared";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { editCaptions, editClipPost, makeClips, removeClip } from "../lib/api";
+import { editCaptions, editClipPost, makeClips, postClipYouTube, removeClip } from "../lib/api";
 import { clipTools } from "../lib/clip-tools";
 import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
 import { PlaybackClock } from "./playback-clock";
-import { ErrorNote, Failure, isRunning, useRefresh } from "./publishing";
+import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
+import { ErrorNote, Failure, isRunning, PrivateNote, RunningJob, useRefresh } from "./publishing";
 import { Cover, Icon, JobProgress, Tabs } from "./ui";
 
 export type ClipTab = "watch" | "captions" | "trim" | "post";
@@ -191,12 +192,15 @@ export function ClipWorkspace({
   onTab,
   onStep,
   onRemoved,
+  youtubeNotice,
 }: {
   clip: ClipSummary;
   sermon: SermonDetail;
   index: number;
   count: number;
   tab: ClipTab;
+  /** `?youtube=` after Google's sign-in sent the pastor back to this clip. */
+  youtubeNotice?: string;
   onTab: (t: ClipTab) => void;
   onStep: (dir: -1 | 1) => void;
   onRemoved: () => void;
@@ -238,7 +242,7 @@ export function ClipWorkspace({
       {effective === "watch" && <ClipWatch clip={clip} index={index} sermonId={sermon.id} readOnly={readOnly} onTab={onTab} canEdit={canEdit} onRemoved={onRemoved} />}
       {effective === "captions" && <CaptionStudio key={`${clip.id}-${clip.captionRevision}`} clip={clip} sermon={sermon} onSaved={() => onTab("watch")} />}
       {effective === "trim" && <ClipTrimEditor key={`${clip.id}-${clip.captionRevision}`} clip={clip} sermon={sermon} onClose={() => onTab("watch")} />}
-      {effective === "post" && <PostEditor key={clip.id} clip={clip} sermonId={sermon.id} onSaved={() => onTab("watch")} />}
+      {effective === "post" && <PostEditor key={clip.id} clip={clip} sermon={sermon} youtubeNotice={youtubeNotice} onSaved={() => onTab("watch")} />}
     </div>
   );
 }
@@ -403,9 +407,13 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-/** The clip's title and social caption. Saving only stores the text: nothing re-renders, nothing is posted. */
-function PostEditor({ clip, sermonId, onSaved }: { clip: ClipSummary; sermonId: string; onSaved: () => void }) {
-  const refresh = useRefresh(sermonId);
+/**
+ * The clip's post: its title and description (the social caption). Save only stores the text. Post to YouTube
+ * saves it and posts this render as a Private video; before YouTube is connected the inline prompt takes its place.
+ */
+function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummary; sermon: SermonDetail; youtubeNotice?: string; onSaved: () => void }) {
+  const refresh = useRefresh(sermon.id);
+  const yt = sermon.publishing.youtube;
   const [title, setTitle] = useState(clip.title);
   const [caption, setCaption] = useState(clip.socialCaption ?? "");
   const changed = title.trim() !== clip.title || caption.trim() !== (clip.socialCaption ?? "");
@@ -414,6 +422,15 @@ function PostEditor({ clip, sermonId, onSaved }: { clip: ClipSummary; sermonId: 
     onSuccess: onSaved,
     onSettled: refresh,
   });
+  const post = useMutation({
+    mutationFn: () => postClipYouTube(clip.id, { captionRevision: clip.captionRevision, title, description: caption }),
+    onSettled: refresh,
+  });
+  const job = clip.youtubeJob;
+  // The job for an earlier render (a caption fix or trim since) is history, not this render's state.
+  const current = job && clip.youtube == null ? job : null;
+  const posting = isRunning(current) || post.isPending;
+  const ready = clip.status === "ready";
   return (
     <div className="grid gap-6 lg:grid-cols-[auto_minmax(0,1fr)]">
       <div className="relative mx-auto aspect-[9/16] h-[min(60vh,520px)] overflow-hidden rounded-2xl bg-black ring-1 ring-line">
@@ -433,7 +450,7 @@ function PostEditor({ clip, sermonId, onSaved }: { clip: ClipSummary; sermonId: 
       >
         <div>
           <h2 className="font-semibold">The post</h2>
-          <p className="mt-0.5 text-sm text-muted">What you paste into Instagram, TikTok or Shorts. Saving keeps the text here; nothing re-renders and nothing is posted.</p>
+          <p className="mt-0.5 text-sm text-muted">Written by AI from the sermon. Change anything before you post. The description is also what you paste into Instagram or TikTok.</p>
         </div>
         <div>
           <label htmlFor={`post-title-${clip.id}`} className="field-label">
@@ -444,15 +461,52 @@ function PostEditor({ clip, sermonId, onSaved }: { clip: ClipSummary; sermonId: 
         <div>
           <div className="flex items-baseline justify-between">
             <label htmlFor={`post-caption-${clip.id}`} className="field-label">
-              Caption for the post
+              Description
             </label>
             <span className="font-mono text-xs text-faint">{caption.length} / 2200</span>
           </div>
-          <textarea id={`post-caption-${clip.id}`} className="field-input" rows={8} value={caption} maxLength={2200} onChange={(e) => setCaption(e.target.value)} />
+          <textarea id={`post-caption-${clip.id}`} className="field-input" rows={7} value={caption} maxLength={2200} onChange={(e) => setCaption(e.target.value)} />
         </div>
+
+        <div className="space-y-3 border-t border-line pt-4" data-testid="clip-youtube">
+          {youtubeNotice === "connected" && yt.channel && <p className="note-ok">YouTube connected.</p>}
+          {!yt.channel ? (
+            <YouTubeConnectPrompt
+              youtube={{ ...yt, problem: yt.problem ?? problemFromNotice(youtubeNotice) }}
+              churchId={sermon.churchId}
+              returnTo={`/sermons/${sermon.id}?clip=${clip.id}&tab=post`}
+              what="this clip"
+            />
+          ) : clip.youtube ? (
+            <p className="note-ok" data-testid="clip-on-youtube">
+              On YouTube as <span className="font-medium">Private</span>:{" "}
+              <a href={clip.youtube.url} target="_blank" rel="noreferrer" className="font-medium underline">
+                {clip.youtube.title}
+              </a>
+            </p>
+          ) : (
+            <>
+              {isRunning(current) && current && <RunningJob job={current} />}
+              {current?.status === "failed" && <Failure job={current} retryLabel="Try again" busy={post.isPending} onRetry={() => post.mutate()} />}
+              {!isRunning(current) && current?.status !== "failed" && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="button" className="btn-primary" disabled={!ready || posting || !title.trim()} onClick={() => post.mutate()} data-testid="clip-post-youtube">
+                    <Icon name="send" className="size-3.5" />
+                    Post to YouTube
+                  </button>
+                  <PrivateNote />
+                </div>
+              )}
+              {!ready && <p className="text-xs text-muted">The clip is still rendering. You can post it when it's done.</p>}
+              <p className="text-xs text-faint">To {yt.channel.title}.</p>
+            </>
+          )}
+          <ErrorNote error={post.error} />
+        </div>
+
         <div className="flex gap-2">
-          <button type="submit" className="btn-primary" disabled={!changed || !title.trim() || save.isPending} data-testid="post-save">
-            {save.isPending ? "Saving…" : "Save"}
+          <button type="submit" className="btn-secondary" disabled={!changed || !title.trim() || save.isPending} data-testid="post-save">
+            {save.isPending ? "Saving…" : "Save text"}
           </button>
           <button type="button" className="btn-ghost" onClick={onSaved}>
             Cancel

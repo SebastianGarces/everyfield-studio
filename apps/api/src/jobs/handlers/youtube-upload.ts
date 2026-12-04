@@ -1,4 +1,4 @@
-import { type Db, sermons, youtubeConnections } from "@studio/db";
+import { clips, type Db, sermons, youtubeConnections } from "@studio/db";
 import { eq } from "drizzle-orm";
 import {
   GoogleError,
@@ -8,10 +8,11 @@ import {
   UPLOAD_CHUNK_BYTES,
   uploadStatus,
   type UploadProgress,
+  type VideoMetadata,
   type YouTubeApi,
 } from "../../youtube/google.ts";
 import { NonRetryableError } from "../errors.ts";
-import type { JobKindHandler } from "../types.ts";
+import type { JobContext, JobKindHandler } from "../types.ts";
 
 export interface YouTubeUploadPayload {
   editRevision: number;
@@ -65,9 +66,10 @@ export const youtubeUpload: JobKindHandler = {
   },
 };
 
-const upload: JobKindHandler["run"] = async (job, { db, storage, step, youtube, signal }) => {
+const upload: JobKindHandler["run"] = async (job, ctx) => {
+  const { db, storage, youtube } = ctx;
   const payload = job.payload as unknown as YouTubeUploadPayload;
-  if (!youtube) throw new NonRetryableError("YouTube is not set up on this computer (YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET).");
+  if (!youtube) throw new NonRetryableError(NOT_SET_UP);
   const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
   if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
   if (sermon.youtubeVideoId && sermon.youtubeEditRevision === payload.editRevision && !sermon.youtubeUploadUri) {
@@ -76,37 +78,121 @@ const upload: JobKindHandler["run"] = async (job, { db, storage, step, youtube, 
   if (sermon.editRevision !== payload.editRevision || !sermon.masterStorageKey || sermon.status !== "ready") {
     throw new NonRetryableError("The sermon was edited again after Publish was clicked. Publish again to send the new edit.");
   }
-
-  await step("upload", "running", "Connecting");
   const file = storage.file(sermon.masterStorageKey);
+  const videoId = await resumableUpload(ctx, youtube, {
+    churchId: sermon.churchId,
+    file,
+    meta: { title: payload.title, description: payload.description },
+    // A session left by an upload of an earlier edit is for a different file: start over.
+    savedSession: sermon.youtubeEditRevision === payload.editRevision ? sermon.youtubeUploadUri : null,
+    saveSession: async (uri) => {
+      await db.update(sermons).set({ youtubeUploadUri: uri, youtubeEditRevision: payload.editRevision, youtubeTitle: payload.title }).where(eq(sermons.id, sermon.id));
+    },
+  });
+  await db
+    .update(sermons)
+    .set({ youtubeVideoId: videoId, youtubeEditRevision: payload.editRevision, youtubeTitle: payload.title, youtubeUploadUri: null })
+    .where(eq(sermons.id, sermon.id));
+  await ctx.step("upload", "done", "Private on YouTube");
+  return { videoId, bytes: file.size };
+};
+
+const NOT_SET_UP = "YouTube is not set up on this computer (YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET).";
+
+export interface ClipYouTubeUploadPayload {
+  clipId: string;
+  /** The render being posted: a caption fix or a trim after the click makes a new render, which is not this one. */
+  captionRevision: number;
+  title: string;
+  description: string;
+}
+
+/**
+ * Post one rendered clip to the church's channel as a Private video. Same resumable upload and the same
+ * idempotency rules as the sermon: the session is saved on the clip first, and a finished post is never sent twice.
+ */
+export const clipYouTubeUpload: JobKindHandler = {
+  async run(job, ctx) {
+    try {
+      return await uploadClip(job, ctx);
+    } catch (err) {
+      failFast(err);
+    }
+  },
+};
+
+const uploadClip: JobKindHandler["run"] = async (job, ctx) => {
+  const { db, storage, youtube } = ctx;
+  const payload = job.payload as unknown as ClipYouTubeUploadPayload;
+  if (!youtube) throw new NonRetryableError(NOT_SET_UP);
+  const [row] = await db.select({ clip: clips, churchId: sermons.churchId }).from(clips).innerJoin(sermons, eq(sermons.id, clips.sermonId)).where(eq(clips.id, payload.clipId));
+  if (!row) throw new NonRetryableError("This clip was removed before it was posted.");
+  const { clip, churchId } = row;
+  if (clip.youtubeVideoId && clip.youtubeCaptionRevision === payload.captionRevision && !clip.youtubeUploadUri) {
+    return { videoId: clip.youtubeVideoId, reused: true };
+  }
+  if (clip.captionRevision !== payload.captionRevision || clip.status !== "ready" || !clip.storageKey) {
+    throw new NonRetryableError("The clip changed after Post to YouTube was clicked. Post again to send the new version.");
+  }
+  const file = storage.file(clip.storageKey);
+  const videoId = await resumableUpload(ctx, youtube, {
+    churchId,
+    file,
+    meta: { title: payload.title, description: payload.description },
+    savedSession: clip.youtubeCaptionRevision === payload.captionRevision ? clip.youtubeUploadUri : null,
+    saveSession: async (uri) => {
+      await db.update(clips).set({ youtubeUploadUri: uri, youtubeCaptionRevision: payload.captionRevision, youtubeTitle: payload.title }).where(eq(clips.id, clip.id));
+    },
+  });
+  await db
+    .update(clips)
+    .set({ youtubeVideoId: videoId, youtubeCaptionRevision: payload.captionRevision, youtubeTitle: payload.title, youtubeUploadUri: null })
+    .where(eq(clips.id, clip.id));
+  await ctx.step("upload", "done", "Private on YouTube");
+  return { videoId, bytes: file.size };
+};
+
+interface UploadTarget {
+  churchId: string;
+  file: Blob;
+  meta: VideoMetadata;
+  /** The session saved by an earlier attempt at this same file, if any. */
+  savedSession: string | null;
+  /** Save a new session before any bytes go out, so a crash resumes it instead of making a second video. */
+  saveSession: (uri: string) => Promise<void>;
+}
+
+/**
+ * Upload `file` with a resumable session sent in chunks, so the page shows progress and a dropped connection costs
+ * one chunk. Resumes `savedSession` when Google still has it. Returns the new video's id.
+ */
+async function resumableUpload({ db, step, signal }: JobContext, youtube: YouTubeApi, target: UploadTarget): Promise<string> {
+  await step("upload", "running", "Connecting");
+  const { file, churchId } = target;
   const size = file.size;
   const chunk = youtube.chunkBytes ?? UPLOAD_CHUNK_BYTES;
-  let token = await accessToken(db, youtube, sermon.churchId, { signal });
+  let token = await accessToken(db, youtube, churchId, { signal });
   /** Run a Google call; on a 401 refresh the token once and run it again. */
   const authed = async <T>(call: (t: string) => Promise<T>): Promise<T> => {
     try {
       return await call(token);
     } catch (err) {
       if (status(err) !== 401) throw err;
-      token = await accessToken(db, youtube, sermon.churchId, { force: true, signal });
+      token = await accessToken(db, youtube, churchId, { force: true, signal });
       return call(token);
     }
   };
 
   let progress: UploadProgress | null = null;
-  // A session left by an upload of an earlier edit is for a different file: start over.
-  let session = sermon.youtubeEditRevision === payload.editRevision ? sermon.youtubeUploadUri : null;
+  let session = target.savedSession;
   if (session) {
     const uri = session;
     progress = await authed((t) => uploadStatus(uri, t, size, signal));
     if ("gone" in progress) session = null;
   }
   if (!session) {
-    session = await authed((t) => startUpload(youtube, t, { title: payload.title, description: payload.description }, size, signal));
-    await db
-      .update(sermons)
-      .set({ youtubeUploadUri: session, youtubeEditRevision: payload.editRevision, youtubeTitle: payload.title })
-      .where(eq(sermons.id, sermon.id));
+    session = await authed((t) => startUpload(youtube, t, target.meta, size, signal));
+    await target.saveSession(session);
     progress = { done: false, nextByte: 0 };
   }
   const uri = session;
@@ -131,11 +217,5 @@ const upload: JobKindHandler["run"] = async (job, { db, storage, step, youtube, 
   }
   if (!progress || "gone" in progress) throw new Error("YouTube dropped the upload session; trying again starts a new one.");
   if (!progress.done) throw new Error("The upload did not finish; trying again resumes it.");
-
-  await db
-    .update(sermons)
-    .set({ youtubeVideoId: progress.videoId, youtubeEditRevision: payload.editRevision, youtubeTitle: payload.title, youtubeUploadUri: null })
-    .where(eq(sermons.id, sermon.id));
-  await step("upload", "done", "Private on YouTube");
-  return { videoId: progress.videoId, bytes: size };
-};
+  return progress.videoId;
+}
