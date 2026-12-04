@@ -37,8 +37,8 @@ with `STUDIO_DB_PORT` and `DATABASE_URL` in `.env`.
 ## Develop
 
 ```sh
-bun run dev              # API on http://localhost:3001 and web on http://localhost:3000
-bun run worker           # job worker: runs auto_edit, podcast_publish, reel_render, youtube_upload
+bun run dev              # API + job worker on http://localhost:3001, web on http://localhost:3000
+bun run worker           # a standalone job worker (extra capacity; `dev` already runs one)
 ```
 
 - `GET http://localhost:3001/health` returns 200 with `db.ok: true`, or 503 with the reason when Postgres is down.

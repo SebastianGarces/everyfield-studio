@@ -2,7 +2,7 @@ import type { HealthResponse, SermonStatus } from "@studio/shared";
 
 const SERMON_STATUS: Record<SermonStatus, { label: string; className: string }> = {
   uploaded: { label: "Uploaded", className: "bg-slate-100 text-slate-700" },
-  processing: { label: "Processing", className: "bg-amber-50 text-amber-800" },
+  processing: { label: "Editing", className: "bg-amber-50 text-amber-800" },
   ready: { label: "Ready", className: "bg-emerald-50 text-emerald-800" },
   failed: { label: "Failed", className: "bg-red-50 text-red-700" },
 };

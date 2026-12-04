@@ -1,11 +1,12 @@
 /**
- * End-to-end Slice 1 pipeline against a throwaway Postgres database and a temp media folder, using a
- * synthetic ffmpeg test pattern (never real footage). Skips when Postgres or ffmpeg is unavailable;
- * set STUDIO_REQUIRE_DB=1 to make a missing database fail instead.
+ * The Slice 1 edit pipeline end to end, against a throwaway Postgres database and a temp media folder, through
+ * the public HTTP routes and the real worker. Media is synthetic (ffmpeg lavfi, see fixtures.ts), never real
+ * footage. Skips when Postgres or ffmpeg is missing; STUDIO_REQUIRE_DB=1 makes a missing database fail.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { churches, churchSettings, processingJobs } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
+import { type JobSummary, type SermonDetail, SermonListResponse } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,8 +15,9 @@ import { createApp } from "../src/app.ts";
 import { handlers } from "../src/jobs/handlers/index.ts";
 import { claimNextJob, enqueueJob } from "../src/jobs/queue.ts";
 import { runOnce } from "../src/jobs/worker.ts";
-import { probe, run } from "../src/media/ffmpeg.ts";
+import { probe } from "../src/media/ffmpeg.ts";
 import { createLocalStorage } from "../src/media/storage.ts";
+import { makeBumpers, makeService, serviceLayout } from "./fixtures.ts";
 
 const tdb = await createTestDatabase();
 const hasFfmpeg = Bun.which("ffmpeg") !== null && Bun.which("ffprobe") !== null;
@@ -32,105 +34,128 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
   const storage = createLocalStorage(mediaDir, BASE);
   const app = createApp({ db, storage, publicBaseUrl: BASE, version: "test" });
   const call = (path: string, init?: RequestInit) => app(new Request(`${BASE}${path}`, init));
+  const post = (path: string, body: unknown) => call(path, { method: "POST", body: JSON.stringify(body) });
+  const upload = async (path: string) => {
+    const id = crypto.randomUUID();
+    const res = await call(`/api/uploads/${id}?name=${encodeURIComponent(path.split("/").at(-1)!)}`, { method: "PUT", body: Bun.file(path) });
+    expect(res.status).toBe(201);
+    return id;
+  };
+  const detail = async (id: string) => (await (await call(`/api/sermons/${id}`)).json()) as SermonDetail;
+  const work = async () => {
+    let n = 0;
+    while (await runOnce(db, storage, handlers, "test-worker")) n++;
+    return n;
+  };
 
-  test("/health is 200 with db ok against real Postgres", async () => {
-    const res = await call("/health");
-    expect(res.status).toBe(200);
-    expect(((await res.json()) as { db: { ok: boolean } }).db.ok).toBe(true);
-  });
-
-  test("enqueueing the same idempotency key twice yields one job", async () => {
+  test("INV-jobs: one idempotency key is one job, and two workers never claim the same job", async () => {
     const [church] = await db.insert(churches).values({ name: "Idem", slug: "idem" }).returning();
-    const created = await call("/api/sermons", { method: "POST", body: JSON.stringify({ churchId: church!.id, title: "Idem" }) });
-    const { id } = (await created.json()) as { id: string };
+    const fixture = join(mediaDir, "idem.mp4");
+    await makeService(fixture, serviceLayout({ songSeconds: 2, announcementSeconds: 1, segments: 1, segmentSeconds: 2, outroSeconds: 1 }), "320x180");
+    const rawUploadId = await upload(fixture);
+    const input = { churchId: church!.id, title: "Idem", rawUploadId };
+    const first = await post("/api/sermons", input);
+    const second = await post("/api/sermons", input); // a double-clicked Upload
+    expect([first.status, second.status]).toEqual([201, 200]);
+    const { id } = (await first.json()) as { id: string };
+    expect(((await second.json()) as { id: string }).id).toBe(id);
+
     const a = await enqueueJob(db, { sermonId: id, kind: "youtube_upload", idempotencyKey: `yt:${id}` });
     const b = await enqueueJob(db, { sermonId: id, kind: "youtube_upload", idempotencyKey: `yt:${id}` });
-    expect(a.created).toBe(true);
-    expect(b.created).toBe(false);
-    expect(b.job.id).toBe(a.job.id);
-
-    // Two workers racing for one job: exactly one wins.
+    expect([a.created, b.created, b.job.id === a.job.id]).toEqual([true, false, true]);
     const [w1, w2] = await Promise.all([claimNextJob(db, "w1"), claimNextJob(db, "w2")]);
     expect([w1, w2].filter(Boolean)).toHaveLength(1);
-
-    // Unwired YouTube fails with a named reason and is re-queued with backoff, not lost.
-    const job = (w1 ?? w2)!;
-    await db.update(processingJobs).set({ status: "queued" }).where(eq(processingJobs.id, job.id));
-    await runOnce(db, storage, handlers, "w1");
-    const [after] = await db.select().from(processingJobs).where(eq(processingJobs.id, job.id));
-    expect(after!.status).toBe("queued");
-    expect(after!.lastError).toContain("youtube_upload is not wired yet");
-    await db.delete(processingJobs).where(eq(processingJobs.id, job.id));
-  });
-
-  test("rejects invalid sermon input with 422", async () => {
-    const res = await call("/api/sermons", { method: "POST", body: JSON.stringify({ churchId: "nope", title: "" }) });
-    expect(res.status).toBe(422);
+    await db.delete(processingJobs).where(eq(processingJobs.id, a.job.id));
   });
 
   test.skipIf(!hasFfmpeg)(
-    "upload → auto edit → podcast RSS → 9:16 reel",
+    "AC:UPLOAD-1 AC:EDIT-2 AC:EDIT-3 AC:NUDGE-4 upload → edit → nudge → re-render, nothing published",
     async () => {
       const [church] = await db.insert(churches).values({ name: "Demo & Co", slug: "demo" }).returning();
-      await db.insert(churchSettings).values({ churchId: church!.id, podcastTitle: "Demo Sermons" });
+      await db.insert(churchSettings).values({ churchId: church!.id, podcastTitle: "Demo Sermons", youtubeChannelId: "UC-test" });
 
-      const created = await call("/api/sermons", {
-        method: "POST",
-        body: JSON.stringify({ churchId: church!.id, title: "Synthetic Sermon", preachedOn: "2026-12-06" }),
+      // A short raw service: song, announcements, song, a 3-part sermon with 2.5 s pauses, closing song.
+      const layout = serviceLayout({ songSeconds: 12, announcementSeconds: 5, segments: 3, segmentSeconds: 5, outroSeconds: 8 });
+      const raw = join(mediaDir, "service.mp4");
+      await makeService(raw, layout, "640x360");
+      const clips = await makeBumpers(mediaDir, { opening: 2, closing: 1.5 });
+
+      // AC:UPLOAD-1: no clips → the list says so; with clips → listed as uploaded with its length.
+      const bare = await post("/api/sermons", { churchId: church!.id, title: "No clips", rawUploadId: await upload(raw) });
+      expect(bare.status).toBe(201);
+      const created = await post("/api/sermons", {
+        churchId: church!.id,
+        title: "Synthetic Sermon",
+        preachedOn: "2026-12-06",
+        rawUploadId: await upload(raw),
+        openingUploadId: await upload(clips.opening),
+        closingUploadId: await upload(clips.closing),
       });
       expect(created.status).toBe(201);
-      const sermon = (await created.json()) as { id: string };
+      const { id } = (await created.json()) as { id: string };
+      const list = SermonListResponse.parse(await (await call(`/api/sermons?churchId=${church!.id}`)).json());
+      const row = list.sermons.find((s) => s.id === id)!;
+      expect(row).toMatchObject({ status: "uploaded", hasOpeningClip: true, hasClosingClip: true, durationSeconds: null });
+      expect(row.rawDurationSeconds).toBeCloseTo(layout.totalSeconds, 0);
+      expect(list.sermons.find((s) => s.title === "No clips")).toMatchObject({ hasOpeningClip: false, hasClosingClip: false });
 
-      const list = (await (await call(`/api/sermons?churchId=${church!.id}`)).json()) as { sermons: { id: string }[] };
-      expect(list.sermons.map((s) => s.id)).toEqual([sermon.id]);
+      // Uploading starts nothing; "Edit sermon" does. A double click gets the same job.
+      expect(await work()).toBe(0);
+      const edit = await post(`/api/sermons/${id}/edit`, { baseRevision: 0 });
+      const again = await post(`/api/sermons/${id}/edit`, { baseRevision: 0 });
+      expect([edit.status, again.status]).toEqual([202, 200]);
+      const job = ((await edit.json()) as { job: JobSummary }).job;
+      expect(((await again.json()) as { job: JobSummary }).job.id).toBe(job.id);
+      expect(job.steps.map((s) => s.status)).toEqual(Array(6).fill("pending"));
 
-      // Synthetic 4s 1280x720 test pattern with a tone.
-      const fixture = join(mediaDir, "fixture.mp4");
-      await run("ffmpeg", [
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=4",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", fixture,
-      ]);
-      const upload = await call(`/api/sermons/${sermon.id}/upload`, { method: "POST", body: Bun.file(fixture), headers: { "content-type": "video/mp4" } });
-      expect(upload.status).toBe(202);
+      expect(await work()).toBe(1); // only the edit: nothing is published (AC:NUDGE-4)
+      const d = await detail(id);
+      expect(d.status).toBe("ready");
+      expect(d.editJob!.steps.every((s) => s.status === "done")).toBe(true);
 
-      expect(await runOnce(db, storage, handlers, "w")).toBe(true); // auto_edit
-      expect(await runOnce(db, storage, handlers, "w")).toBe(true); // podcast_publish (enqueued by auto_edit)
-      expect(await runOnce(db, storage, handlers, "w")).toBe(false); // no YouTube channel configured → nothing else
+      // AC:EDIT-2: the songs and announcements are gone; the first and last sermon words are kept.
+      expect(d.boundaryMethod).toBe("audio");
+      expect(d.sermonStartSeconds!).toBeLessThanOrEqual(layout.sermonStartSeconds);
+      expect(d.sermonStartSeconds!).toBeGreaterThan(layout.sermonStartSeconds - 1.5); // inside the pause before it
+      expect(d.sermonEndSeconds!).toBeGreaterThanOrEqual(layout.sermonEndSeconds);
+      expect(d.sermonEndSeconds!).toBeLessThan(layout.sermonEndSeconds + 2); // inside the pause after it
 
-      const jobs = (await (await call(`/api/sermons/${sermon.id}/jobs`)).json()) as { jobs: { kind: string; status: string }[] };
-      expect(jobs.jobs.map((j) => `${j.kind}:${j.status}`).sort()).toEqual(["auto_edit:succeeded", "podcast_publish:succeeded"]);
-
-      const master = await probe(storage.pathFor(`churches/${church!.id}/sermons/${sermon.id}/master.mp4`));
-      expect(master.video).toEqual({ width: 1920, height: 1080 });
+      // AC:EDIT-3: both pauses shortened; clips first and last; audio present; length adds up.
+      const report = d.report!;
+      expect(report.pausesShortened).toBe(layout.sermonPauses);
+      const master = await probe(storage.pathFor(decodeURIComponent(d.masterUrl!.slice("/media/".length))));
       expect(master.hasAudio).toBe(true);
-      expect(master.durationSeconds).toBeGreaterThan(3.5);
+      expect(master.video).toMatchObject({ width: 640, height: 360 });
+      const sermonSeconds = report.sermonEndSeconds - report.sermonStartSeconds - report.pauseSecondsRemoved;
+      expect(master.durationSeconds).toBeCloseTo(2 + sermonSeconds + 1.5, 0);
+      expect(master.durationSeconds).toBeLessThan(layout.totalSeconds - 30);
 
-      const feed = await call("/podcast/demo/feed.xml");
-      expect(feed.headers.get("content-type")).toContain("application/rss+xml");
-      const xml = await feed.text();
-      expect(xml).toContain("<title>Synthetic Sermon</title>");
-      const enclosure = xml.match(/<enclosure url="([^"]+)"/)?.[1];
-      expect(enclosure).toBeDefined();
-      const audio = await call(new URL(enclosure!).pathname);
-      expect(audio.status).toBe(200);
-      expect((await audio.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+      // HTTP Range: the player can seek.
+      const ranged = await call(d.masterUrl!, { headers: { range: "bytes=100-199" } });
+      expect(ranged.status).toBe(206);
+      expect(ranged.headers.get("content-range")).toMatch(/^bytes 100-199\/\d+$/);
+      expect((await ranged.arrayBuffer()).byteLength).toBe(100);
 
-      const clip = await call(`/api/sermons/${sermon.id}/clips`, { method: "POST", body: JSON.stringify({ title: "Hook", startSeconds: 1, endSeconds: 3 }) });
-      expect(clip.status).toBe(202);
-      const tooLong = await call(`/api/sermons/${sermon.id}/clips`, { method: "POST", body: JSON.stringify({ title: "x", startSeconds: 1, endSeconds: 60 }) });
-      expect(tooLong.status).toBe(422);
+      // AC:NUDGE-4: start 1 s later, end 1 s earlier (into speech) → the re-render reuses the analysis and is
+      // 2 s shorter. (Moving an end outward into silence adds little: long pauses are still shortened.)
+      const nudged = await post(`/api/sermons/${id}/edit`, {
+        baseRevision: d.editRevision,
+        startSeconds: d.sermonStartSeconds! + 1,
+        endSeconds: d.sermonEndSeconds! - 1,
+      });
+      expect(nudged.status).toBe(202);
+      expect(await work()).toBe(1);
+      const n = await detail(id);
+      expect(n.editJob!.steps.filter((s) => s.status === "skipped").map((s) => s.key)).toEqual(["extract_audio", "analyze_audio", "detect_sermon"]);
+      expect(n.boundaryMethod).toBe("manual");
+      expect(n.detectedStartSeconds).toBe(d.sermonStartSeconds);
+      expect(report.outputDurationSeconds - n.report!.outputDurationSeconds).toBeCloseTo(2, 0);
+      expect(n.masterUrl).not.toBe(d.masterUrl);
+      expect((await call(d.masterUrl!)).status).toBe(404); // the old render is cleaned up
 
-      expect(await runOnce(db, storage, handlers, "w")).toBe(true); // reel_render
-      const { clipId } = (await clip.json()) as { clipId: string };
-      const reelKey = `churches/${church!.id}/sermons/${sermon.id}/reels/${clipId}.mp4`;
-      const reel = await probe(storage.pathFor(reelKey));
-      expect(reel.video).toEqual({ width: 1080, height: 1920 });
-      expect(reel.durationSeconds).toBeGreaterThan(1.8);
-      expect(reel.durationSeconds).toBeLessThan(2.3);
-      const download = await call(`/media/${reelKey}`);
-      expect(download.headers.get("content-disposition")).toContain("attachment");
+      const jobs = (await (await call(`/api/sermons/${id}/jobs`)).json()) as { jobs: JobSummary[] };
+      expect(jobs.jobs.map((j) => j.kind)).toEqual(["auto_edit", "auto_edit"]);
     },
-    60_000,
+    120_000,
   );
 });

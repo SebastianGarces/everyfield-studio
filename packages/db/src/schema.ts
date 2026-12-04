@@ -1,6 +1,9 @@
 import { BUMPER_POSITIONS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES } from "@studio/shared";
 import { sql } from "drizzle-orm";
+import type { EditReport, JobStep, TimelineRegion } from "@studio/shared";
 import {
+  bigint,
+  boolean,
   check,
   date,
   doublePrecision,
@@ -49,9 +52,11 @@ export const bumpers = pgTable(
     name: text("name").notNull(),
     storageKey: text("storage_key").notNull(),
     durationSeconds: doublePrecision("duration_seconds"),
+    /** Logo animations often have no audio track; the render adds silence for them. */
+    hasAudio: boolean("has_audio").notNull().default(true),
     createdAt: createdAt(),
   },
-  (t) => [index("bumpers_church_idx").on(t.churchId)],
+  (t) => [index("bumpers_church_idx").on(t.churchId), uniqueIndex("bumpers_storage_key_idx").on(t.storageKey)],
 );
 
 /** One row per church: publishing defaults and podcast feed metadata. */
@@ -88,6 +93,24 @@ export const sermons = pgTable(
     openingBumperId: uuid("opening_bumper_id").references(() => bumpers.id, { onDelete: "set null" }),
     closingBumperId: uuid("closing_bumper_id").references(() => bumpers.id, { onDelete: "set null" }),
     rawStorageKey: text("raw_storage_key"),
+    rawBytes: bigint("raw_bytes", { mode: "number" }),
+    rawDurationSeconds: doublePrecision("raw_duration_seconds"),
+    /**
+     * Bumped each time an edit is started. A job carries the revision it renders; a job whose revision is
+     * no longer current is superseded and never overwrites a newer result.
+     */
+    editRevision: integer("edit_revision").notNull().default(0),
+    /** Where the sermon sits in the raw recording (seconds). What the next render uses; nudges change these. */
+    sermonStartSeconds: doublePrecision("sermon_start_seconds"),
+    sermonEndSeconds: doublePrecision("sermon_end_seconds"),
+    /** What detection found, kept so the UI can show how far a nudge moved it. */
+    detectedStartSeconds: doublePrecision("detected_start_seconds"),
+    detectedEndSeconds: doublePrecision("detected_end_seconds"),
+    boundaryMethod: text("boundary_method").$type<EditReport["boundaryMethod"]>(),
+    /** Stored analysis of the raw audio (speech/music/silence), reused by re-renders after a nudge. */
+    analysisStorageKey: text("analysis_storage_key"),
+    timeline: jsonb("timeline").$type<TimelineRegion[]>(),
+    editReport: jsonb("edit_report").$type<EditReport>(),
     masterStorageKey: text("master_storage_key"),
     audioStorageKey: text("audio_storage_key"),
     audioBytes: integer("audio_bytes"),
@@ -97,7 +120,11 @@ export const sermons = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [index("sermons_church_created_idx").on(t.churchId, t.createdAt)],
+  (t) => [
+    index("sermons_church_created_idx").on(t.churchId, t.createdAt),
+    // One sermon per raw upload: creating a sermon twice from the same upload returns the first.
+    uniqueIndex("sermons_raw_storage_key_idx").on(t.rawStorageKey),
+  ],
 );
 
 /** A 9:16 vertical reel cut from a sermon's master edit. */
@@ -139,6 +166,8 @@ export const processingJobs = pgTable(
     idempotencyKey: text("idempotency_key").notNull(),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
     result: jsonb("result").$type<Record<string, unknown>>(),
+    /** Live step status for the UI, written as the handler goes. */
+    steps: jsonb("steps").$type<JobStep[]>().notNull().default([]),
     attempts: integer("attempts").notNull().default(0),
     maxAttempts: integer("max_attempts").notNull().default(3),
     runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),

@@ -1,14 +1,24 @@
 import type { Db, ProcessingJob } from "@studio/db";
-import type { JobKind } from "@studio/shared";
+import type { EditStepKey, JobKind, StepStatus } from "@studio/shared";
 import type { MediaStorage } from "../media/storage.ts";
 
 export interface JobContext {
   db: Db;
   storage: MediaStorage;
   log: (message: string, fields?: Record<string, unknown>) => void;
+  /** Record a step's status on the job row (the UI polls it). Progress-only updates are throttled. */
+  step: (key: EditStepKey, status: StepStatus, detail?: string | null) => Promise<void>;
 }
 
 /** A handler does the work and returns a JSON result stored on the job row. Throw to fail/retry. */
 export type JobHandler = (job: ProcessingJob, ctx: JobContext) => Promise<Record<string, unknown>>;
 
-export type JobHandlers = Record<JobKind, JobHandler>;
+/** Runs once a job has failed for good (no attempts left), e.g. to mark its sermon failed. */
+export type JobFailureHook = (job: ProcessingJob, ctx: JobContext, error: string) => Promise<void>;
+
+export interface JobKindHandler {
+  run: JobHandler;
+  onFailed?: JobFailureHook;
+}
+
+export type JobHandlers = Record<JobKind, JobKindHandler>;

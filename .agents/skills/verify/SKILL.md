@@ -22,9 +22,9 @@ Keep this table the only place these commands are listed:
 | Unit and integration tests | `bun test` (focused: `bun test <files or pattern>`) |
 | Full local check | `bun run db:up && bun run check` (typecheck, `STUDIO_REQUIRE_DB=1 bun test`, production build) |
 | Database up / migrate / seed | `bun run db:up`, `bun run db:migrate`, `bun run db:seed` (down: `bun run db:down`) |
-| Dev server | `bun run dev` (API on :3001 and web on :3000; `dev:api` / `dev:web` for one) |
+| Dev server | `bun run dev` (API + job worker on :3001, web on :3000 proxying `/api` and `/media`; `dev:api` / `dev:web` for one) |
 | Production build and start | `bun run build`, then `bun run start` |
-| Job worker (transcode, transcript, clip, publish) | `bun run worker` |
+| Standalone job worker (extra capacity; `dev` and `start` already run one) | `bun run worker` |
 
 While you work, run only focused tests for the files you change (`bun test <files>`). Before handing off, run the full
 check. If the full check runs everything when in doubt, let it.

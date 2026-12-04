@@ -1,22 +1,44 @@
-import type { Db } from "@studio/db";
+import { type Db, processingJobs } from "@studio/db";
+import { and, eq } from "drizzle-orm";
 import type { MediaStorage } from "../media/storage.ts";
 import { claimNextJob, completeJob, failJob } from "./queue.ts";
+import { stepTracker } from "./steps.ts";
 import type { JobContext, JobHandlers } from "./types.ts";
+
+/** How often a running job refreshes its claim, and when a silent claim counts as abandoned. */
+export const HEARTBEAT_MS = 20_000;
+export const STALE_AFTER_SECONDS = 120;
 
 /** Claim and run one job. Returns false when the queue is empty. */
 export async function runOnce(db: Db, storage: MediaStorage, handlers: JobHandlers, workerId: string): Promise<boolean> {
-  const job = await claimNextJob(db, workerId);
+  const job = await claimNextJob(db, workerId, STALE_AFTER_SECONDS);
   if (!job) return false;
   const log: JobContext["log"] = (message, fields) =>
     console.log(JSON.stringify({ at: new Date().toISOString(), worker: workerId, job: job.id, kind: job.kind, message, ...fields }));
+  const step = stepTracker(db, job, workerId);
+  const ctx: JobContext = { db, storage, log, step };
   log("claimed", { attempt: job.attempts });
+
+  const heartbeat = setInterval(() => {
+    db.update(processingJobs)
+      .set({ lockedAt: new Date() })
+      .where(and(eq(processingJobs.id, job.id), eq(processingJobs.lockedBy, workerId)))
+      .catch((err) => log("heartbeat failed", { error: String(err) }));
+  }, HEARTBEAT_MS);
   try {
-    const result = await handlers[job.kind](job, { db, storage, log });
+    const result = await handlers[job.kind].run(job, ctx);
     await completeJob(db, job, result);
-    log("succeeded");
+    log("succeeded", result);
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // Show where it broke: the step that was running is marked failed.
+    const running = step.steps.find((s) => s.status === "running");
+    if (running) await step(running.key, "failed", message).catch(() => {});
     const outcome = await failJob(db, job, err);
-    log(outcome, { error: err instanceof Error ? err.message : String(err) });
+    log(outcome, { error: message });
+    if (outcome === "failed") await handlers[job.kind].onFailed?.(job, ctx, message);
+  } finally {
+    clearInterval(heartbeat);
   }
   return true;
 }
@@ -34,6 +56,6 @@ export async function runWorker(opts: {
       console.error("worker loop error", err);
       return false;
     });
-    if (!worked) await new Promise((r) => setTimeout(r, opts.pollMs ?? 1000));
+    if (!worked) await Bun.sleep(opts.pollMs ?? 1000);
   }
 }

@@ -13,3 +13,18 @@ html {
   color-scheme: light;
   -webkit-font-smoothing: antialiased;
 }
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-brand px-3.5 py-2 text-sm font-medium text-white shadow-sm transition-[background-color,scale] hover:bg-brand/90 active:scale-[0.96] disabled:cursor-not-allowed disabled:bg-brand/50 disabled:active:scale-100;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-line bg-white px-3 py-1.5 text-sm font-medium text-ink transition-[background-color,scale] hover:bg-canvas active:scale-[0.96] disabled:cursor-not-allowed disabled:text-muted disabled:active:scale-100;
+  }
+  .field-label {
+    @apply block text-sm font-medium;
+  }
+  .field-input {
+    @apply mt-1 block w-full rounded-lg border border-line bg-white px-3 py-2 text-sm shadow-xs focus-visible:outline-2 focus-visible:outline-brand;
+  }
+}

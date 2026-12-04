@@ -1,4 +1,4 @@
-import { type Db, type NewProcessingJob, type ProcessingJob, processingJobs } from "@studio/db";
+import { type Db, type DbTx, type NewProcessingJob, type ProcessingJob, processingJobs } from "@studio/db";
 import type { JobKind } from "@studio/shared";
 import { and, eq, sql } from "drizzle-orm";
 
@@ -10,9 +10,10 @@ export interface EnqueueInput {
   idempotencyKey: string;
   payload?: Record<string, unknown>;
   maxAttempts?: number;
+  steps?: NewProcessingJob["steps"];
 }
 
-export async function enqueueJob(db: Db, input: EnqueueInput): Promise<{ job: ProcessingJob; created: boolean }> {
+export async function enqueueJob(db: Db | DbTx, input: EnqueueInput): Promise<{ job: ProcessingJob; created: boolean }> {
   const values: NewProcessingJob = {
     sermonId: input.sermonId,
     clipId: input.clipId ?? null,
@@ -20,6 +21,7 @@ export async function enqueueJob(db: Db, input: EnqueueInput): Promise<{ job: Pr
     idempotencyKey: input.idempotencyKey,
     payload: input.payload ?? {},
     maxAttempts: input.maxAttempts ?? 3,
+    steps: input.steps ?? [],
   };
   const [inserted] = await db.insert(processingJobs).values(values).onConflictDoNothing({ target: processingJobs.idempotencyKey }).returning();
   if (inserted) return { job: inserted, created: true };
@@ -68,7 +70,7 @@ export async function failJob(db: Db, job: ProcessingJob, err: unknown, now: Dat
     .update(processingJobs)
     .set(
       retry
-        ? { status: "queued", lastError: message, lockedBy: null, lockedAt: null, runAfter: new Date(now.getTime() + backoffSeconds * 1000) }
+        ? { status: "queued" as const, lastError: message, lockedBy: null, lockedAt: null, runAfter: new Date(now.getTime() + backoffSeconds * 1000) }
         : { status: "failed", lastError: message, lockedBy: null, lockedAt: null, finishedAt: now },
     )
     .where(and(eq(processingJobs.id, job.id), eq(processingJobs.status, "running")));
