@@ -5,6 +5,7 @@ import { editCaptions, editClipPost, makeClips, removeClip } from "../lib/api";
 import { clipTools } from "../lib/clip-tools";
 import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
+import { PlaybackClock } from "./playback-clock";
 import { ErrorNote, Failure, isRunning, useRefresh } from "./publishing";
 import { Cover, Icon, JobProgress, Tabs } from "./ui";
 
@@ -564,9 +565,7 @@ export function CaptionStudio({ clip, sermon, onSaved }: { clip: ClipSummary; se
           <button type="button" className="grid size-10 place-items-center rounded-full bg-cream text-canvas transition-transform duration-150 active:scale-95" onClick={togglePlay} aria-label={playing ? "Pause" : "Play"} data-testid="captions-play">
             <Icon name={playing ? "pause" : "play"} className={`size-4 ${playing ? "" : "translate-x-px"}`} />
           </button>
-          <span className="font-mono text-sm tabular-nums">
-            {formatTimestamp(Math.max(0, rel))} <span className="text-faint">/ {formatTimestamp(length)}</span>
-          </span>
+          <PlaybackClock seconds={rel} total={length} />
         </div>
         {/* The caption timeline: one block per line across the clip. */}
         <div className="relative h-8 w-full overflow-hidden rounded-lg bg-white/[0.05] ring-1 ring-line ring-inset" data-testid="caption-strip">

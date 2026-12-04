@@ -26,6 +26,20 @@ export function formatTimestamp(seconds: number | null): string {
   return frac ? `${base}.${frac}` : base;
 }
 
+/** A playback clock's parts, always to the tenth, so the readout never changes width as it ticks. */
+export function clockParts(seconds: number, hours = false): { h: number; m: number; s: number; t: number } {
+  const tenths = Math.round(Math.max(0, Number.isFinite(seconds) ? seconds : 0) * 10);
+  const whole = Math.floor(tenths / 10);
+  return { h: hours ? Math.floor(whole / 3600) : 0, m: hours ? Math.floor((whole % 3600) / 60) : Math.floor(whole / 60), s: whole % 60, t: tenths % 10 };
+}
+
+/** `m:ss.t` (or `h:mm:ss.t`): like formatTimestamp, but the tenth is always shown. */
+export function formatClock(seconds: number, hours = false): string {
+  const { h, m, s, t } = clockParts(seconds, hours);
+  const ss = String(s).padStart(2, "0");
+  return hours ? `${h}:${String(m).padStart(2, "0")}:${ss}.${t}` : `${m}:${ss}.${t}`;
+}
+
 /** Parse `ss`, `m:ss` or `h:mm:ss` (decimals allowed in the seconds). Null when it isn't a time. */
 export function parseTimestamp(text: string): number | null {
   const parts = text.trim().split(":");
