@@ -52,9 +52,12 @@ Load the skill that matches the work before starting it.
 | Touching roles, memberships or access checks | `formal-permissions` |
 | Changing a file named in a `formal-*/map.json` | `maintain-formal-verification` |
 | Creating a new formal model for a subsystem | `create-formal-verification-skill` |
-| Building or reviewing UI | `better-ui`, `better-layout`, `better-typography`, `better-colors`, `better-accessibility`; then `beautiful-ui-check` |
+| Building or reviewing UI | `better-ui`, `better-layout`, `better-typography`, `better-colors`, `better-accessibility`; then `beautiful-ui-check`. The dark theme and its tokens: `design/redesign.md` |
 | A holistic interface review (when asked) | `better-interface` |
 | Choosing a frontend library | `pick-ui-library` |
+| Animating, or reviewing motion (Emil Kowalski's skills, vendored: `.agents/skills/EMIL-SKILLS.md`) | `emil-design-eng`, `animate`, `choreograph`, `gestures`, `review-animations`, `animation-performance` |
+| Exploring several directions for one piece of UI | `prototype` |
+| Stress-testing a screen with worst-case data, or fixing layout shift | `break-ui`, `fix-layout-shift` |
 | React or TanStack performance work | `vercel-react-best-practices` |
 | Writing user-facing copy | `better-writing` |
 | Public legal or privacy text | `policy-writing` |
