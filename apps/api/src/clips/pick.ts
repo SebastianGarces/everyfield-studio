@@ -81,6 +81,13 @@ const BACK_REFERENCES = new Set(["it", "this", "that", "these", "those", "he", "
 /** Openers that speak to the listener or make a claim: what a hook usually sounds like. */
 const STRONG_OPENERS = new Set(["you", "your", "god", "jesus", "what", "why", "how", "if", "when", "here's", "never", "every", "don't", "some", "the", "we", "i", "listen", "imagine", "church"]);
 const FILLERS = new Set(["um", "uh", "umm", "uhh", "er"]);
+/**
+ * Words a church never wants burned into a clip. Speech-to-text makes them out of names: "Micah the Moreshite"
+ * came out as "the more shite" (Nov 29 service). A window with one is never picked; the pastor can still fix the
+ * caption and keep that moment by hand. Only unambiguous words: "ass", "hell" and "damn" are in the Bible.
+ */
+const PROFANE = new Set(["shit", "shite", "shits", "shitty", "bullshit", "fuck", "fucking", "fucked", "fucker", "motherfucker", "bitch", "asshole", "cunt"]);
+const hasProfanity = (words: Word[]) => words.some((w) => PROFANE.has(norm(w.text)));
 
 export interface PickOptions {
   /** Only words inside this range of the master are used (the sermon, not the opening/closing clips). */
@@ -163,11 +170,14 @@ export function candidates(words: Word[], opts: PickOptions = {}): Candidate[] {
   const max = opts.maxSeconds ?? CLIP_RULES.maxSeconds;
   const usable = words.filter((w) => w.startSeconds >= lo && w.endSeconds <= hi && w.text.trim()).sort((a, b) => a.startSeconds - b.startSeconds);
   const sentences = toSentences(usable, opts.maxSentenceSeconds);
+  const profane = sentences.map((s) => hasProfanity(s.words));
   const out: Candidate[] = [];
   for (let i = 0; i < sentences.length; i++) {
     const prevEnd = i > 0 ? sentences[i - 1]!.endSeconds : null;
     const start = Math.max(lo, sentences[i]!.startSeconds - LEAD_IN, prevEnd ?? -Infinity);
     for (let j = i; j < sentences.length; j++) {
+      // Every longer window from i holds this sentence too.
+      if (profane[j]) break;
       const nextStart = sentences[j + 1]?.startSeconds ?? null;
       const end = Math.min(hi, sentences[j]!.endSeconds + TAIL, nextStart != null ? nextStart - 0.05 : Infinity);
       const length = end - start;

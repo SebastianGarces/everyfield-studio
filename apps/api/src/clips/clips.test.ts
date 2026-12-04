@@ -46,6 +46,15 @@ describe("clip picking", () => {
     for (const c of clips) expect(c.openingLine).not.toMatch(/^and /i);
   });
 
+  test("never picks a moment whose captions would show a misheard swear word", () => {
+    // whisper heard "Micah the Moreshite" as "the more shite" in a real sermon (Nov 29).
+    const strong = ["What does God want from you?", "He has told you what is good, to act justly and love mercy."];
+    const words = speak([...filler(4), ...strong, "The word of the Lord came to Micah, the more shite,", ...filler(14), ...strong, ...filler(14)]);
+    const clips = pickClips(words);
+    expect(clips.length).toBeGreaterThan(0);
+    for (const c of clips) expect(c.words.map((w) => w.text.toLowerCase()).join(" ")).not.toContain("shite");
+  });
+
   test("stays inside the sermon (not the opening or closing clip) and returns none when speech is too short", () => {
     const words = speak(filler(40), 0.6, 10);
     for (const c of pickClips(words, { withinStartSeconds: 20, withinEndSeconds: 100 })) {
