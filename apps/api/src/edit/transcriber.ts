@@ -39,8 +39,8 @@ export interface Transcriber {
 export const STYLE_PROMPT = "Good morning, everyone. Let's open God's Word together.";
 
 /**
- * whisper.cpp (`brew install whisper-cpp`). Enabled when `whisper-cli` is on PATH and `STUDIO_WHISPER_MODEL`
- * points at a ggml model file, e.g. `ggml-small.en.bin`.
+ * whisper.cpp (`brew install whisper-cpp`). Enabled when `whisper-cli` is on PATH and a ggml model is found
+ * (see `whisperModelPath`), e.g. `ggml-small.en.bin`.
  */
 export function whisperCpp(bin: string, model: string): Transcriber {
   return {
@@ -90,11 +90,45 @@ export function parseWhisperCppJson(json: unknown, offsetSeconds: number): Trans
 /** Finds the transcriber to use; injected so tests can supply one. */
 export type TranscriberSource = () => Promise<Transcriber | null>;
 
+/** Model files the default folder is searched for, best first (small.en is more accurate, base.en is faster). */
+export const DEFAULT_WHISPER_MODELS = ["ggml-small.en.bin", "ggml-base.en.bin", "ggml-small.bin", "ggml-base.bin"];
+
+/**
+ * The ggml model to use: `STUDIO_WHISPER_MODEL` (a leading `~` is the home folder), else the first of
+ * DEFAULT_WHISPER_MODELS in `~/models/whisper`. The default keeps speech-to-text working when the app is
+ * restarted from a shell that never exported the variable. Not under `bun test` unless set, so tests never run
+ * a real model by accident.
+ */
+export async function whisperModelPath(env: Record<string, string | undefined> = process.env): Promise<string | null> {
+  const home = env.HOME;
+  const configured = env.STUDIO_WHISPER_MODEL?.trim();
+  if (configured) {
+    const path = home && (configured === "~" || configured.startsWith("~/")) ? join(home, configured.slice(1)) : configured;
+    return (await Bun.file(path).exists()) ? path : null;
+  }
+  if (env.NODE_ENV === "test" || !home) return null;
+  for (const name of DEFAULT_WHISPER_MODELS) {
+    const path = join(home, "models", "whisper", name);
+    if (await Bun.file(path).exists()) return path;
+  }
+  return null;
+}
+
 /** The transcriber this machine can run, or null (boundaries then come from audio alone). */
 export async function localTranscriber(env: Record<string, string | undefined> = process.env): Promise<Transcriber | null> {
   if (env.STUDIO_TRANSCRIBER === "none") return null;
-  const bin = Bun.which("whisper-cli");
-  const model = env.STUDIO_WHISPER_MODEL;
-  if (bin && model && (await Bun.file(model).exists())) return whisperCpp(bin, model);
-  return null;
+  const bin = Bun.which("whisper-cli", env.PATH ? { PATH: env.PATH } : undefined);
+  const model = bin ? await whisperModelPath(env) : null;
+  return bin && model ? whisperCpp(bin, model) : null;
+}
+
+/** One startup line saying which speech-to-text runs, so a missing model shows in the log, not first in the UI. */
+export async function describeLocalTranscriber(env: Record<string, string | undefined> = process.env): Promise<string> {
+  const t = await localTranscriber(env);
+  if (t) return `speech-to-text: ${t.name}`;
+  if (env.STUDIO_TRANSCRIBER === "none") return "speech-to-text: off (STUDIO_TRANSCRIBER=none)";
+  if (!Bun.which("whisper-cli", env.PATH ? { PATH: env.PATH } : undefined)) return "speech-to-text: none (whisper-cli is not on PATH; clips are off)";
+  return env.STUDIO_WHISPER_MODEL
+    ? "speech-to-text: none (STUDIO_WHISPER_MODEL names no file; clips are off)"
+    : "speech-to-text: none (set STUDIO_WHISPER_MODEL or put a ggml model in ~/models/whisper; clips are off)";
 }

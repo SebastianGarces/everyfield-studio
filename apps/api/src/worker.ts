@@ -1,3 +1,4 @@
+import { describeLocalTranscriber } from "./edit/transcriber.ts";
 import { createDb } from "@studio/db";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -21,5 +22,6 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
 
 const workerId = `${hostname()}:${process.pid}`;
 console.log(`studio worker ${workerId} polling (media: ${env.mediaDir})`);
+console.log(await describeLocalTranscriber());
 await runWorker({ db, storage, handlers, workerId, youtube: youtubeFromEnv(), signal: controller.signal });
 await close();

@@ -47,9 +47,10 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
 
 ## Demo machine
 
-- **Transcript:** install whisper.cpp (`brew install whisper-cpp`) and export `STUDIO_WHISPER_MODEL` with the path to a
-  ggml model (e.g. `ggml-base.en.bin`) in the shell that starts the app. Without it, sermon boundaries come from the
-  audio alone and the sermon page says "Check the start". A failing transcriber falls back to audio only.
+- **Transcript:** install whisper.cpp (`brew install whisper-cpp`) and put a ggml model (e.g. `ggml-base.en.bin`) in
+  `~/models/whisper`, or set `STUDIO_WHISPER_MODEL` to its path (`~` works). The API logs `speech-to-text: …` at
+  startup. Without a model, sermon boundaries come from the audio alone, the sermon page says "Check the start", and
+  clips are off. A failing transcriber falls back to audio only.
 - **Clips** need the same whisper.cpp model for their captions (word times from `-ml 1 -sow`; `-dtw` was measured later, see `transcriber.ts`).
   **Trim** on a clip previews a new start and end live from the edited master (the clip's 9:16 crop as CSS, the
   captions it will get) on a zoomable timeline; only Save renders. It reads the words Make clips cached, so it needs

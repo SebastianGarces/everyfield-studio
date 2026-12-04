@@ -2,6 +2,7 @@ import { createDb } from "@studio/db";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { env } from "./env.ts";
+import { describeLocalTranscriber } from "./edit/transcriber.ts";
 import { handlers } from "./jobs/handlers/index.ts";
 import { runWorker } from "./jobs/worker.ts";
 import { killChildren, useChildRegistry } from "./media/children.ts";
@@ -21,6 +22,7 @@ const server = startServer(db, storage);
 const controller = new AbortController();
 const workerId = `${hostname()}:${process.pid}`;
 console.log(`studio worker ${workerId} polling (media: ${env.mediaDir})`);
+console.log(await describeLocalTranscriber());
 const worker = runWorker({ db, storage, handlers, workerId, youtube: youtubeFromEnv(), signal: controller.signal });
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
