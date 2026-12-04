@@ -25,6 +25,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { sermonQuery, transcriptQuery, trimClip, waveformQuery } from "../lib/api";
 import { formatTimestamp } from "../lib/format";
+import { PlaybackClock } from "./playback-clock";
 import { Icon } from "./ui";
 
 /**
@@ -220,9 +221,7 @@ export function ClipTrimEditor({ clip, sermon, onClose }: { clip: ClipSummary; s
           >
             <Icon name={playing ? "pause" : "play"} className={`size-4 ${playing ? "" : "translate-x-px"}`} />
           </button>
-          <span className="font-mono text-sm tabular-nums" aria-live="off">
-            {formatTimestamp(Math.max(0, time - win.startSeconds))} <span className="text-faint">/ {formatTimestamp(length)}</span>
-          </span>
+          <PlaybackClock seconds={time - win.startSeconds} total={length} />
           <label className="ml-auto flex items-center gap-2 text-sm text-muted">
             <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} className="size-4 accent-brand" />
             Loop
