@@ -13,3 +13,6 @@ studio-evidence/
 .DS_Store
 *.log
 coverage/
+
+# Local standalone tools (yt-dlp), never committed
+/tools/

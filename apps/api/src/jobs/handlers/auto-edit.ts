@@ -2,9 +2,10 @@ import { bumpers, type ProcessingJob, type Sermon, sermons } from "@studio/db";
 import { EDIT_RULES, type EditReport } from "@studio/shared";
 import { and, eq, inArray } from "drizzle-orm";
 import { type AudioAnalysis, analyzeLevels, decodeLevels, encodeLevels, readWavLevels, sermonSilences } from "../../edit/analysis.ts";
-import { type Boundaries, detectSermon, refineWithTranscript } from "../../edit/boundaries.ts";
+import type { Boundaries } from "../../edit/boundaries.ts";
+import { findSermon } from "../../edit/find-sermon.ts";
 import { planEdit } from "../../edit/plan.ts";
-import { localTranscriber, type TranscriptSegment } from "../../edit/transcriber.ts";
+import { localTranscriber } from "../../edit/transcriber.ts";
 import {
   extractAudioArgs,
   measureLoudnessArgs,
@@ -104,28 +105,18 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
     }
 
     await step("detect_sermon", "running");
-    boundaries = detectSermon(analysis);
-    let transcript = "no transcriber installed, so audio only";
-    const transcriber = await localTranscriber();
-    if (transcriber && boundaries.method === "audio") {
-      await step("detect_sermon", "running", `Listening with ${transcriber.name}`);
-      const ranges = [
-        { startSeconds: Math.max(0, boundaries.startSeconds - 30), endSeconds: Math.min(boundaries.endSeconds, boundaries.startSeconds + 600) },
-        { startSeconds: Math.max(boundaries.startSeconds, boundaries.endSeconds - 300), endSeconds: Math.min(analysis.durationSeconds, boundaries.endSeconds + 30) },
-      ];
-      try {
-        const segments: TranscriptSegment[] = [];
-        for (const r of ranges) segments.push(...(await transcriber.transcribe(storage.pathFor(wavKey), r, workDir, { signal })));
-        boundaries = refineWithTranscript(boundaries, segments, { silences: analysis.silences });
-        transcriberName = transcriber.name;
-        transcript = `checked against the transcript (${transcriber.name})`;
-      } catch (err) {
-        if (signal.aborted) throw err;
-        // The transcript only refines the audio boundaries: without it the edit still works.
-        log("transcriber failed; using audio boundaries", { error: err instanceof Error ? err.message : String(err) });
-        transcript = "transcript unavailable, so audio only";
-      }
-    }
+    const found = await findSermon({
+      analysis,
+      wavPath: (await storage.exists(wavKey)) ? storage.pathFor(wavKey) : null,
+      workDir,
+      transcriber: await localTranscriber(),
+      signal,
+      progress: (detail) => step("detect_sermon", "running", detail),
+      log,
+    });
+    boundaries = found.boundaries;
+    transcriberName = found.transcriberName;
+    const transcript = found.transcript;
     detected = { startSeconds: boundaries.startSeconds, endSeconds: boundaries.endSeconds };
     await step(
       "detect_sermon",

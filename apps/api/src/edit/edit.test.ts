@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type AudioAnalysis, analyzeLevels, sermonSilences } from "./analysis.ts";
-import { type Boundaries, detectSermon, refineWithTranscript } from "./boundaries.ts";
+import { type Boundaries, detectSermon, narrowToVoice, refineWithTranscript, sentencesFromWords, snapToSentences } from "./boundaries.ts";
 import { planEdit } from "./plan.ts";
 import { parseWhisperCppJson } from "./transcriber.ts";
 
@@ -185,4 +185,75 @@ describe("audio boundaries", () => {
 test("whisper.cpp JSON offsets become seconds of the whole recording", () => {
   const json = { transcription: [{ offsets: { from: 1500, to: 4200 }, text: " Turn with me." }, { offsets: { from: 4200, to: 4300 }, text: " " }] };
   expect(parseWhisperCppJson(json, 600)).toEqual([{ startSeconds: 601.5, endSeconds: 604.2, text: "Turn with me." }]);
+});
+
+describe("BUG-raw-service: sentences on a full service's handoffs (word timings modelled on two public 2-hour services)", () => {
+  // One transcript segment per word, as whisper.cpp writes with -ml 1 -sow.
+  const words = (from: number, text: string, perWord = 0.3) =>
+    text.split(" ").map((w, i) => ({ startSeconds: from + i * perWord, endSeconds: from + (i + 1) * perWord, text: w }));
+
+  test("AC:EDIT-2 the sermon starts at its first sentence: past the host's introduction, the applause and the preacher's greeting", () => {
+    const transcript = [
+      ...words(4271.6, "Why don't you welcome Pastor Sam as you give your offering?"),
+      ...words(4274.7, "(audience applauding)"),
+      ...words(4276.4, "You did good, you did good."),
+      ...words(4280.9, "Good morning, good morning, good morning."),
+      ...words(4284.8, "Our online family, good to see you as well by faith."),
+      ...words(4287.9, "We see you."),
+      ...words(4297.7, "A woman prayed every morning on her front porch, thanking God for his goodness."),
+      ...words(4302.9, "Her neighbor found it irritating."),
+    ];
+    // The voice pass put the start 2 s early, inside the applause.
+    const snapped = snapToSentences({ startSeconds: 4275.5, endSeconds: 6627, method: "audio" }, transcript);
+    expect(snapped.startSeconds).toBeCloseTo(4297.4, 1);
+    expect(snapped.notes?.join(" ")).toContain("Starts after the greeting");
+  });
+
+  test("AC:EDIT-2 \"Thank you, be seated\" is skipped; a short first sentence of the sermon is not", () => {
+    const transcript = [
+      ...words(4394.9, "So church, could you help me honor and welcome Pastor Lee?"),
+      ...words(4409.4, "Thank you, be seated."),
+      ...words(4412.7, "Some of you weren't alive yet when I first came here."),
+    ];
+    // whisper stretched "seated." up to the next word, which once put the cut on top of "Some".
+    transcript[transcript.findIndex((w) => w.text === "seated.")]!.endSeconds = 4412.7;
+    expect(snapToSentences({ startSeconds: 4411, endSeconds: 7266, method: "audio" }, transcript).startSeconds).toBeCloseTo(4412.4, 1);
+    // "Turn to Micah seven." is the sermon, not a courtesy.
+    const short = [...words(1000, "Thank you."), ...words(1002, "Turn to Micah seven."), ...words(1004, "Who is a God like you?")];
+    expect(snapToSentences({ startSeconds: 999.5, endSeconds: 3000, method: "audio" }, short).startSeconds).toBeCloseTo(1001.7, 1);
+  });
+
+  test("AC:EDIT-2 the sermon ends after the preacher's last sentence, before the host takes the microphone back", () => {
+    const transcript = [
+      ...words(6610.6, "Put that in the chat box and somebody will be with you right away."),
+      ...words(6620.8, "According to my chocolate calendar, Christmas is tomorrow."),
+      ...words(6633.4, "So good. Just hold your seats for a second."),
+      ...words(6637.5, "How many of you are just grateful for Pastor Sam?"),
+    ];
+    // The voice pass ended at 6624, three seconds before the last word.
+    const snapped = snapToSentences({ startSeconds: 4297, endSeconds: 6624, method: "audio" }, transcript);
+    expect(snapped.endSeconds).toBeCloseTo(6620.8 + 8 * 0.3 + 0.5, 1);
+    expect(snapped.endSeconds).toBeLessThan(6633.4);
+  });
+
+  test("non-speech tokens and whisper's stretched last word do not make sentences", () => {
+    const s = sentencesFromWords([
+      { startSeconds: 0, endSeconds: 0.4, text: "(audience" },
+      { startSeconds: 0.4, endSeconds: 1, text: "applauding)" },
+      { startSeconds: 1, endSeconds: 1.2, text: "♪" },
+      { startSeconds: 2, endSeconds: 2.3, text: "Christmas" },
+      { startSeconds: 2.3, endSeconds: 2.6, text: "is" },
+      { startSeconds: 2.6, endSeconds: 9.8, text: "tomorrow." }, // stretched to the next word
+      { startSeconds: 9.8, endSeconds: 10.1, text: "So" },
+      { startSeconds: 10.1, endSeconds: 10.4, text: "good." },
+    ]);
+    expect(s.map((x) => x.text)).toEqual(["Christmas is tomorrow.", "So good."]);
+    expect(s[0]!.endSeconds).toBeCloseTo(3.8, 5);
+  });
+
+  test("a voice span too short to be a sermon leaves the audio block as it was", () => {
+    const audio: Boundaries = { startSeconds: 3650, endSeconds: 7420, method: "audio" };
+    expect(narrowToVoice(audio, { startSeconds: 5000, endSeconds: 5200 })).toMatchObject({ startSeconds: 3650, endSeconds: 7420 });
+    expect(narrowToVoice(audio, { startSeconds: 4296, endSeconds: 6624 })).toMatchObject({ startSeconds: 4296, endSeconds: 6624 });
+  });
 });
