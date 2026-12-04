@@ -11,7 +11,8 @@ MVP live demo: **Sunday, December 6, 2026**.
 | `apps/web` | TanStack Start + Router + Query, React 19, Tailwind v4. File routes in `src/routes`, server functions and API access in `src/lib` |
 | `apps/api` | Bun HTTP API (`src/app.ts` router, `src/routes/*`) and the job worker (`src/worker.ts`, `src/jobs/*`) |
 | `apps/api/src/jobs` | Postgres-backed queue (`queue.ts`: idempotent enqueue, `FOR UPDATE SKIP LOCKED` claim, retry with backoff) and one handler per job kind |
-| `apps/api/src/media` | Local media storage (`MEDIA_DIR`) and ffmpeg/ffprobe argument builders |
+| `apps/api/src/media` | Local media storage (`MEDIA_DIR`, streamed writes), HTTP Range serving, ffmpeg/ffprobe argument builders |
+| `apps/api/src/edit` | Auto-edit logic: speech/music/silence analysis, sermon boundary detection, pause plan, local transcriber adapter |
 | `packages/db` | Drizzle schema (`src/schema.ts`), migrations (`drizzle/`), seed, `createTestDatabase()` for tests |
 | `packages/shared` | Domain enums, job state machine, Zod wire contracts shared by API and web |
 | `.agents/skills` | Project skills (`.claude/skills` is a symlink to it) |

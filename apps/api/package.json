@@ -4,11 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun --env-file=../../.env --watch src/index.ts",
+    "dev": "bun --env-file=../../.env --watch src/all.ts",
     "worker": "bun --env-file=../../.env src/worker.ts",
-    "build": "bun build src/index.ts src/worker.ts --target bun --outdir dist --sourcemap=linked",
-    "start": "bun --env-file=../../.env dist/index.js",
-    "typecheck": "tsc --noEmit -p ."
+    "build": "bun build src/all.ts src/index.ts src/worker.ts --target bun --outdir dist --sourcemap=linked",
+    "start": "bun --env-file=../../.env dist/all.js",
+    "typecheck": "tsc --noEmit -p .",
+    "api": "bun --env-file=../../.env src/index.ts"
   },
   "dependencies": {
     "@studio/db": "workspace:*",

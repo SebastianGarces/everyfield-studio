@@ -1,6 +1,7 @@
-import { type Db, type NewProcessingJob, type ProcessingJob, processingJobs } from "@studio/db";
+import { type Db, type DbTx, type NewProcessingJob, type ProcessingJob, processingJobs } from "@studio/db";
 import type { JobKind } from "@studio/shared";
 import { and, eq, sql } from "drizzle-orm";
+import { NonRetryableError } from "./errors.ts";
 
 export interface EnqueueInput {
   sermonId: string;
@@ -10,9 +11,10 @@ export interface EnqueueInput {
   idempotencyKey: string;
   payload?: Record<string, unknown>;
   maxAttempts?: number;
+  steps?: NewProcessingJob["steps"];
 }
 
-export async function enqueueJob(db: Db, input: EnqueueInput): Promise<{ job: ProcessingJob; created: boolean }> {
+export async function enqueueJob(db: Db | DbTx, input: EnqueueInput): Promise<{ job: ProcessingJob; created: boolean }> {
   const values: NewProcessingJob = {
     sermonId: input.sermonId,
     clipId: input.clipId ?? null,
@@ -20,6 +22,7 @@ export async function enqueueJob(db: Db, input: EnqueueInput): Promise<{ job: Pr
     idempotencyKey: input.idempotencyKey,
     payload: input.payload ?? {},
     maxAttempts: input.maxAttempts ?? 3,
+    steps: input.steps ?? [],
   };
   const [inserted] = await db.insert(processingJobs).values(values).onConflictDoNothing({ target: processingJobs.idempotencyKey }).returning();
   if (inserted) return { job: inserted, created: true };
@@ -59,18 +62,35 @@ export async function completeJob(db: Db, job: ProcessingJob, result: Record<str
     .where(and(eq(processingJobs.id, job.id), eq(processingJobs.status, "running")));
 }
 
-/** Retry with exponential backoff while attempts remain; otherwise mark failed (terminal). */
+/**
+ * Retry with exponential backoff while attempts remain; otherwise mark failed (terminal). A NonRetryableError
+ * fails at once.
+ */
 export async function failJob(db: Db, job: ProcessingJob, err: unknown, now: Date = new Date()): Promise<"retrying" | "failed"> {
   const message = err instanceof Error ? err.message : String(err);
-  const retry = job.attempts < job.maxAttempts;
+  const retry = job.attempts < job.maxAttempts && !(err instanceof NonRetryableError);
   const backoffSeconds = 2 ** job.attempts * 15;
   await db
     .update(processingJobs)
     .set(
       retry
-        ? { status: "queued", lastError: message, lockedBy: null, lockedAt: null, runAfter: new Date(now.getTime() + backoffSeconds * 1000) }
+        ? { status: "queued" as const, lastError: message, lockedBy: null, lockedAt: null, runAfter: new Date(now.getTime() + backoffSeconds * 1000) }
         : { status: "failed", lastError: message, lockedBy: null, lockedAt: null, finishedAt: now },
     )
     .where(and(eq(processingJobs.id, job.id), eq(processingJobs.status, "running")));
   return retry ? "retrying" : "failed";
+}
+
+/**
+ * Give a claimed job back to the queue without spending an attempt: the worker is shutting down, not failing.
+ * With `jobId` omitted, releases every job this worker id holds (on startup: an earlier incarnation of this
+ * process, e.g. before a `bun --watch` reload, kept the same id and left them running).
+ */
+export async function releaseJobs(db: Db, workerId: string, jobId?: string): Promise<number> {
+  const rows = await db
+    .update(processingJobs)
+    .set({ status: "queued", attempts: sql`greatest(${processingJobs.attempts} - 1, 0)`, lockedBy: null, lockedAt: null, runAfter: sql`now()` }) // the database clock, which claims compare against
+    .where(and(eq(processingJobs.status, "running"), eq(processingJobs.lockedBy, workerId), jobId ? eq(processingJobs.id, jobId) : undefined))
+    .returning({ id: processingJobs.id });
+  return rows.length;
 }

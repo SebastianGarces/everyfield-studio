@@ -1,37 +1,195 @@
-import { REEL_ASPECT } from "@studio/shared";
+import { EDIT_RULES, REEL_ASPECT } from "@studio/shared";
+import { spawnTracked } from "./children.ts";
 
-/** Pure ffmpeg/ffprobe argument builders (unit-tested) plus a thin runner. */
+/** Pure ffmpeg/ffprobe argument builders (unit-tested) plus a thin runner on Bun.spawn. */
 
 export function probeArgs(input: string): string[] {
-  return ["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json", input];
-}
-
-const NORMALIZE = "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30";
-
-/**
- * Master edit: [opening bumper] + sermon + [closing bumper], each normalized to 1080p30 + 48k stereo,
- * joined with the concat filter, loudness-normalized for consistent volume.
- */
-export function autoEditArgs(parts: string[], output: string): string[] {
-  if (parts.length === 0) throw new Error("autoEditArgs: no inputs");
-  const inputs = parts.flatMap((p) => ["-i", p]);
-  const chains = parts
-    .map((_, i) => `[${i}:v:0]${NORMALIZE}[v${i}];[${i}:a:0]aresample=48000,aformat=channel_layouts=stereo[a${i}]`)
-    .join(";");
-  const concatInputs = parts.map((_, i) => `[v${i}][a${i}]`).join("");
-  const filter = `${chains};${concatInputs}concat=n=${parts.length}:v=1:a=1[vc][ac];[ac]loudnorm=I=-16:TP=-1.5:LRA=11[ao]`;
   return [
-    "-y", ...inputs,
-    "-filter_complex", filter,
-    "-map", "[vc]", "-map", "[ao]",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-    "-c:a", "aac", "-b:a", "192k",
-    "-movflags", "+faststart",
-    output,
+    "-v", "error",
+    "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,duration",
+    "-of", "json", input,
   ];
 }
 
-/** Podcast audio: mono-friendly 128k MP3 from the master edit. */
+/**
+ * 16 kHz mono 16-bit WAV: the input for speech/music/silence analysis and for a local transcriber. Always the
+ * first audio stream, the same one the render uses (ffmpeg's default pick is the stream with most channels).
+ */
+export function extractAudioArgs(input: string, output: string, range?: { startSeconds: number; endSeconds: number }): string[] {
+  const seek = range ? ["-ss", range.startSeconds.toFixed(3), "-to", range.endSeconds.toFixed(3)] : [];
+  return ["-y", ...seek, "-i", input, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", output];
+}
+
+export interface Keep {
+  startSeconds: number;
+  endSeconds: number;
+}
+
+/** Short fades at every cut so a removed pause never clicks (`cut_pauses.py` used 12 ms). */
+const CUT_FADE = 0.012;
+
+/** Trim the kept segments out of input `n` and join them: audio only, or audio and video. */
+function keepChains(n: number, keeps: Keep[], withVideo: boolean): { filter: string; v: string; a: string } {
+  if (keeps.length === 0) throw new Error("no segments to keep");
+  const parts: string[] = [];
+  let labels = "";
+  keeps.forEach((k, i) => {
+    const a = k.startSeconds.toFixed(3);
+    const b = k.endSeconds.toFixed(3);
+    const fadeOut = Math.max(0, k.endSeconds - k.startSeconds - CUT_FADE).toFixed(3);
+    if (withVideo) parts.push(`[${n}:v:0]trim=${a}:${b},setpts=PTS-STARTPTS[kv${i}]`);
+    parts.push(
+      `[${n}:a:0]atrim=${a}:${b},asetpts=PTS-STARTPTS,afade=t=in:d=${CUT_FADE},afade=t=out:st=${fadeOut}:d=${CUT_FADE}[ka${i}]`,
+    );
+    labels += withVideo ? `[kv${i}][ka${i}]` : `[ka${i}]`;
+  });
+  parts.push(`${labels}concat=n=${keeps.length}:v=${withVideo ? 1 : 0}:a=1${withVideo ? "[sv]" : ""}[sa]`);
+  return { filter: parts.join(";"), v: "[sv]", a: "[sa]" };
+}
+
+const LOUDNORM = `I=${EDIT_RULES.loudnessLufs}:TP=-1.5:LRA=11`;
+
+/** Every audio part of the master is 48 kHz stereo; loudness is measured on exactly that. */
+const AUDIO_FMT = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
+
+/**
+ * Evens out slow level changes (a pastor stepping away from the mic) over a ~6 s window before loudnorm sets
+ * the overall level. On the synthetic service, loud and quiet stretches 9 dB apart end 0.2 dB apart; with
+ * loudnorm alone they stay 6.5 dB apart. Max gain 10× so a short pause is never pumped up into hiss.
+ */
+const EVEN_VOLUME = "dynaudnorm=f=400:g=15:p=0.9:m=10";
+
+/**
+ * First loudness pass: measure the edited sermon audio (audio-only decode, fast). Prints JSON to stderr. The
+ * chain matches the render's up to loudnorm, so a mono or 5.1 raw is measured as the stereo it becomes.
+ */
+export function measureLoudnessArgs(raw: string, plan: { startSeconds: number; endSeconds: number; keeps: Keep[] }): string[] {
+  const chains = keepChains(0, plan.keeps, false);
+  return [
+    "-y", "-ss", plan.startSeconds.toFixed(3), "-to", plan.endSeconds.toFixed(3), "-i", raw,
+    "-vn", "-filter_complex", `${chains.filter};${chains.a}${AUDIO_FMT},${EVEN_VOLUME},loudnorm=${LOUDNORM}:print_format=json[out]`,
+    "-map", "[out]", "-f", "null", "-",
+  ];
+}
+
+export interface LoudnessMeasurement {
+  input_i: string;
+  input_tp: string;
+  input_lra: string;
+  input_thresh: string;
+  target_offset: string;
+}
+
+export function parseLoudness(stderr: string): LoudnessMeasurement {
+  const start = stderr.lastIndexOf("{");
+  const end = stderr.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error("loudnorm printed no measurement");
+  const m = JSON.parse(stderr.slice(start, end + 1)) as LoudnessMeasurement;
+  if (!Number.isFinite(Number(m.input_i))) throw new Error(`loudnorm measured no loudness (input_i=${m.input_i}); is the sermon silent?`);
+  return m;
+}
+
+export interface RenderInput {
+  path: string;
+  durationSeconds: number;
+  hasAudio: boolean;
+}
+
+export interface RenderTarget {
+  width: number;
+  height: number;
+  /** ffmpeg rate, e.g. "30" or "30000/1001". */
+  fps: string;
+}
+
+/** The output frame: the raw's own size (even, at most 1080p) and frame rate, so the sermon is never upscaled. */
+export function renderTarget(video: { width: number; height: number; fps: string | null } | null): RenderTarget {
+  if (!video) return { width: 1920, height: 1080, fps: "30" };
+  const scale = Math.min(1, 1080 / Math.min(video.width, video.height));
+  const even = (n: number) => Math.max(2, Math.round((n * scale) / 2) * 2);
+  const rate = video.fps && evalRate(video.fps);
+  return { width: even(video.width), height: even(video.height), fps: rate && rate >= 10 && rate <= 60 ? video.fps! : "30" };
+}
+
+function evalRate(r: string): number | null {
+  const [a, b] = r.split("/").map(Number);
+  const v = b ? a! / b : a!;
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/**
+ * The edited master: [opening clip] + the trimmed sermon + [closing clip].
+ *
+ * Every part is brought to one frame size (letterboxed, never stretched), frame rate, pixel format and
+ * 48 kHz stereo audio before the concat, so clips made in a different tool never fail the join. A clip with
+ * no audio track gets silence of its own length. The sermon audio is evened (dynaudnorm), then gets two-pass
+ * loudnorm (measured first);
+ * the clips get single-pass loudnorm to the same target, so the volume stays even from start to end.
+ */
+export function renderEditArgs(opts: {
+  raw: string;
+  plan: { startSeconds: number; endSeconds: number; keeps: Keep[] };
+  opening?: RenderInput | null;
+  closing?: RenderInput | null;
+  target: RenderTarget;
+  loudness: LoudnessMeasurement | null;
+  output: string;
+}): string[] {
+  const { target } = opts;
+  const frame =
+    `scale=${target.width}:${target.height}:force_original_aspect_ratio=decrease,` +
+    `pad=${target.width}:${target.height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${target.fps},format=yuv420p`;
+  const audioFmt = AUDIO_FMT;
+
+  const inputs: string[] = ["-ss", opts.plan.startSeconds.toFixed(3), "-to", opts.plan.endSeconds.toFixed(3), "-i", opts.raw];
+  const graph: string[] = [];
+  const segments: string[] = [];
+  let next = 1;
+
+  const clip = (c: RenderInput, name: string) => {
+    const vi = next++;
+    inputs.push("-i", c.path);
+    const d = c.durationSeconds.toFixed(3);
+    graph.push(`[${vi}:v:0]trim=0:${d},setpts=PTS-STARTPTS,${frame}[${name}v]`);
+    let ai = vi;
+    if (!c.hasAudio) {
+      ai = next++;
+      inputs.push("-f", "lavfi", "-t", d, "-i", "anullsrc=r=48000:cl=stereo");
+    }
+    // apad + atrim: the clip's audio lasts exactly as long as its video, so the next part stays in sync.
+    graph.push(
+      `[${ai}:a:0]${audioFmt},${c.hasAudio ? `loudnorm=${LOUDNORM},${audioFmt},` : ""}apad,atrim=0:${d},asetpts=PTS-STARTPTS[${name}a]`,
+    );
+    segments.push(`[${name}v][${name}a]`);
+  };
+
+  if (opts.opening) clip(opts.opening, "op");
+
+  const sermon = keepChains(0, opts.plan.keeps, true);
+  graph.push(sermon.filter);
+  const m = opts.loudness;
+  const measured = m
+    ? `:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}`
+    : "";
+  graph.push(`${sermon.v}${frame}[smv]`);
+  graph.push(`${sermon.a}${audioFmt},${EVEN_VOLUME},loudnorm=${LOUDNORM}${measured},${audioFmt}[sma]`);
+  segments.push("[smv][sma]");
+
+  if (opts.closing) clip(opts.closing, "cl");
+
+  graph.push(`${segments.join("")}concat=n=${segments.length}:v=1:a=1[vout][aout]`);
+  return [
+    "-y", ...inputs,
+    "-filter_complex", graph.join(";"),
+    "-map", "[vout]", "-map", "[aout]",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+    "-movflags", "+faststart",
+    opts.output,
+  ];
+}
+
+/** Podcast audio: 128k MP3 from the master edit. */
 export function podcastAudioArgs(input: string, output: string): string[] {
   return ["-y", "-i", input, "-vn", "-ac", "2", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "128k", output];
 }
@@ -52,32 +210,81 @@ export function reelArgs(input: string, output: string, startSeconds: number, en
   ];
 }
 
-export async function run(bin: "ffmpeg" | "ffprobe", args: string[]): Promise<string> {
-  const proc = Bun.spawn([bin, "-hide_banner", ...args], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (code !== 0) throw new Error(`${bin} exited ${code}: ${stderr.trim().split("\n").slice(-5).join(" | ")}`);
-  return stdout;
+export interface RunOptions {
+  /** Called with the output position in seconds while ffmpeg works (`-progress`). */
+  onProgress?: (seconds: number) => void;
+  /** Aborting kills the process; `run` then rejects with the signal's reason. */
+  signal?: AbortSignal;
+}
+
+/** A tool exited non-zero (`exitCode`) or was killed (`signalCode`). */
+export class ProcessError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: number | null,
+    readonly signalCode: string | null,
+  ) {
+    super(message);
+    this.name = "ProcessError";
+  }
+}
+
+export async function run(bin: "ffmpeg" | "ffprobe", args: string[], opts: RunOptions = {}): Promise<{ stdout: string; stderr: string }> {
+  opts.signal?.throwIfAborted();
+  const progress = bin === "ffmpeg" && opts.onProgress ? ["-progress", "pipe:1", "-nostats"] : [];
+  const proc = await spawnTracked(() =>
+    Bun.spawn([bin, "-hide_banner", ...progress, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", signal: opts.signal, killSignal: "SIGKILL" }),
+  );
+  const readStdout = async () => {
+    if (!opts.onProgress) return new Response(proc.stdout).text();
+    const decoder = new TextDecoder();
+    let buf = "";
+    for await (const chunk of proc.stdout) {
+      buf += decoder.decode(chunk, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (line.startsWith("out_time_us=")) {
+          const us = Number(line.slice(12));
+          if (Number.isFinite(us) && us >= 0) opts.onProgress(us / 1e6);
+        }
+      }
+    }
+    return "";
+  };
+  const [stdout, stderr, code] = await Promise.all([readStdout(), new Response(proc.stderr).text(), proc.exited]);
+  opts.signal?.throwIfAborted();
+  if (code !== 0) {
+    const tail = stderr.trim().split("\n").slice(-5).join(" | ");
+    throw new ProcessError(`${bin} ${proc.signalCode ? `killed by ${proc.signalCode}` : `exited ${code}`}: ${tail}`, proc.signalCode ? null : code, proc.signalCode ? String(proc.signalCode) : null);
+  }
+  return { stdout, stderr };
 }
 
 export interface ProbeResult {
   durationSeconds: number;
-  video: { width: number; height: number } | null;
+  video: { width: number; height: number; fps: string | null; durationSeconds: number | null } | null;
   hasAudio: boolean;
 }
 
 export async function probe(input: string): Promise<ProbeResult> {
-  const out = JSON.parse(await run("ffprobe", probeArgs(input))) as {
+  const out = JSON.parse((await run("ffprobe", probeArgs(input))).stdout) as {
     format?: { duration?: string };
-    streams?: { codec_type?: string; width?: number; height?: number }[];
+    streams?: { codec_type?: string; width?: number; height?: number; avg_frame_rate?: string; duration?: string }[];
   };
-  const video = out.streams?.find((s) => s.codec_type === "video");
+  const video = out.streams?.find((s) => s.codec_type === "video" && s.width && s.height);
+  const vDur = Number(video?.duration);
   return {
     durationSeconds: Number(out.format?.duration ?? 0),
-    video: video?.width && video.height ? { width: video.width, height: video.height } : null,
+    video: video
+      ? {
+          width: video.width!,
+          height: video.height!,
+          fps: video.avg_frame_rate && video.avg_frame_rate !== "0/0" ? video.avg_frame_rate : null,
+          durationSeconds: Number.isFinite(vDur) && vDur > 0 ? vDur : null,
+        }
+      : null,
     hasAudio: Boolean(out.streams?.some((s) => s.codec_type === "audio")),
   };
 }

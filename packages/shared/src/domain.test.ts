@@ -30,7 +30,7 @@ describe("clip range", () => {
 describe("create sermon input", () => {
   test("trims the title and refuses a blank one", () => {
     const id = "6f1c2c1e-1d0a-4c43-9a7e-5c7f2c0b9a11";
-    expect(CreateSermonInput.safeParse({ churchId: id, title: "   " }).success).toBe(false);
-    expect(CreateSermonInput.parse({ churchId: id, title: "  Grace  " }).title).toBe("Grace");
+    expect(CreateSermonInput.safeParse({ churchId: id, title: "   ", rawUploadId: id }).success).toBe(false);
+    expect(CreateSermonInput.parse({ churchId: id, title: "  Grace  ", rawUploadId: id }).title).toBe("Grace");
   });
 });

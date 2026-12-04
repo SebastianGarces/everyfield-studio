@@ -28,7 +28,7 @@ bun install
 cp .env.example .env     # local-only values; every one has a working default
 bun run db:up            # Postgres 17 in Docker on 127.0.0.1:54329 (waits until healthy)
 bun run db:migrate       # apply packages/db/drizzle migrations
-bun run db:seed          # optional: one synthetic demo church with three sermons
+bun run db:seed          # optional: one demo church with its settings
 ```
 
 Postgres listens on host port **54329**, not 5432, so it doesn't clash with other local Postgres instances. Change it
@@ -37,13 +37,22 @@ with `STUDIO_DB_PORT` and `DATABASE_URL` in `.env`.
 ## Develop
 
 ```sh
-bun run dev              # API on http://localhost:3001 and web on http://localhost:3000
-bun run worker           # job worker: runs auto_edit, podcast_publish, reel_render, youtube_upload
+bun run dev              # API + job worker on http://localhost:3001, web on http://localhost:3000
+bun run worker           # a standalone job worker (extra capacity; `dev` already runs one)
 ```
 
 - `GET http://localhost:3001/health` returns 200 with `db.ok: true`, or 503 with the reason when Postgres is down.
 - The web shell at http://localhost:3000 shows API and database status and the sermon list. It reaches the API through
   TanStack Start server functions (`API_URL`), so the browser never calls the API directly.
+
+## Demo machine
+
+- **Transcript:** install whisper.cpp (`brew install whisper-cpp`) and export `STUDIO_WHISPER_MODEL` with the path to a
+  ggml model (e.g. `ggml-base.en.bin`) in the shell that starts the app. Without it, sermon boundaries come from the
+  audio alone and the sermon page says "Check the start". A failing transcriber falls back to audio only.
+- **Run with `bun run build && bun run start`, not `dev`.** `dev` restarts the API and worker on every file save; a
+  render in progress is stopped and starts over from the beginning (no attempt is lost, and no half-written master
+  is kept, but a 90-minute render begins again).
 
 ## Check, test, build
 
@@ -56,8 +65,8 @@ bun run start            # run the production builds (API :3001, web :3000)
 ```
 
 Database tests never touch your dev rows. Each test file creates a throwaway database (`studio_test_*`), migrates it,
-and drops it at the end (`packages/db/src/testing.ts`). The pipeline test makes a synthetic 4-second clip with ffmpeg
-and runs upload → master edit → podcast RSS → 9:16 reel end to end.
+and drops it at the end (`packages/db/src/testing.ts`). The pipeline test makes a synthetic service with ffmpeg
+(songs, announcements, a sermon with pauses) and runs upload → edit → nudge → re-render end to end.
 
 ## Database
 

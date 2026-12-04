@@ -1,0 +1,129 @@
+import {
+  ChurchListResponse,
+  type CreateSermonInput,
+  HealthResponse,
+  JobSummary,
+  SermonDetail,
+  SermonListResponse,
+  SermonSummary,
+  type StartEditInput,
+  UploadResult,
+} from "@studio/shared";
+import { queryOptions } from "@tanstack/react-query";
+import { createIsomorphicFn } from "@tanstack/react-start";
+import { z, type ZodType } from "zod";
+
+/**
+ * The Bun API. In the browser it is same-origin (`/api`, `/media` are proxied by the web server); during SSR
+ * the server calls it directly at API_URL.
+ */
+const apiBase = createIsomorphicFn()
+  .server(() => (process.env.API_URL ?? "http://localhost:3001").replace(/\/$/, ""))
+  .client(() => "");
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${apiBase()}${path}`, {
+    ...init,
+    headers: init?.body ? { "content-type": "application/json", ...init.headers } : init?.headers,
+    signal: init?.signal ?? AbortSignal.timeout(10_000),
+  });
+  const body: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    const message = (body as { error?: string } | null)?.error ?? `Request failed (${res.status})`;
+    throw new ApiError(message, res.status);
+  }
+  return schema.parse(body);
+}
+
+export interface StudioOverview {
+  health: HealthResponse | null;
+  sermons: SermonSummary[];
+  error: string | null;
+}
+
+export async function fetchOverview(): Promise<StudioOverview> {
+  try {
+    const health = await request("/api/health", HealthResponse).catch((err) => {
+      // A 503 still carries the health body.
+      if (err instanceof ApiError && err.status === 503) return null;
+      throw err;
+    });
+    if (!health?.db.ok) return { health, sermons: [], error: health ? null : "Database unreachable" };
+    const { sermons } = await request("/api/sermons", SermonListResponse);
+    return { health, sermons, error: null };
+  } catch (err) {
+    return { health: null, sermons: [], error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export const overviewQuery = queryOptions({
+  queryKey: ["studio", "overview"],
+  queryFn: fetchOverview,
+  refetchInterval: 10_000,
+});
+
+export const churchesQuery = queryOptions({
+  queryKey: ["studio", "churches"],
+  queryFn: () => request("/api/churches", ChurchListResponse),
+});
+
+export const sermonQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["studio", "sermon", id],
+    queryFn: () => request(`/api/sermons/${id}`, SermonDetail),
+    // Poll every second while an edit runs, so each step shows as it happens.
+    refetchInterval: (q) => (q.state.data?.status === "processing" ? 1000 : false),
+  });
+
+export function createSermon(input: CreateSermonInput) {
+  return request("/api/sermons", SermonSummary, { method: "POST", body: JSON.stringify(input) });
+}
+
+const StartEditResponse = z.object({ revision: z.number().int(), job: JobSummary.nullable() });
+
+export function startEdit(sermonId: string, input: StartEditInput) {
+  return request(`/api/sermons/${sermonId}/edit`, StartEditResponse, { method: "POST", body: JSON.stringify(input) });
+}
+
+/**
+ * Stream one file to `PUT /api/uploads/:id`. XHR rather than fetch: it is the only browser API that reports
+ * upload progress. The file streams from disk; the page never holds it in memory.
+ */
+export function uploadFile(
+  uploadId: string,
+  file: File,
+  onProgress: (sentBytes: number) => void,
+  signal?: AbortSignal,
+): Promise<UploadResult> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/uploads/${uploadId}?name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader("content-type", file.type || "application/octet-stream");
+    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(file.size);
+        resolve(UploadResult.parse(body));
+      } else {
+        reject(new ApiError((body as { error?: string } | null)?.error ?? `Upload failed (${xhr.status})`, xhr.status));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError("Upload stopped. Check your connection and try again.", 0));
+    xhr.onabort = () => reject(new ApiError("Upload cancelled.", 0));
+    signal?.addEventListener("abort", () => xhr.abort());
+    xhr.send(file);
+  });
+}

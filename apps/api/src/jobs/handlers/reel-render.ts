@@ -3,10 +3,10 @@ import { REEL_ASPECT } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { probe, reelArgs, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
-import type { JobHandler } from "../types.ts";
+import type { JobKindHandler } from "../types.ts";
 
 /** Render a downloadable 9:16 vertical reel for a clip range of the master edit. */
-export const reelRender: JobHandler = async (job, { db, storage }) => {
+export const reelRender: JobKindHandler = { run: async (job, { db, storage }) => {
   if (!job.clipId) throw new Error("reel_render job has no clipId");
   const [clip] = await db.select().from(clips).where(eq(clips.id, job.clipId));
   if (!clip) throw new Error(`clip ${job.clipId} not found`);
@@ -22,4 +22,4 @@ export const reelRender: JobHandler = async (job, { db, storage }) => {
   }
   await db.update(clips).set({ status: "ready", storageKey: key }).where(eq(clips.id, clip.id));
   return { key, durationSeconds: probed.durationSeconds };
-};
+} };

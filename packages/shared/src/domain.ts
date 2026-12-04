@@ -7,15 +7,15 @@ import { z } from "zod";
 
 export const SERMON_STATUSES = [
   "uploaded", // raw file stored, nothing processed yet
-  "processing", // at least one job running
-  "ready", // auto-edit done, outputs available
-  "failed",
+  "processing", // an edit is queued or running
+  "ready", // the edited sermon is rendered and playable
+  "failed", // the latest edit failed; the raw upload is untouched
 ] as const;
 export const SermonStatus = z.enum(SERMON_STATUSES);
 export type SermonStatus = z.infer<typeof SermonStatus>;
 
 export const JOB_KINDS = [
-  "auto_edit", // stitch bumpers + trim/normalize the raw sermon into the master edit
+  "auto_edit", // find the sermon, trim pauses, even the volume, stitch bumpers → the edited master
   "youtube_upload", // publish the master edit to YouTube
   "podcast_publish", // extract audio, add an item to the church's podcast RSS feed
   "reel_render", // render a 9:16 vertical clip for download
@@ -52,3 +52,32 @@ export type BumperPosition = z.infer<typeof BumperPosition>;
 
 /** Vertical reels are always 9:16. */
 export const REEL_ASPECT = { width: 1080, height: 1920 } as const;
+
+/**
+ * The auto-edit pipeline, in order. A re-render after a nudge reuses the stored analysis and skips the
+ * first three steps (they report "skipped").
+ */
+export const EDIT_STEPS = [
+  { key: "extract_audio", label: "Extract audio" },
+  { key: "analyze_audio", label: "Find speech, music and pauses" },
+  { key: "detect_sermon", label: "Find where the sermon starts and ends" },
+  { key: "trim_pauses", label: "Shorten long pauses" },
+  { key: "measure_loudness", label: "Even out the volume" },
+  { key: "render", label: "Render with opening and closing clips" },
+] as const;
+export type EditStepKey = (typeof EDIT_STEPS)[number]["key"];
+export const EditStepKey = z.enum(EDIT_STEPS.map((s) => s.key) as [EditStepKey, ...EditStepKey[]]);
+
+export const STEP_STATUSES = ["pending", "running", "done", "skipped", "failed"] as const;
+export const StepStatus = z.enum(STEP_STATUSES);
+export type StepStatus = z.infer<typeof StepStatus>;
+
+/** Editing rules, shared so the UI can explain them. */
+export const EDIT_RULES = {
+  /** Pauses at least this long are shortened (spec: "longer than about 1.5 seconds"). */
+  minPauseSeconds: 1.5,
+  /** Silence kept on each side of a shortened pause, so it lands on a natural beat (0.7 s total). */
+  pausePaddingSeconds: 0.35,
+  /** Integrated loudness target (podcast/YouTube friendly). */
+  loudnessLufs: -16,
+} as const;

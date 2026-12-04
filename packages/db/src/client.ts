@@ -10,3 +10,6 @@ export function createDb(url: string = databaseUrl(), options: { max?: number } 
 }
 
 export type Db = ReturnType<typeof createDb>["db"];
+
+/** A transaction handle; anything that only inserts/selects can take `Db | DbTx`. */
+export type DbTx = Parameters<Parameters<Db["transaction"]>[0]>[0];
