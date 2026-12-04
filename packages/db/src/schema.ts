@@ -37,6 +37,8 @@ export const churches = pgTable("churches", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
+  /** Slugs this church had before a rename. Old podcast feed and episode URLs redirect (301) to the current slug. */
+  formerSlugs: text("former_slugs").array().notNull().default(sql`'{}'::text[]`),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });

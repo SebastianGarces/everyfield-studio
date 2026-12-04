@@ -1,6 +1,6 @@
 import { type Church, churches, type ChurchSettings, churchSettings, type Db, sermons } from "@studio/db";
 import { PublishPodcastInput } from "@studio/shared";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, arrayContains, eq, isNotNull } from "drizzle-orm";
 import { error, json, readJson } from "../http.ts";
 import { enqueueOrRetry } from "../jobs/queue.ts";
 import { pendingSteps } from "../jobs/steps.ts";
@@ -81,9 +81,15 @@ export async function podcastPublic(db: Db, storage: MediaStorage, req: Request,
   } catch {
     return notFound();
   }
-  if (parts.length === 3 && parts[2] === "feed.xml") return podcastFeed(db, storage, slug, config);
   const [church] = await db.select().from(churches).where(eq(churches.slug, slug));
-  if (!church) return notFound();
+  if (!church) {
+    // A renamed show: podcast apps follow a 301 and update the feed URL they keep.
+    const [renamed] = await db.select({ slug: churches.slug }).from(churches).where(arrayContains(churches.formerSlugs, [slug]));
+    if (!renamed) return notFound();
+    const location = [config.publicBaseUrl, "podcast", encodeURIComponent(renamed.slug), ...parts.slice(2)].join("/");
+    return new Response(null, { status: 301, headers: { location } });
+  }
+  if (parts.length === 3 && parts[2] === "feed.xml") return podcastFeed(db, storage, slug, config);
   if (parts.length === 3 && parts[2] === "cover.jpg") {
     const key = await ensureCover(storage, church);
     return serveFile(storage.file(key), req);

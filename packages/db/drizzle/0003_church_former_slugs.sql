@@ -1,0 +1,1 @@
+ALTER TABLE "churches" ADD COLUMN "former_slugs" text[] DEFAULT '{}'::text[] NOT NULL;

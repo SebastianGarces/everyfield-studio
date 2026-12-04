@@ -315,6 +315,15 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const kinds = (await db.select({ kind: processingJobs.kind }).from(processingJobs).where(eq(processingJobs.sermonId, id))).map((j) => j.kind);
       expect(kinds.filter((k) => k === "youtube_upload")).toHaveLength(1);
       expect(kinds.filter((k) => k === "podcast_publish")).toHaveLength(1);
+
+      // Renaming the show keeps the old feed and episode URLs working: a 301 to the new slug.
+      await db.update(churches).set({ slug: "vertical-renamed", formerSlugs: ["vertical-test"] }).where(eq(churches.id, church!.id));
+      for (const path of ["feed.xml", `episodes/${id}-r${d.editRevision}.mp3`]) {
+        const moved = await publicApp(new Request(`${BASE}/podcast/vertical-test/${path}`));
+        expect([moved.status, moved.headers.get("location")]).toEqual([301, `${BASE}/podcast/vertical-renamed/${path}`]);
+      }
+      expect((await publicApp(new Request(`${BASE}/podcast/vertical-renamed/feed.xml`))).status).toBe(200);
+      expect((await publicApp(new Request(`${BASE}/podcast/never-existed/feed.xml`))).status).toBe(404);
     },
     240_000,
   );
