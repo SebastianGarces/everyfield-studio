@@ -301,17 +301,19 @@ export function cheapestChain(n: number, cost: (i: number, j: number) => number,
     return true;
   };
   if (n > 14) {
+    // Greedy, with a plain array of placed files: a 32-bit mask would wrap past 31 files.
     const order: number[] = [];
-    let mask = 0;
+    const placed = new Array<boolean>(n).fill(false);
+    const free = (j: number) => !placed[j] && rank.every((r, k) => placed[k] || r >= rank[j]!);
     while (order.length < n) {
       const last = order.at(-1);
       let best = -1;
       for (let j = 0; j < n; j++) {
-        if (!allowed(mask, j)) continue;
+        if (!free(j)) continue;
         if (best < 0 || (last !== undefined && cost(last, j) < cost(last, best))) best = j;
       }
       order.push(best);
-      mask |= 1 << best;
+      placed[best] = true;
     }
     return order;
   }

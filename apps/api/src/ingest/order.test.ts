@@ -135,6 +135,13 @@ describe("ordering a recording's files", () => {
     expect(cheapestChain(4, (i, j) => c[i]![j]!, [1, 1, 1, 0])).toEqual([3, 0, 1, 2]);
   });
 
+  test("INV-order: a recording of the most files allowed orders every file exactly once", () => {
+    // Past 31 files a 32-bit placed-mask wraps; ranks put them in reverse so the greedy chain must follow them.
+    const n = 40;
+    const order = cheapestChain(n, (i, j) => (j === i + 1 ? 0 : 1), Array.from({ length: n }, (_, k) => n - k));
+    expect(order).toEqual(Array.from({ length: n }, (_, k) => n - 1 - k));
+  });
+
   test("INV-order: gaps by the camera clock, whether it stamps a file's start or its end", () => {
     const parts = recording(3, { clock: true, durations: [600, 600, 300] });
     parts[2]!.createdAtMs! += 12_000; // 12 s not recorded before the third file
