@@ -117,10 +117,17 @@ export type YouTubeVisibility = z.infer<typeof YouTubeVisibility>;
 /**
  * Why the last Connect YouTube attempt did not connect. Kept on the church until a connect succeeds or the pastor
  * disconnects, so Connections and the inline prompts can say what happened and offer Try again.
- * `cancelled`: he backed out of Google's sign-in (Google answers `access_denied`). `no_channel`: the Google account
- * has no YouTube channel. `failed`: anything else (Google refused the code, the network dropped).
+ * `cancelled`: he backed out of Google's sign-in (Google answers `access_denied`). `failed`: anything else (Google
+ * refused the code, the network dropped). An account with no YouTube channel connects fine: connecting doesn't read
+ * the channel, so that shows on the first post instead.
  */
-export const YOUTUBE_CONNECT_PROBLEMS = ["cancelled", "no_channel", "failed"] as const;
+/**
+ * Why a post failed when the connected Google account has no YouTube channel (Claire's words, exact). The worker
+ * fails the job with it and the pages recognize it to point at Connections instead of offering Try again.
+ */
+export const YOUTUBE_NO_CHANNEL_MESSAGE = "This Google account doesn't have a YouTube channel. Disconnect and connect the church's channel account.";
+
+export const YOUTUBE_CONNECT_PROBLEMS = ["cancelled", "failed"] as const;
 export const YouTubeConnectProblem = z.enum(YOUTUBE_CONNECT_PROBLEMS);
 export type YouTubeConnectProblem = z.infer<typeof YouTubeConnectProblem>;
 

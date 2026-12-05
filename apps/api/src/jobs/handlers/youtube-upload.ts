@@ -3,6 +3,7 @@ import type { YouTubeVisibility } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import {
   GoogleError,
+  NO_CHANNEL,
   refreshAccessToken,
   sendChunk,
   startUpload,
@@ -10,6 +11,7 @@ import {
   thumbnailProblem,
   UPLOAD_CHUNK_BYTES,
   uploadStatus,
+  type UploadedChannel,
   type UploadProgress,
   type VideoMetadata,
   type YouTubeApi,
@@ -69,6 +71,18 @@ export async function accessToken(db: Db, api: YouTubeApi, churchId: string, opt
 }
 
 const status = (err: unknown) => (err instanceof GoogleError ? err.status : undefined);
+
+/** A 401 a fresh token fixes. Not `youtubeSignupRequired`: that account has no channel, whatever the token. */
+const staleToken = (err: unknown) => status(err) === 401 && !(err instanceof GoogleError && err.reason === NO_CHANNEL);
+
+/**
+ * Remember which channel the connection posts to, from the upload's own answer: connecting no longer reads it
+ * (no youtube.readonly), so Connections names the channel from the first post on.
+ */
+async function rememberChannel(db: Db, churchId: string, channel: UploadedChannel | null): Promise<void> {
+  if (!channel) return;
+  await db.update(youtubeConnections).set({ channelId: channel.id, channelTitle: channel.title }).where(eq(youtubeConnections.churchId, churchId));
+}
 
 /** A Google answer that will be the same on every attempt fails the job now instead of after 3 tries. */
 function failFast(err: unknown): never {
@@ -156,7 +170,7 @@ export async function applyThumbnail(
     try {
       await setThumbnail(youtube, await accessToken(db, youtube, churchId, { signal }), videoId, file, contentType, signal);
     } catch (err) {
-      if (status(err) !== 401) throw err;
+      if (!staleToken(err)) throw err;
       await setThumbnail(youtube, await accessToken(db, youtube, churchId, { force: true, signal }), videoId, file, contentType, signal);
     }
   } catch (err) {
@@ -237,11 +251,18 @@ interface UploadTarget {
   saveSession: (uri: string) => Promise<void>;
 }
 
+/** Upload `file`, then remember the channel it went to. Returns the new video's id. */
+async function resumableUpload(ctx: JobContext, youtube: YouTubeApi, target: UploadTarget): Promise<string> {
+  const done = await sendResumable(ctx, youtube, target);
+  await rememberChannel(ctx.db, target.churchId, done.channel);
+  return done.videoId;
+}
+
 /**
  * Upload `file` with a resumable session sent in chunks, so the page shows progress and a dropped connection costs
- * one chunk. Resumes `savedSession` when Google still has it. Returns the new video's id.
+ * one chunk. Resumes `savedSession` when Google still has it.
  */
-async function resumableUpload({ db, step, signal }: JobContext, youtube: YouTubeApi, target: UploadTarget): Promise<string> {
+async function sendResumable({ db, step, signal }: JobContext, youtube: YouTubeApi, target: UploadTarget): Promise<{ videoId: string; channel: UploadedChannel | null }> {
   await step("upload", "running", "Connecting");
   const { file, churchId } = target;
   const size = file.size;
@@ -252,7 +273,7 @@ async function resumableUpload({ db, step, signal }: JobContext, youtube: YouTub
     try {
       return await call(token);
     } catch (err) {
-      if (status(err) !== 401) throw err;
+      if (!staleToken(err)) throw err;
       token = await accessToken(db, youtube, churchId, { force: true, signal });
       return call(token);
     }
@@ -292,5 +313,5 @@ async function resumableUpload({ db, step, signal }: JobContext, youtube: YouTub
   }
   if (!progress || "gone" in progress) throw new Error("YouTube dropped the upload session; trying again starts a new one.");
   if (!progress.done) throw new Error("The upload did not finish; trying again resumes it.");
-  return progress.videoId;
+  return { videoId: progress.videoId, channel: progress.channel };
 }

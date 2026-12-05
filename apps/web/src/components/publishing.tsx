@@ -1,9 +1,10 @@
-import { type AiFeature, JOB_STEPS, type JobSummary, type SermonDetail } from "@studio/shared";
+import { type AiFeature, JOB_STEPS, type JobSummary, type SermonDetail, YOUTUBE_NO_CHANNEL_MESSAGE } from "@studio/shared";
+import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { aiUsageQuery, publishPodcast, publishYouTube, sermonQuery, youtubeConnectHref } from "../lib/api";
 import { formatPreachedOn } from "../lib/format";
-import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
+import { postsTo, problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
 import { JobLine } from "./ui";
 import { ThumbnailPicker, ThumbnailResult } from "./thumbnail";
 import { PostedVideoNote, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
@@ -31,6 +32,17 @@ export function RunningJob({ job }: { job: JobSummary }) {
 }
 
 export function Failure({ job, retryLabel, onRetry, busy }: { job: JobSummary; retryLabel: string; onRetry: () => void; busy: boolean }) {
+  // Posting again with the same account fails the same way: the fix is on Connections.
+  if (job.lastError === YOUTUBE_NO_CHANNEL_MESSAGE) {
+    return (
+      <div role="alert" className="note-danger" data-testid="youtube-no-channel">
+        <p>{job.lastError}</p>
+        <Link to="/settings/connections" className="mt-2 inline-block font-medium underline underline-offset-2">
+          Open Connections
+        </Link>
+      </div>
+    );
+  }
   return (
     <div role="alert" className="note-danger">
       <p>{job.lastError ?? "Something went wrong."}</p>
@@ -150,13 +162,13 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
 
   return (
     <Card id="youtube-card" title="YouTube" icon={<Badge className="bg-[oklch(0.6_0.22_27)]" />}>
-      {notice === "connected" && yt.channel && <p className="note-ok">YouTube connected.</p>}
-      {!yt.channel ? (
+      {notice === "connected" && yt.account && <p className="note-ok">YouTube connected.</p>}
+      {!yt.account ? (
         <YouTubeConnectPrompt youtube={{ ...yt, problem: yt.problem ?? problemFromNotice(notice) }} churchId={s.churchId} returnTo={returnTo} what="this sermon" />
       ) : (
         <>
           <p className="text-sm text-muted">
-            Connected to <span className="font-medium text-ink">{yt.channel.title}</span> ·{" "}
+            Connected to <span className="font-medium text-ink">{postsTo(yt.account)}</span> ·{" "}
             <a className="underline" href={youtubeConnectHref(s.churchId, returnTo)} data-testid="youtube-reconnect">
               Reconnect
             </a>

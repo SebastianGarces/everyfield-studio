@@ -286,12 +286,23 @@ export const ClipsState = z.object({
 });
 export type ClipsState = z.infer<typeof ClipsState>;
 
+/**
+ * A YouTube connection as the pastor sees it: the Google account he signed in with, and the channel once the first
+ * post has named it. `email` is null on connections made before Studio kept it.
+ */
+export const YouTubeAccount = z.object({
+  email: z.string().nullable(),
+  channel: z.object({ id: z.string(), title: z.string() }).nullable(),
+});
+export type YouTubeAccount = z.infer<typeof YouTubeAccount>;
+
 export const YouTubeState = z.object({
   /** Client id and secret are set in the environment. */
   configured: z.boolean(),
   /** The redirect URI to register in the Google Cloud console. */
   redirectUri: z.string().nullable(),
-  channel: z.object({ id: z.string(), title: z.string() }).nullable(),
+  /** The connected Google account, or null when YouTube isn't connected. */
+  account: YouTubeAccount.nullable(),
   job: JobSummary.nullable(),
   video: PostedVideo.nullable(),
   /** AI-written title and description for the current edit, or null (the form starts from the sermon's details). */
@@ -342,7 +353,7 @@ export type PostClipYouTubeInput = z.infer<typeof PostClipYouTubeInput>;
 export const YouTubeConnection = z.discriminatedUnion("status", [
   z.object({ status: z.literal("not_set_up") }),
   z.object({ status: z.literal("not_connected"), problem: YouTubeConnectProblem.nullable() }),
-  z.object({ status: z.literal("connected"), channel: z.object({ id: z.string(), title: z.string() }) }),
+  z.object({ status: z.literal("connected"), ...YouTubeAccount.shape }),
 ]);
 export type YouTubeConnection = z.infer<typeof YouTubeConnection>;
 

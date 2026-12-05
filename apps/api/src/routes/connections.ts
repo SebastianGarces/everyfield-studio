@@ -1,8 +1,8 @@
 import { churches, churchSettings, type Db, youtubeConnections } from "@studio/db";
-import type { ConnectionsResponse, YouTubeConnectProblem } from "@studio/shared";
+import type { ConnectionsResponse, YouTubeAccount, YouTubeConnectProblem } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { error, json } from "../http.ts";
-import { authorizeUrl, exchangeCode, GoogleError, myChannel, NO_CHANNEL, revokeToken, signState, verifyState, type YouTubeApi } from "../youtube/google.ts";
+import { authorizeUrl, exchangeCode, revokeToken, signState, verifyState, type YouTubeApi } from "../youtube/google.ts";
 import { feedUrl } from "./podcast.ts";
 
 /** Where the Connections page lives; the callback falls back here when it can't tell where the pastor came from. */
@@ -29,7 +29,7 @@ export async function getConnections(deps: ConnectionsDeps, churchId: string): P
     youtube: !deps.youtube
       ? { status: "not_set_up" }
       : row.conn
-        ? { status: "connected", channel: { id: row.conn.channelId, title: row.conn.channelTitle } }
+        ? { status: "connected", ...youtubeAccount(row.conn) }
         : { status: "not_connected", problem: row.settings?.youtubeConnectProblem ?? null },
     podcast: {
       feedUrl: feedUrl(deps.publicBaseUrl, row.church.slug),
@@ -38,6 +38,14 @@ export async function getConnections(deps: ConnectionsDeps, churchId: string): P
     },
   };
   return json(body);
+}
+
+/** The connected account as the pages show it: the Google email, and the channel once a post has named it. */
+export function youtubeAccount(conn: typeof youtubeConnections.$inferSelect): YouTubeAccount {
+  return {
+    email: conn.googleEmail,
+    channel: conn.channelId ? { id: conn.channelId, title: conn.channelTitle ?? conn.channelId } : null,
+  };
 }
 
 /** A URL only this computer can open (`STUDIO_PUBLIC_BASE_URL` left at its localhost default). */
@@ -102,10 +110,11 @@ export async function youtubeCallback(deps: ConnectionsDeps, url: URL): Promise<
   try {
     const tokens = await exchangeCode(deps.youtube, code);
     if (!tokens.refreshToken) throw new Error("Google returned no refresh token");
-    const channel = await myChannel(deps.youtube, tokens.accessToken);
+    // No channel lookup (that would need youtube.readonly): the first upload's answer names the channel.
     const values = {
-      channelId: channel.id,
-      channelTitle: channel.title,
+      googleEmail: tokens.email,
+      channelId: null,
+      channelTitle: null,
       refreshToken: tokens.refreshToken,
       accessToken: tokens.accessToken,
       accessTokenExpiresAt: tokens.expiresAt,
@@ -116,6 +125,6 @@ export async function youtubeCallback(deps: ConnectionsDeps, url: URL): Promise<
     return back(state.returnTo, { youtube: "connected" });
   } catch (err) {
     console.error("youtube callback", err);
-    return fail(err instanceof GoogleError && err.reason === NO_CHANNEL ? "no_channel" : "failed");
+    return fail("failed");
   }
 }

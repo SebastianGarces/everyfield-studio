@@ -1,4 +1,4 @@
-import type { YouTubeConnectProblem } from "@studio/shared";
+import type { YouTubeAccount, YouTubeConnectProblem } from "@studio/shared";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { youtubeConnectHref } from "../lib/api";
@@ -11,7 +11,6 @@ export type ConnectProblem = YouTubeConnectProblem | "expired";
 
 export const CONNECT_PROBLEM_TEXT: Record<ConnectProblem, string> = {
   cancelled: "The Google sign-in was cancelled, so YouTube isn't connected.",
-  no_channel: "That Google account has no YouTube channel. Sign in with the account that owns the church's channel.",
   failed: "Google didn't finish connecting YouTube. Wait a minute, then try again.",
   expired: "The Google sign-in took too long and expired.",
 };
@@ -19,6 +18,11 @@ export const CONNECT_PROBLEM_TEXT: Record<ConnectProblem, string> = {
 /** The `?youtube=` value Google's return leaves in the URL, when it names a failure. */
 export function problemFromNotice(notice: string | undefined): ConnectProblem | null {
   return notice && notice in CONNECT_PROBLEM_TEXT ? (notice as ConnectProblem) : null;
+}
+
+/** Who posts go to, in one phrase: the channel once a post has named it, else the Google account's email. */
+export function postsTo(account: YouTubeAccount): string {
+  return account.channel?.title ?? account.email ?? "the connected YouTube account";
 }
 
 /**
@@ -54,7 +58,8 @@ export function ConnectYouTubeButton({ churchId, returnTo, label = "Connect YouT
 
 export interface YouTubeStatus {
   configured: boolean;
-  channel: { title: string } | null;
+  /** The connected Google account; null while YouTube isn't connected. */
+  account: YouTubeAccount | null;
   problem: ConnectProblem | null;
 }
 
@@ -63,7 +68,7 @@ export interface YouTubeStatus {
  * channel is connected. Without Google sign-in credentials it says Not set up yet, with nothing to click.
  */
 export function YouTubeConnectPrompt({ youtube, churchId, returnTo, what }: { youtube: YouTubeStatus; churchId: string; returnTo: string; what: string }) {
-  if (youtube.channel) return null;
+  if (youtube.account) return null;
   if (!youtube.configured) {
     return (
       <div className="note-muted" data-testid="youtube-not-set-up">

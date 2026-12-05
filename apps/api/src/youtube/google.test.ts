@@ -10,7 +10,6 @@ const api: YouTubeApi = {
   redirectUri: "http://localhost:3000/api/youtube/callback",
   authUrl: `${server.url}auth`,
   tokenUrl: `${server.url}token`,
-  apiBase: `${server.url}yt`,
   uploadUrl: `${server.url}upload`,
   revokeUrl: `${server.url}revoke`,
   thumbnailUrl: `${server.url}thumbnails`,

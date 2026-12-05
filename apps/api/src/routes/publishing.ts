@@ -27,6 +27,7 @@ import { pendingSteps } from "../jobs/steps.ts";
 import { run } from "../media/ffmpeg.ts";
 import { type MediaStorage, sermonKey } from "../media/storage.ts";
 import { watchUrl, YOUTUBE_RECONNECT_MESSAGE, type YouTubeApi } from "../youtube/google.ts";
+import { youtubeAccount } from "./connections.ts";
 import { feedUrl, podcastJobKey } from "./podcast.ts";
 import { mediaPath, toJobSummary } from "./sermons.ts";
 
@@ -127,7 +128,7 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
     youtube: {
       configured: deps.youtube != null,
       redirectUri: deps.youtube?.redirectUri ?? null,
-      channel: conn ? { id: conn.channelId, title: conn.channelTitle } : null,
+      account: conn ? youtubeAccount(conn) : null,
       job: ytJob,
       suggestion:
         s.youtubeSuggestion && s.youtubeSuggestion.editRevision === rev
