@@ -123,7 +123,7 @@ function YouTubeRow({ data, notice }: { data: ConnectionsResponse; notice?: stri
 
   if (yt.status === "not_set_up") {
     return (
-      <Row {...base} detail="Post sermons and clips to the church's channel as Private videos." state={<Pill tone="muted" testId="youtube-state">Not set up yet</Pill>}>
+      <Row {...base} detail="Post sermons and clips to the church's channel." state={<Pill tone="muted" testId="youtube-state">Not set up yet</Pill>}>
         <p className="text-sm text-faint">Studio can't sign in to YouTube yet. There's nothing to do here for now.</p>
       </Row>
     );
@@ -134,7 +134,7 @@ function YouTubeRow({ data, notice }: { data: ConnectionsResponse; notice?: stri
         {...base}
         detail={
           <>
-            Posting to <span className="font-medium text-ink" data-testid="youtube-channel">{yt.channel.title}</span> as Private videos.
+            Posting to <span className="font-medium text-ink" data-testid="youtube-channel">{yt.channel.title}</span>. You choose who can see each post.
           </>
         }
         state={
@@ -158,7 +158,7 @@ function YouTubeRow({ data, notice }: { data: ConnectionsResponse; notice?: stri
   return (
     <Row
       {...base}
-      detail="Post sermons and clips to the church's channel as Private videos. Sign in with the church's YouTube account once."
+      detail="Post sermons and clips to the church's channel. Sign in with the church's YouTube account once."
       state={
         <>
           <Pill tone="muted" testId="youtube-state">Not connected</Pill>

@@ -7,6 +7,8 @@ import {
   EditClipPostInput,
   type JobSummary,
   MakeClipsInput,
+  type PostedVideo,
+  type YouTubeVisibility,
   PostClipYouTubeInput,
   PublishYouTubeInput,
   type SermonPublishing,
@@ -61,9 +63,24 @@ export function toClipSummary(c: Clip, youtubeJob: JobSummary | null = null): Cl
     lastError: c.lastError,
     framing: c.framing,
     cropX: c.cropX,
-    youtube: c.youtubeVideoId && !c.youtubeUploadUri ? { id: c.youtubeVideoId, url: watchUrl(c.youtubeVideoId), title: c.youtubeTitle ?? c.title } : null,
+    youtube: c.youtubeVideoId && !c.youtubeUploadUri ? postedVideo(c.youtubeVideoId, c.youtubeTitle ?? c.title, c) : null,
     youtubeJob,
   };
+}
+
+/** A posted video as the page shows it. Rows posted before visibility existed were Private. */
+function postedVideo(id: string, title: string, row: { youtubeVisibility: YouTubeVisibility | null; youtubePublishAt: Date | null }): PostedVideo {
+  return { id, url: watchUrl(id), title, visibility: row.youtubeVisibility ?? "private", publishAt: row.youtubePublishAt?.toISOString() ?? null };
+}
+
+/** Publish on must leave YouTube time to take the upload: at least this far ahead. */
+export const MIN_SCHEDULE_LEAD_MS = 5 * 60_000;
+
+/** A refusal for a Publish on time that is too soon or past, or null when it is fine (or not set). */
+export function scheduleProblem(publishAt: string | null, now = Date.now()): Response | null {
+  if (!publishAt) return null;
+  if (new Date(publishAt).getTime() - now < MIN_SCHEDULE_LEAD_MS) return error(422, "Pick a Publish on time at least 5 minutes from now.");
+  return null;
 }
 
 async function jobByKey(db: Db, key: string) {
@@ -118,9 +135,14 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
           : null,
       needsReconnect: ytJob?.status === "failed" && (ytJob.lastError ?? "").includes(YOUTUBE_RECONNECT_MESSAGE),
       problem: deps.youtube && !conn ? (settings?.youtubeConnectProblem ?? null) : null,
+      thumbnail: s.youtubeThumbnailKey ? { url: mediaPath(s.youtubeThumbnailKey), frameSeconds: s.youtubeThumbnailFrameSeconds } : null,
+      thumbnailResult:
+        s.youtubeVideoId && !s.youtubeUploadUri && (s.youtubeThumbnailSetAt || s.youtubeThumbnailError)
+          ? { applied: Boolean(s.youtubeThumbnailSetAt), error: s.youtubeThumbnailError }
+          : null,
       video:
         s.youtubeVideoId && !s.youtubeUploadUri
-          ? { id: s.youtubeVideoId, url: watchUrl(s.youtubeVideoId), title: s.youtubeTitle ?? s.title, privacy: "private" }
+          ? postedVideo(s.youtubeVideoId, s.youtubeTitle ?? s.title, s)
           : null,
     },
     podcast: {
@@ -333,7 +355,10 @@ export async function publishYouTube(deps: PublishingDeps, sermonId: string, req
   if (s instanceof Response) return s;
   const [conn] = await deps.db.select({ id: youtubeConnections.churchId }).from(youtubeConnections).where(eq(youtubeConnections.churchId, s.churchId));
   if (!conn) return error(409, "Connect the church's YouTube channel first.");
-  const payload: YouTubeUploadPayload = { editRevision: s.editRevision, title: input.data.title, description: input.data.description };
+  const late = scheduleProblem(input.data.publishAt);
+  if (late) return late;
+  const { title, description, visibility, publishAt } = input.data;
+  const payload: YouTubeUploadPayload = { editRevision: s.editRevision, title, description, visibility, publishAt, thumbnailKey: s.youtubeThumbnailKey };
   const { job, created } = await enqueueOrRetry(deps.db, {
     sermonId,
     kind: "youtube_upload",
@@ -341,6 +366,8 @@ export async function publishYouTube(deps: PublishingDeps, sermonId: string, req
     payload: { ...payload },
     steps: pendingSteps("youtube_upload"),
   });
+  // A new post starts with no thumbnail outcome; the job records one.
+  if (created) await deps.db.update(sermons).set({ youtubeThumbnailSetAt: null, youtubeThumbnailError: null }).where(eq(sermons.id, sermonId));
   return json({ job: toJobSummary(job) }, { status: created ? 202 : 200 });
 }
 
@@ -360,9 +387,11 @@ export async function postClipYouTube(deps: PublishingDeps, clipId: string, req:
   if (clip.status !== "ready" || !clip.storageKey) return error(409, "Wait for the clip to finish rendering, then post it.");
   const [conn] = await db.select({ id: youtubeConnections.churchId }).from(youtubeConnections).where(eq(youtubeConnections.churchId, row.churchId));
   if (!conn) return error(409, "Connect the church's YouTube channel first.");
-  const { title, description } = input.data;
+  const late = scheduleProblem(input.data.publishAt);
+  if (late) return late;
+  const { title, description, visibility, publishAt } = input.data;
   await db.update(clips).set({ title, socialCaption: description.trim() || null }).where(eq(clips.id, clip.id));
-  const payload: ClipYouTubeUploadPayload = { clipId: clip.id, captionRevision: clip.captionRevision, title, description };
+  const payload: ClipYouTubeUploadPayload = { clipId: clip.id, captionRevision: clip.captionRevision, title, description, visibility, publishAt };
   const { job, created } = await enqueueOrRetry(db, {
     sermonId: clip.sermonId,
     kind: "clip_youtube_upload",

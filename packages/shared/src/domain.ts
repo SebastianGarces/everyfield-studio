@@ -20,7 +20,7 @@ export const JOB_KINDS = [
   "podcast_publish", // extract audio, add an item to the church's podcast RSS feed
   "reel_render", // render a 9:16 vertical clip for download
   "make_clips", // transcribe the edited sermon, pick the strongest moments, queue one reel_render per clip
-  "clip_youtube_upload", // post one rendered clip to YouTube (Private)
+  "clip_youtube_upload", // post one rendered clip to YouTube
 ] as const;
 export const JobKind = z.enum(JOB_KINDS);
 export type JobKind = z.infer<typeof JobKind>;
@@ -77,8 +77,20 @@ export const CLIP_STEPS = [
   { key: "write_copy", label: "Write titles and captions" },
 ] as const;
 
-/** One video post to YouTube. */
-export const YOUTUBE_STEPS = [{ key: "upload", label: "Upload to YouTube" }] as const;
+/** The sermon's post to YouTube: the video, then its custom thumbnail (skipped when none was chosen). */
+export const YOUTUBE_STEPS = [
+  { key: "upload", label: "Upload to YouTube" },
+  { key: "thumbnail", label: "Set the thumbnail" },
+] as const;
+
+/** A clip's post to YouTube. No thumbnail step: the API can't set a custom thumbnail on a Short. */
+export const CLIP_YOUTUBE_STEPS = [{ key: "upload", label: "Upload to YouTube" }] as const;
+
+/**
+ * YouTube's custom-thumbnail rules (thumbnails.set): JPG or PNG, at most 2 MB, 16:9, at least 640 px wide. Studio
+ * renders a picked frame at 1280×720, YouTube's recommended size.
+ */
+export const THUMBNAIL_RULES = { maxBytes: 2 * 1024 * 1024, minWidth: 640, width: 1280, height: 720, ratio: 16 / 9, ratioTolerance: 0.02 } as const;
 
 /** One podcast episode. */
 export const PODCAST_STEPS = [{ key: "extract_mp3", label: "Make the episode audio" }] as const;
@@ -90,8 +102,17 @@ export const JOB_STEPS: Record<JobKind, readonly { key: string; label: string }[
   youtube_upload: YOUTUBE_STEPS,
   podcast_publish: PODCAST_STEPS,
   reel_render: [{ key: "render", label: "Render the clip" }],
-  clip_youtube_upload: YOUTUBE_STEPS,
+  clip_youtube_upload: CLIP_YOUTUBE_STEPS,
 };
+
+/**
+ * Who can see a video posted to YouTube (`status.privacyStatus`). Studio defaults to `private`: the pastor makes a
+ * post Unlisted or Public on purpose. A scheduled post (Publish on) goes up `private` and YouTube makes it public
+ * at that time.
+ */
+export const YOUTUBE_VISIBILITIES = ["private", "unlisted", "public"] as const;
+export const YouTubeVisibility = z.enum(YOUTUBE_VISIBILITIES);
+export type YouTubeVisibility = z.infer<typeof YouTubeVisibility>;
 
 /**
  * Why the last Connect YouTube attempt did not connect. Kept on the church until a connect succeeds or the pastor

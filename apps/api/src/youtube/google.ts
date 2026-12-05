@@ -1,3 +1,4 @@
+import type { YouTubeVisibility } from "@studio/shared";
 import { timingSafeEqual } from "node:crypto";
 
 /**
@@ -5,7 +6,8 @@ import { timingSafeEqual } from "node:crypto";
  *
  * Endpoints are fields, not constants, so tests point them at a local fake of Google. Credentials come from
  * the process environment (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`); this module never reads `.env`.
- * The Google Cloud project stays in Testing mode, so uploads are private (spec criterion 5).
+ * Who can see an upload is the pastor's choice (`VideoMetadata.visibility`, Private by default); since Nov 2026
+ * Google no longer forces uploads from unverified projects to Private.
  */
 
 export interface YouTubeApi {
@@ -17,6 +19,8 @@ export interface YouTubeApi {
   apiBase: string;
   uploadUrl: string;
   revokeUrl: string;
+  /** thumbnails.set (media upload). The youtube.upload scope covers it. */
+  thumbnailUrl: string;
   /** Bytes per upload request; a multiple of 256 KiB (Google's rule). Tests use a small one. */
   chunkBytes?: number;
 }
@@ -30,6 +34,7 @@ export const GOOGLE_ENDPOINTS = {
   apiBase: "https://www.googleapis.com/youtube/v3",
   uploadUrl: "https://www.googleapis.com/upload/youtube/v3/videos",
   revokeUrl: "https://oauth2.googleapis.com/revoke",
+  thumbnailUrl: "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
 } as const;
 
 /** Upload a video, and read the channel's own name so the page can say which channel is connected. */
@@ -205,6 +210,14 @@ export async function myChannel(api: YouTubeApi, accessToken: string, signal?: A
 export interface VideoMetadata {
   title: string;
   description: string;
+  visibility: YouTubeVisibility;
+  /** Publish on (ISO): the video goes up Private and YouTube makes it public at this time. */
+  publishAt: string | null;
+}
+
+/** `status` for videos.insert: a scheduled post must be `private` with `publishAt`, or YouTube rejects it. */
+export function uploadStatusFields(meta: Pick<VideoMetadata, "visibility" | "publishAt">) {
+  return meta.publishAt ? { privacyStatus: "private" as const, publishAt: meta.publishAt } : { privacyStatus: meta.visibility };
 }
 
 /** Start a resumable upload session. Returns the session URI that the bytes go to. */
@@ -220,8 +233,7 @@ export async function startUpload(api: YouTubeApi, accessToken: string, meta: Vi
     },
     body: JSON.stringify({
       snippet: { title: meta.title, description: meta.description, categoryId: "29" /* Nonprofits & Activism */ },
-      // Private until the pastor makes it public on YouTube (spec criterion 5).
-      status: { privacyStatus: "private", selfDeclaredMadeForKids: false },
+      status: { ...uploadStatusFields(meta), selfDeclaredMadeForKids: false },
     }),
   });
   if (!res.ok) throw await googleError(res, "Starting the upload");
@@ -277,4 +289,29 @@ export async function sendChunk(sessionUri: string, accessToken: string, file: B
   if (p) return p;
   if (res.ok) return { done: true, videoId: ((await res.json()) as { id: string }).id };
   throw await googleError(res, "Uploading the video");
+}
+
+/** Set a video's custom thumbnail (thumbnails.set): the image bytes as the request body. */
+export async function setThumbnail(api: YouTubeApi, accessToken: string, videoId: string, image: Blob, contentType: string, signal?: AbortSignal): Promise<void> {
+  const res = await fetch(`${api.thumbnailUrl}?videoId=${encodeURIComponent(videoId)}`, {
+    method: "POST",
+    signal,
+    headers: { authorization: `Bearer ${accessToken}`, "content-type": contentType, "content-length": String(image.size) },
+    body: image,
+  });
+  if (!res.ok) throw await googleError(res, "Setting the thumbnail");
+}
+
+/**
+ * Why YouTube didn't take a thumbnail, in words for the pastor. The commonest cause: custom thumbnails need a
+ * phone-verified channel, and YouTube answers 403 until it is.
+ */
+export function thumbnailProblem(err: unknown): string {
+  if (err instanceof GoogleError) {
+    if (err.status === 403) return "YouTube didn't take the thumbnail: this channel can't use custom thumbnails yet. Verify the channel at youtube.com/verify, then try again.";
+    if (err.status === 413 || err.reason === "mediaBodyTooLarge") return "YouTube didn't take the thumbnail: the image is over 2 MB.";
+    if (err.reason === "invalidImage") return "YouTube didn't take the thumbnail: it couldn't read the image. Pick another one.";
+    if (err.status === 401 || err.reason === "invalid_grant") return "YouTube didn't take the thumbnail: the connection needs to be renewed. Reconnect YouTube, then try again.";
+  }
+  return "YouTube didn't take the thumbnail. The video is up; try the thumbnail again in a minute.";
 }

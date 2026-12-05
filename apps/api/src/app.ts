@@ -5,6 +5,7 @@ import { serveFile } from "./media/serve.ts";
 import type { MediaStorage } from "./media/storage.ts";
 import { type DbPing, health } from "./routes/health.ts";
 import { podcastPublic, publishPodcast } from "./routes/podcast.ts";
+import { removeThumbnail, retryThumbnail, thumbnailFromFrame, uploadThumbnail } from "./routes/thumbnail.ts";
 import { disconnectYouTube, getConnections, youtubeCallback, youtubeConnect } from "./routes/connections.ts";
 import { deleteClip, editCaptions, editClipPost, makeClipsRoute, postClipYouTube, publishYouTube, transcriptRoute, trimClip, waveformRoute } from "./routes/publishing.ts";
 import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
@@ -76,6 +77,10 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 4 && parts[3] === "transcript" && m === "GET") return transcriptRoute(deps.db, deps.storage, id, url);
       if (parts.length === 4 && parts[3] === "waveform" && m === "GET") return waveformRoute(deps.db, deps.storage, id, url);
       if (parts.length === 4 && parts[3] === "youtube" && m === "POST") return publishYouTube(deps, id, req);
+      if (parts.length === 5 && parts[3] === "youtube" && parts[4] === "thumbnail" && m === "POST") return retryThumbnail(deps, id);
+      if (parts.length === 5 && parts[3] === "thumbnail" && parts[4] === "frame" && m === "POST") return thumbnailFromFrame(deps, id, req);
+      if (parts.length === 4 && parts[3] === "thumbnail" && m === "PUT") return uploadThumbnail(deps, id, req);
+      if (parts.length === 4 && parts[3] === "thumbnail" && m === "DELETE") return removeThumbnail(deps, id);
       if (parts.length === 4 && parts[3] === "podcast" && m === "POST") return publishPodcast(deps.db, id, req);
     }
 

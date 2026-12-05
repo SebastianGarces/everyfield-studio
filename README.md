@@ -101,8 +101,8 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   click. With them, the pastor clicks Connect YouTube on Connections, on a clip's Post tab or on the sermon's Publish
   view, signs in, and comes back to the same page; a cancelled or failed sign-in is kept on the church
   (`church_settings.youtube_connect_problem`) and shown with Try again until a connect succeeds or he disconnects.
-  Disconnect deletes the tokens and asks Google to revoke them. Every upload is Private: Google keeps videos from an
-  app it hasn't reviewed Private.
+  Disconnect deletes the tokens and asks Google to revoke them. Each post is Private, Unlisted or Public (Private by
+  default), or scheduled with Publish on (`status.publishAt`: it goes up Private and YouTube makes it public then).
 - **Build on the machine that runs it.** `bun run build` copies the native caption renderer (`@resvg/resvg-js`) for
   the build machine's platform only (darwin-arm64 on an Apple Silicon Mac). A `dist/` built there fails at import on
   an Intel Mac or Linux; run `bun install && bun run build` on the target machine instead of copying `dist/`.
