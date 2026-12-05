@@ -12,6 +12,7 @@ import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit
 import { localTranscriber, type TranscriberSource } from "./edit/transcriber.ts";
 import type { YouTubeApi } from "./youtube/google.ts";
 import { aiUsageRoute } from "./routes/ai-usage.ts";
+import { deleteChurch, deleteSermon, getChurch } from "./routes/delete.ts";
 import { joinUploads, orderUploads, putUpload } from "./routes/uploads.ts";
 
 export interface AppDeps {
@@ -50,6 +51,10 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
     if (m === "GET" && (url.pathname === "/health" || url.pathname === "/api/health")) return health(ping, deps.version);
 
     if (parts[0] === "api" && parts[1] === "churches" && parts.length === 2 && m === "GET") return listChurches(deps.db);
+    if (parts[0] === "api" && parts[1] === "churches" && parts.length === 3 && parts[2] && UUID_RE.test(parts[2])) {
+      if (m === "GET") return getChurch(deps.db, parts[2]);
+      if (m === "DELETE") return deleteChurch(deps, parts[2], req);
+    }
     if (parts[0] === "api" && parts[1] === "churches" && parts.length === 4 && parts[2] && UUID_RE.test(parts[2])) {
       if (parts[3] === "connections" && m === "GET") return getConnections(deps, parts[2]);
       if (parts[3] === "youtube" && m === "DELETE") return disconnectYouTube(deps, parts[2]);
@@ -71,6 +76,7 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 2 && m === "POST") return createSermon(deps.db, deps.storage, req);
       if (!id || !UUID_RE.test(id)) return error(404, "not found");
       if (parts.length === 3 && m === "GET") return getSermon(deps, id);
+      if (parts.length === 3 && m === "DELETE") return deleteSermon(deps, id);
       if (parts.length === 4 && parts[3] === "edit" && m === "POST") return startEdit(deps.db, id, req);
       if (parts.length === 4 && parts[3] === "jobs" && m === "GET") return listJobs(deps.db, id);
       if (parts.length === 4 && parts[3] === "clips" && m === "POST") return makeClipsRoute(deps, id, req);

@@ -1,13 +1,26 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { SermonStatusBadge, SystemStatus } from "../components/status";
+import { quotedEnd } from "../components/confirm-delete";
 import { Cover, Icon } from "../components/ui";
 import { fetchOverview, overviewQuery } from "../lib/api";
 import { formatDuration, formatPreachedOn, missingClipsNote } from "../lib/format";
 
+interface HomeSearch {
+  /** The sermon just made, highlighted in the list. */
+  uploaded?: string;
+  /** The name of the sermon or church just deleted. */
+  deleted?: string;
+  /** Deleting the church couldn't reach Google to take back Studio's YouTube access. */
+  google?: "unreachable";
+}
+
 export const Route = createFileRoute("/")({
-  validateSearch: (search: Record<string, unknown>): { uploaded?: string } =>
-    typeof search.uploaded === "string" ? { uploaded: search.uploaded } : {},
+  validateSearch: (search: Record<string, unknown>): HomeSearch => ({
+    ...(typeof search.uploaded === "string" ? { uploaded: search.uploaded } : {}),
+    ...(typeof search.deleted === "string" ? { deleted: search.deleted } : {}),
+    ...(search.google === "unreachable" ? { google: "unreachable" as const } : {}),
+  }),
   loader: () => fetchOverview(),
   component: SermonsPage,
 });
@@ -16,7 +29,7 @@ function SermonsPage() {
   const initial = Route.useLoaderData();
   const { data } = useQuery({ ...overviewQuery, initialData: initial });
   const { health, sermons, error } = data;
-  const { uploaded } = Route.useSearch();
+  const { uploaded, deleted, google } = Route.useSearch();
   const editing = sermons.filter((s) => s.status === "processing").length;
 
   return (
@@ -40,6 +53,21 @@ function SermonsPage() {
           </div>
         </div>
       </header>
+
+      {deleted && (
+        <p role="status" className="note-ok mt-6" data-testid="deleted-notice">
+          Deleted {quotedEnd(deleted, ".")}
+        </p>
+      )}
+      {google === "unreachable" && (
+        <p role="alert" className="note-warn mt-3" data-testid="google-unreachable">
+          Studio couldn't reach Google to remove its access to your YouTube channel. Remove Everyfield Studio at{" "}
+          <a href="https://myaccount.google.com/permissions" target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2">
+            myaccount.google.com/permissions
+          </a>
+          .
+        </p>
+      )}
 
       <section aria-label="Sermon list" className="mt-8">
         <div className="mb-3 flex items-baseline justify-between px-1">

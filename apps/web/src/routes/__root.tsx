@@ -116,6 +116,10 @@ function Sidebar() {
           <Icon name="plug" />
           Connections
         </Link>
+        <Link to="/settings/church" aria-describedby="nav-settings" className={NAV_LINK} activeProps={{ className: "bg-white/[0.07] !text-ink" }} data-testid="nav-church">
+          <Icon name="home" />
+          Church
+        </Link>
       </nav>
       <LegalLinks className="mt-auto flex gap-4 px-3" />
     </aside>
