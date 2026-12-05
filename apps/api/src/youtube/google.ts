@@ -184,7 +184,10 @@ export async function revokeToken(api: YouTubeApi, token: string): Promise<boole
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ token }),
     });
-    return res.ok;
+    if (res.ok) return true;
+    // Google answers `invalid_token` for a token that is already revoked or expired: its access is gone either way.
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    return res.status === 400 && body.error === "invalid_token";
   } catch {
     return false;
   }

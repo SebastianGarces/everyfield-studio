@@ -8,7 +8,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { churches } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
 import type { JoinResult, PartsOrder, SermonSummary } from "@studio/shared";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
@@ -24,6 +24,7 @@ afterAll(async () => {
 });
 
 const BASE = "http://studio.test";
+const exists = (path: string) => access(path).then(() => true, () => false);
 
 /** One 24 s take (a slow, never-repeating zoom; room-noise-like sound), cut into files the way a camera might. */
 async function makeParts(dir: string, cuts: { name: string; start: number; end: number }[]): Promise<string[]> {
@@ -52,7 +53,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("a recording in several files", () => {
   const call = (path: string, init?: RequestInit) => app(new Request(`${BASE}${path}`, init));
   const post = (path: string, body: unknown) => call(path, { method: "POST", body: JSON.stringify(body) });
 
-  test("AC:MULTI-JOIN-001 AC:MULTI-JOIN-002 shuffled, misnumbered files are ordered by their seams, the overlap is trimmed, and the join feeds the sermon", async () => {
+  test("AC:MULTI-JOIN-001 AC:MULTI-JOIN-002 AC:DELETE-SERMON-3 shuffled, misnumbered files are ordered by their seams, the overlap is trimmed, and the join feeds the sermon", async () => {
     // True order: first 0–10 s, second 7–17 s (repeats 3 s of the first), third 17–24 s. File numbers lie.
     const [first, second, third] = await makeParts(mediaDir, [
       { name: "take2.mp4", start: 0, end: 10 },
@@ -99,7 +100,15 @@ describe.skipIf(!tdb || !hasFfmpeg)("a recording in several files", () => {
     const [church] = await db.insert(churches).values({ name: "Parts", slug: "parts" }).returning();
     const created = await post("/api/sermons", { churchId: church!.id, title: "Joined", rawUploadId: joinId });
     expect(created.status).toBe(201);
-    expect(((await created.json()) as SermonSummary).rawDurationSeconds).toBeCloseTo(stored.durationSeconds, 3);
+    const sermon = (await created.json()) as SermonSummary;
+    expect(sermon.rawDurationSeconds).toBeCloseTo(stored.durationSeconds, 3);
+
+    // AC:DELETE-SERMON-3 Deleting the sermon deletes the joined recording and the files it was joined from.
+    const folders = [joinId, ...Object.values(ids)].map((id) => join(mediaDir, "media", "uploads", id));
+    for (const f of folders) expect(await exists(f)).toBe(true);
+    expect((await call(`/api/sermons/${sermon.id}`, { method: "DELETE" })).status).toBe(204);
+    for (const f of folders) expect(await exists(f)).toBe(false);
+    expect((await call(`/api/sermons/${sermon.id}`)).status).toBe(404);
   }, 60_000);
 
   test("AC:MULTI-JOIN-003 files whose formats differ are encoded once to the first file's frame", async () => {

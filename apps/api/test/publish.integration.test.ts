@@ -5,11 +5,11 @@
  * stand-in that "hears" known sentences at known times; the real whisper.cpp run is in the PR's proof.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { aiUsage, churches, churchSettings, processingJobs, youtubeConnections } from "@studio/db";
+import { aiUsage, bumpers, churches, churchSettings, clips, processingJobs, sermons, youtubeConnections } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
-import type { AiUsageSummary, ClipSummary, ConnectionsResponse, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
-import { eq } from "drizzle-orm";
-import { mkdtemp, rm } from "node:fs/promises";
+import type { AiUsageSummary, ChurchDetail, ClipSummary, ConnectionsResponse, DeleteChurchResult, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
+import { eq, inArray } from "drizzle-orm";
+import { access, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
@@ -19,11 +19,12 @@ import type { AiBackend } from "../src/ai/model.ts";
 import { JUDGE_RUBRIC } from "../src/clips/judge.ts";
 import type { Transcriber, TranscriptSegment } from "../src/edit/transcriber.ts";
 import { handlers } from "../src/jobs/handlers/index.ts";
+import type { JobHandlers } from "../src/jobs/types.ts";
 import { runOnce } from "../src/jobs/worker.ts";
 import { probe } from "../src/media/ffmpeg.ts";
-import { createLocalStorage } from "../src/media/storage.ts";
+import { createLocalStorage, sermonKey } from "../src/media/storage.ts";
 import type { YouTubeApi } from "../src/youtube/google.ts";
-import { makeService, serviceLayout } from "./fixtures.ts";
+import { makeBumpers, makeService, serviceLayout } from "./fixtures.ts";
 import { feedProblems } from "./podcast-feed-rules.ts";
 
 const tdb = await createTestDatabase();
@@ -535,6 +536,118 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
     },
     240_000,
   );
+
+  test(
+    "AC:DELETE-SERMON-1 AC:DELETE-SERMON-2 AC:DELETE-CHURCH-1 AC:DELETE-CHURCH-2 delete a sermon, then the church: rows and files gone, Google access revoked, YouTube videos left alone",
+    async () => {
+      const exists = (key: string) => access(storage.pathFor(key)).then(() => true, () => false);
+      const upload = async (path: string) => {
+        const uploadId = crypto.randomUUID();
+        expect((await call(`/api/uploads/${uploadId}?name=${path.split("/").at(-1)}`, { method: "PUT", body: Bun.file(path) })).status).toBe(201);
+        return uploadId;
+      };
+      // The sermon the test above edited, clipped, captioned, thumbnailed and published everywhere.
+      const [a] = await db.select().from(sermons).where(eq(sermons.title, "Who is Like the Lord?"));
+      const churchId = a!.churchId;
+      const sermonFolder = (id: string) => sermonKey(churchId, id, "").replace(/\/$/, "");
+      const aClips = await db.select().from(clips).where(eq(clips.sermonId, a!.id));
+      expect(aClips.length).toBeGreaterThan(0);
+      for (const key of [a!.rawStorageKey!, a!.masterStorageKey!, a!.audioStorageKey!, a!.youtubeThumbnailKey!, `${sermonFolder(a!.id)}/work/words-r${a!.editRevision}.json`, ...aClips.map((c) => c.storageKey!)]) {
+        expect(await exists(key)).toBe(true);
+      }
+      const aiCalls = (await db.select().from(aiUsage).where(eq(aiUsage.sermonId, a!.id))).length;
+      expect(aiCalls).toBeGreaterThan(0);
+
+      // A second sermon with an opening clip, deleted while its edit runs: the files the job writes after the
+      // delete are removed too.
+      const bumperFiles = await makeBumpers(await mkdtemp(join(mediaDir, "bumpers-")), { opening: 2, closing: 2 });
+      const b = (await (await send("POST", "/api/sermons", { churchId, title: "Deleted mid-edit", rawUploadId: await upload(join(mediaDir, "service.mp4")), openingUploadId: await upload(bumperFiles.opening) })).json()) as { id: string };
+      const [bRow] = await db.select().from(sermons).where(eq(sermons.id, b.id));
+      const [bBumper] = await db.select().from(bumpers).where(eq(bumpers.id, bRow!.openingBumperId!));
+      expect((await send("POST", `/api/sermons/${b.id}/edit`, { baseRevision: 0 })).status).toBe(202);
+      const late = sermonKey(churchId, b.id, "master-r1.mp4");
+      const deletesMidway: JobHandlers = {
+        ...handlers,
+        auto_edit: {
+          run: async (_job, ctx) => {
+            expect((await call(`/api/sermons/${b.id}`, { method: "DELETE" })).status).toBe(204);
+            await ctx.storage.write(late, "written after the delete");
+            return {};
+          },
+        },
+      };
+      expect(await runOnce(db, storage, deletesMidway, "test-worker")).toBe(true);
+      expect(await db.select().from(sermons).where(eq(sermons.id, b.id))).toEqual([]);
+      expect(await db.select().from(processingJobs).where(eq(processingJobs.sermonId, b.id))).toEqual([]);
+      expect(await db.select().from(bumpers).where(eq(bumpers.id, bBumper!.id))).toEqual([]);
+      for (const key of [bRow!.rawStorageKey!, bBumper!.storageKey, sermonFolder(b.id)]) expect(await exists(key)).toBe(false);
+
+      // Delete the published sermon: recording, edit, audio, transcript, clips, thumbnail and jobs go. The AI cost
+      // history stays, no longer tied to it. YouTube is not asked to delete anything.
+      const googleCalls = google.calls.length;
+      expect((await call(`/api/sermons/${a!.id}`, { method: "DELETE" })).status).toBe(204);
+      expect((await call(`/api/sermons/${a!.id}`)).status).toBe(404);
+      expect(await db.select().from(clips).where(eq(clips.sermonId, a!.id))).toEqual([]);
+      expect(await db.select().from(processingJobs).where(eq(processingJobs.sermonId, a!.id))).toEqual([]);
+      expect(await db.select().from(aiUsage).where(eq(aiUsage.sermonId, a!.id))).toEqual([]);
+      expect(await exists(sermonFolder(a!.id))).toBe(false);
+      expect(await exists(a!.rawStorageKey!.replace(/\/[^/]+$/, ""))).toBe(false);
+      expect(google.calls.length).toBe(googleCalls);
+      expect(await (await call("/podcast/vertical-renamed/feed.xml")).text()).not.toContain(a!.id);
+      expect((await call(`/api/sermons/${a!.id}`, { method: "DELETE" })).status).toBe(204); // twice is fine
+
+      // One more sermon, edited, with a closing clip; then delete the whole church.
+      const c = (await (await send("POST", "/api/sermons", { churchId, title: "Last one", rawUploadId: await upload(join(mediaDir, "service.mp4")), closingUploadId: await upload(bumperFiles.closing) })).json()) as { id: string };
+      await send("POST", `/api/sermons/${c.id}/edit`, { baseRevision: 0 });
+      expect(await work()).toBe(1);
+      const [cRow] = await db.select().from(sermons).where(eq(sermons.id, c.id));
+      expect(await exists(cRow!.masterStorageKey!)).toBe(true);
+      const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
+      expect(conn).toBeDefined();
+      expect((await (await call(`/api/churches/${churchId}`)).json()) as ChurchDetail).toEqual({
+        id: churchId,
+        name: "Vertical Renamed",
+        slug: "vertical-renamed",
+        holds: { sermons: 1, clips: 0, podcastEpisodes: 0, youtubeVideos: 0, youtubeChannel: "Vertical Church (test)" },
+      });
+
+      // The name must be typed: anything else deletes nothing.
+      const wrong = await send("DELETE", `/api/churches/${churchId}`, { confirmName: "Vertical" });
+      expect(wrong.status).toBe(422);
+      expect(((await wrong.json()) as { error: string }).error).toBe("Type the church's name, Vertical Renamed, to delete it.");
+      expect(await db.select().from(sermons).where(eq(sermons.id, c.id))).toHaveLength(1);
+
+      const revokes = google.calls.filter((x) => x.path === "/revoke").length;
+      const done = await send("DELETE", `/api/churches/${churchId}`, { confirmName: "  vertical renamed " });
+      expect(done.status).toBe(200);
+      expect((await done.json()) as DeleteChurchResult).toEqual({ youtube: "revoked" });
+      expect(google.calls.filter((x) => x.path === "/revoke").map((x) => x.body).slice(revokes)).toEqual([{ token: conn!.refreshToken }]);
+      expect(google.calls.filter((x) => x.method === "DELETE")).toEqual([]);
+
+      expect(await db.select().from(churches).where(eq(churches.id, churchId))).toEqual([]);
+      expect(await db.select().from(churchSettings).where(eq(churchSettings.churchId, churchId))).toEqual([]);
+      expect(await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId))).toEqual([]);
+      expect(await db.select().from(bumpers).where(eq(bumpers.churchId, churchId))).toEqual([]);
+      expect(await db.select().from(sermons).where(eq(sermons.churchId, churchId))).toEqual([]);
+      expect(await db.select().from(processingJobs).where(inArray(processingJobs.sermonId, [a!.id, b.id, c.id]))).toEqual([]);
+      expect((await call(`/api/churches/${churchId}`)).status).toBe(404);
+      expect((await call("/podcast/vertical-renamed/feed.xml")).status).toBe(404);
+      // Nothing left on disk: no church folder, and no upload a sermon or clip no longer points at.
+      expect(await exists(`churches/${churchId}`)).toBe(false);
+      expect(await readdir(storage.pathFor("uploads"))).toEqual([]);
+    },
+    120_000,
+  );
+
+  test("AC:DELETE-CHURCH-3 when Google can't be reached, the church and its tokens are deleted anyway and the answer says so", async () => {
+    const offline = createApp({ db, storage, publicBaseUrl: BASE, version: "test", youtube: { ...google.api, revokeUrl: "http://127.0.0.1:9/revoke" }, transcriber });
+    const [church] = await db.insert(churches).values({ name: "Offline Church", slug: "offline-church" }).returning();
+    await db.insert(youtubeConnections).values({ churchId: church!.id, channelId: "UC-x", channelTitle: "x", refreshToken: "rt-offline" });
+    const res = await offline(new Request(`${BASE}/api/churches/${church!.id}`, { method: "DELETE", body: JSON.stringify({ confirmName: "Offline Church" }) }));
+    expect((await res.json()) as DeleteChurchResult).toEqual({ youtube: "unreachable" });
+    expect(await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, church!.id))).toEqual([]);
+    expect(await db.select().from(churches).where(eq(churches.id, church!.id))).toEqual([]);
+  });
 
   test("AC:CONN-1 AC:CONN-2 AC:CONN-3 AC:CONN-4 AC:CONN-5 AC:CONN-7 Connections: not set up, not connected, cancelled and failed attempts, connected, disconnected", async () => {
     const [church] = await db.insert(churches).values({ name: "Connections Church", slug: "connections-church" }).returning();

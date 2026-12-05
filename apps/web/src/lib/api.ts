@@ -1,6 +1,8 @@
 import {
   AiUsageSummary,
+  ChurchDetail,
   ChurchListResponse,
+  DeleteChurchResult,
   ClipSummary,
   ConnectionsResponse,
   type CreateSermonInput,
@@ -202,6 +204,24 @@ export const connectionsQuery = (churchId: string) =>
     queryKey: ["studio", "connections", churchId],
     queryFn: () => request(`/api/churches/${churchId}/connections`, ConnectionsResponse),
   });
+
+/** The church and a count of what Studio holds for it (for Delete church). */
+export const churchQuery = (churchId: string) =>
+  queryOptions({
+    queryKey: ["studio", "church", churchId],
+    queryFn: () => request(`/api/churches/${churchId}`, ChurchDetail),
+  });
+
+/** Delete a sermon and every file made from it. Deleting one already gone is fine. */
+export async function deleteSermon(sermonId: string) {
+  const res = await fetch(`/api/sermons/${sermonId}`, { method: "DELETE", signal: AbortSignal.timeout(60_000) });
+  if (!res.ok) throw new ApiError(`Couldn't delete the sermon (${res.status}). Try again.`, res.status);
+}
+
+/** Delete the church and everything Studio holds for it. `confirmName` is what the pastor typed. */
+export function deleteChurch(churchId: string, confirmName: string) {
+  return request(`/api/churches/${churchId}`, DeleteChurchResult, { method: "DELETE", body: JSON.stringify({ confirmName }), signal: AbortSignal.timeout(120_000) });
+}
 
 export async function disconnectYouTube(churchId: string) {
   const res = await fetch(`/api/churches/${churchId}/youtube`, { method: "DELETE" });
