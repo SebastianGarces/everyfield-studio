@@ -70,9 +70,11 @@ export async function uploadThumbnail(deps: ThumbnailDeps, sermonId: string, req
   const type = (req.headers.get("content-type") ?? "").split(";")[0]!.trim();
   const ext = type === "image/jpeg" ? "jpg" : type === "image/png" ? "png" : null;
   if (!ext) return error(415, "Use a JPG or PNG image.");
-  if (Number(req.headers.get("content-length") ?? 0) > THUMBNAIL_RULES.maxBytes) return error(413, `The image is over ${MB2}. YouTube takes thumbnails up to ${MB2}.`);
-  const bytes = new Uint8Array(await req.arrayBuffer());
-  if (bytes.byteLength > THUMBNAIL_RULES.maxBytes) return error(413, `The image is over ${MB2}. YouTube takes thumbnails up to ${MB2}.`);
+  const tooBig = () => error(413, `The image is over ${MB2}. YouTube takes thumbnails up to ${MB2}.`);
+  if (Number(req.headers.get("content-length") ?? 0) > THUMBNAIL_RULES.maxBytes) return tooBig();
+  // Read with a cap, so a body sent without a content-length is never held whole in memory.
+  const bytes = await readCapped(req.body, THUMBNAIL_RULES.maxBytes);
+  if (!bytes) return tooBig();
   if (bytes.byteLength === 0) return error(400, "The image is empty.");
   const key = sermonKey(s.churchId, s.id, `thumbnail-${crypto.randomUUID()}.${ext}`);
   await deps.storage.write(key, bytes);
@@ -82,6 +84,31 @@ export async function uploadThumbnail(deps: ThumbnailDeps, sermonId: string, req
     return error(422, problem);
   }
   return useThumbnail(deps, s, key, null);
+}
+
+/** The whole body if it is at most `max` bytes; null (and the rest left unread) as soon as it goes over. */
+async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array | null> {
+  if (!body) return new Uint8Array(0);
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  const reader = body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
 }
 
 /** Why an image can't be a YouTube thumbnail, or null. */
@@ -122,6 +149,6 @@ export async function retryThumbnail(deps: ThumbnailDeps, sermonId: string): Pro
   if (!s) return error(404, "sermon not found");
   if (!s.youtubeVideoId || s.youtubeUploadUri) return error(409, "Post the sermon to YouTube first.");
   if (!s.youtubeThumbnailKey) return error(409, "Pick a thumbnail first.");
-  const result = await applyThumbnail({ db: deps.db, storage: deps.storage, signal: AbortSignal.timeout(60_000) }, deps.youtube, s.churchId, s.id, s.youtubeVideoId, s.youtubeThumbnailKey);
-  return json(result);
+  const result = await applyThumbnail({ db: deps.db, storage: deps.storage, signal: AbortSignal.timeout(60_000) }, deps.youtube, s.churchId, s.id, s.youtubeVideoId);
+  return result ? json(result) : error(409, "Pick a thumbnail first.");
 }
