@@ -8,7 +8,7 @@ import { handlers } from "./jobs/handlers/index.ts";
 import { runWorker } from "./jobs/worker.ts";
 import { killChildren, useChildRegistry } from "./media/children.ts";
 import { createLocalStorage } from "./media/storage.ts";
-import { youtubeFromEnv } from "./youtube/google.ts";
+import { startYouTube } from "./youtube/startup.ts";
 import { startServer } from "./server.ts";
 
 /**
@@ -19,13 +19,14 @@ const { db, close } = createDb(env.databaseUrl);
 // Media URLs are same-origin paths (`/media/...`): the web app proxies them to this local-only API.
 const storage = createLocalStorage(env.mediaDir, "");
 await useChildRegistry(join(env.mediaDir, ".run", "children"));
-const server = startServer(db, storage);
+const youtube = await startYouTube(db);
+const server = startServer(db, storage, youtube);
 const controller = new AbortController();
 const workerId = `${hostname()}:${process.pid}`;
 console.log(`studio worker ${workerId} polling (media: ${env.mediaDir})`);
 console.log(await describeLocalTranscriber());
 console.log(await describeLocalAi());
-const worker = runWorker({ db, storage, handlers, workerId, youtube: youtubeFromEnv(), signal: controller.signal });
+const worker = runWorker({ db, storage, handlers, workerId, youtube, signal: controller.signal });
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {

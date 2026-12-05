@@ -1,5 +1,6 @@
 import { YOUTUBE_NO_CHANNEL_MESSAGE, type YouTubeVisibility } from "@studio/shared";
 import { timingSafeEqual } from "node:crypto";
+import type { TokenVault } from "./token-vault.ts";
 
 /**
  * YouTube Data API v3: OAuth 2.0 (web server flow, offline access) and resumable video upload.
@@ -20,6 +21,8 @@ export interface YouTubeApi {
   revokeUrl: string;
   /** thumbnails.set (media upload). The youtube.upload scope covers it. */
   thumbnailUrl: string;
+  /** Encrypts the tokens Studio stores for this API (`token-vault.ts`). */
+  vault: TokenVault;
   /** Bytes per upload request; a multiple of 256 KiB (Google's rule). Tests use a small one. */
   chunkBytes?: number;
 }
@@ -72,11 +75,11 @@ export function youtubeRedirectUri(env: Record<string, string | undefined> = pro
 }
 
 /** The configured API, or null when the client id or secret is missing (the page then says how to set it up). */
-export function youtubeFromEnv(env: Record<string, string | undefined> = process.env): YouTubeApi | null {
+export function youtubeFromEnv(vault: TokenVault, env: Record<string, string | undefined> = process.env): YouTubeApi | null {
   const clientId = env.YOUTUBE_CLIENT_ID?.trim();
   const clientSecret = env.YOUTUBE_CLIENT_SECRET?.trim();
   if (!clientId || !clientSecret) return null;
-  return { clientId, clientSecret, redirectUri: youtubeRedirectUri(env), ...GOOGLE_ENDPOINTS };
+  return { clientId, clientSecret, redirectUri: youtubeRedirectUri(env), vault, ...GOOGLE_ENDPOINTS };
 }
 
 export function watchUrl(videoId: string): string {

@@ -208,7 +208,7 @@ export const clips = pgTable(
   ],
 );
 
-/** A church's connected YouTube channel (OAuth, upload scope). Local MVP: tokens live in the local database. */
+/** A church's connected YouTube channel (OAuth, upload scope). Tokens are stored encrypted in the local database. */
 export const youtubeConnections = pgTable("youtube_connections", {
   churchId: uuid("church_id")
     .primaryKey()
@@ -218,6 +218,7 @@ export const youtubeConnections = pgTable("youtube_connections", {
   /** The channel posts go to: unknown until the first upload, whose answer names it (Studio doesn't read channels). */
   channelId: text("channel_id"),
   channelTitle: text("channel_title"),
+  /** Both tokens are AES-256-GCM ciphertext (`v1:…`), never plain: seal and open them with `apps/api/src/youtube/token-vault.ts`. */
   refreshToken: text("refresh_token").notNull(),
   accessToken: text("access_token"),
   accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),

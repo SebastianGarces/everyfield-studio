@@ -9,6 +9,7 @@ import { aiUsage, churches, churchSettings, processingJobs, sermons, youtubeConn
 import { createTestDatabase } from "@studio/db/testing";
 import type { AiUsageSummary, ClipSummary, ConnectionsResponse, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
 import { eq } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,7 @@ import { runOnce } from "../src/jobs/worker.ts";
 import { probe } from "../src/media/ffmpeg.ts";
 import { createLocalStorage } from "../src/media/storage.ts";
 import type { YouTubeApi } from "../src/youtube/google.ts";
+import { tokenVault } from "../src/youtube/token-vault.ts";
 import { makeService, serviceLayout } from "./fixtures.ts";
 import { feedProblems } from "./podcast-feed-rules.ts";
 
@@ -145,6 +147,7 @@ function fakeGoogle() {
     revokeUrl: `${server.url}revoke`,
     thumbnailUrl: `${server.url}upload/youtube/v3/thumbnails/set`,
     chunkBytes: 256 * 1024,
+    vault: tokenVault(randomBytes(32)),
   };
   return { api, calls, refusedInserts, thumbnails, control, received: (session = "abc") => sessions.get(session) ?? 0, chunks: () => chunks, stop: () => server.stop(true) };
 }
@@ -481,7 +484,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       await work();
       expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos"))).toHaveLength(1);
       const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, church!.id));
-      expect(conn!.refreshToken).toBe("rt-1");
+      expect(google.api.vault.open(conn!.refreshToken, church!.id, "refresh_token")).toBe("rt-1");
 
       // ── Connections 8: a clip's Post tab posts that render to YouTube as he chose (Unlisted here), with the edited title and description ──
       const clipPost = { captionRevision: 2, title: "Not alone <short>", description: "You were never meant to carry this alone. #grace", visibility: "unlisted" };
@@ -626,7 +629,11 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
     expect(back.headers.get("location")).toBe("/settings/connections?youtube=connected");
     expect(await connections()).toEqual({ churchId, youtube: { status: "connected", email: "media@vertical.example", channel: null }, podcast });
     const [stored] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
-    expect(stored).toMatchObject({ googleEmail: "media@vertical.example", channelId: null, channelTitle: null, refreshToken: "rt-1" });
+    expect(stored).toMatchObject({ googleEmail: "media@vertical.example", channelId: null, channelTitle: null });
+    // AC:TOKENS-1 Stored encrypted, not as the token itself; the vault opens it back.
+    expect(stored!.refreshToken).toStartWith("v1:");
+    expect(stored!.refreshToken).not.toContain("rt-1");
+    expect(google.api.vault.open(stored!.refreshToken, churchId, "refresh_token")).toBe("rt-1");
 
     // Disconnect: Google is asked to forget the token, the tokens are deleted, and it reads Not connected. Twice is fine.
     const revokes = google.calls.filter((c) => c.path === "/revoke").length;
