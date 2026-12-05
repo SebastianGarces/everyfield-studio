@@ -20,6 +20,33 @@ export type ChurchSummary = z.infer<typeof ChurchSummary>;
 export const ChurchListResponse = z.object({ churches: z.array(ChurchSummary) });
 export type ChurchListResponse = z.infer<typeof ChurchListResponse>;
 
+/** `GET /api/churches/:id`: the church and what Studio holds for it, so Delete church can say exactly what goes. */
+export const ChurchDetail = ChurchSummary.extend({
+  holds: z.object({
+    sermons: z.number().int(),
+    clips: z.number().int(),
+    /** Sermons in the podcast feed. */
+    podcastEpisodes: z.number().int(),
+    /** Sermons and clips posted to YouTube. They stay on YouTube when Studio's copy is deleted. */
+    youtubeVideos: z.number().int(),
+    /** The connected channel's name, or null. */
+    youtubeChannel: z.string().nullable(),
+  }),
+});
+export type ChurchDetail = z.infer<typeof ChurchDetail>;
+
+/** `DELETE /api/churches/:id`: the pastor types the church's name to confirm. */
+export const DeleteChurchInput = z.object({ confirmName: z.string() });
+export type DeleteChurchInput = z.infer<typeof DeleteChurchInput>;
+
+/**
+ * What happened to the YouTube connection: Google took back Studio's access (`revoked`), there was none
+ * (`not_connected`), or Google couldn't be reached (`unreachable`: the local tokens are deleted anyway, and the page
+ * says how to remove Studio in the Google account).
+ */
+export const DeleteChurchResult = z.object({ youtube: z.enum(["revoked", "not_connected", "unreachable"]) });
+export type DeleteChurchResult = z.infer<typeof DeleteChurchResult>;
+
 export const SermonSummary = z.object({
   id: z.string().uuid(),
   churchId: z.string().uuid(),
