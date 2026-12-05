@@ -14,8 +14,10 @@ import {
   type UploadedChannel,
   type UploadProgress,
   type VideoMetadata,
+  YOUTUBE_RECONNECT_MESSAGE,
   type YouTubeApi,
 } from "../../youtube/google.ts";
+import { TokenVaultError } from "../../youtube/token-vault.ts";
 import { NonRetryableError } from "../errors.ts";
 import type { JobContext, JobKindHandler } from "../types.ts";
 
@@ -50,11 +52,23 @@ const REFRESH_MARGIN_MS = 10 * 60_000;
 export async function accessToken(db: Db, api: YouTubeApi, churchId: string, opts: { force?: boolean; signal?: AbortSignal } = {}): Promise<string> {
   const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
   if (!conn) throw new NonRetryableError("YouTube is not connected for this church. Click Connect YouTube, then publish again.");
+  const { vault } = api;
   const fresh = conn.accessTokenExpiresAt && conn.accessTokenExpiresAt.getTime() - Date.now() > REFRESH_MARGIN_MS;
-  if (!opts.force && conn.accessToken && fresh) return conn.accessToken;
+  let refreshToken: string;
+  let cached: string | null;
+  try {
+    refreshToken = vault.open(conn.refreshToken, churchId, "refresh_token");
+    cached = conn.accessToken ? vault.open(conn.accessToken, churchId, "access_token") : null;
+  } catch (err) {
+    // The key file changed since this connection was saved: the tokens are unreadable, but kept, in case the
+    // right key comes back. Connecting again replaces them.
+    if (err instanceof TokenVaultError) throw new NonRetryableError(YOUTUBE_RECONNECT_MESSAGE, { cause: err });
+    throw err;
+  }
+  if (!opts.force && cached && fresh) return cached;
   let t;
   try {
-    t = await refreshAccessToken(api, conn.refreshToken, opts.signal);
+    t = await refreshAccessToken(api, refreshToken, opts.signal);
   } catch (err) {
     // Google no longer accepts the connection: access was removed in the Google account, or it expired. Delete what
     // we keep from Google (tokens, channel id and name) now; the page then offers Connect YouTube again.
@@ -65,7 +79,11 @@ export async function accessToken(db: Db, api: YouTubeApi, churchId: string, opt
   }
   await db
     .update(youtubeConnections)
-    .set({ accessToken: t.accessToken, accessTokenExpiresAt: t.expiresAt, ...(t.refreshToken ? { refreshToken: t.refreshToken } : {}) })
+    .set({
+      accessToken: vault.seal(t.accessToken, churchId, "access_token"),
+      accessTokenExpiresAt: t.expiresAt,
+      ...(t.refreshToken ? { refreshToken: vault.seal(t.refreshToken, churchId, "refresh_token") } : {}),
+    })
     .where(eq(youtubeConnections.churchId, churchId));
   return t.accessToken;
 }

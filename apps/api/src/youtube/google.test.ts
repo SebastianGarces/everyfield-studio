@@ -1,4 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { tokenVault } from "./token-vault.ts";
 import { GoogleError, PRODUCTION_REDIRECT_URI, refreshAccessToken, startUpload, YOUTUBE_RECONNECT_MESSAGE, youtubeRedirectUri, type YouTubeApi } from "./google.ts";
 
 /** Google's token endpoint after a refresh token was revoked or (Testing mode) turned 7 days old. */
@@ -13,6 +15,7 @@ const api: YouTubeApi = {
   uploadUrl: `${server.url}upload`,
   revokeUrl: `${server.url}revoke`,
   thumbnailUrl: `${server.url}thumbnails`,
+  vault: tokenVault(randomBytes(32)),
 };
 
 describe("Google failures", () => {

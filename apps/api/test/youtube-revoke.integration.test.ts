@@ -8,6 +8,8 @@ import { churches, youtubeConnections } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
 import { eq } from "drizzle-orm";
 import { accessToken } from "../src/jobs/handlers/youtube-upload.ts";
+import { randomBytes } from "node:crypto";
+import { tokenVault } from "../src/youtube/token-vault.ts";
 import { GOOGLE_ENDPOINTS, GoogleError, type YouTubeApi } from "../src/youtube/google.ts";
 
 const tdb = await createTestDatabase();
@@ -17,7 +19,7 @@ afterAll(async () => {
   google.stop(true);
   await tdb?.drop();
 });
-const api: YouTubeApi = { ...GOOGLE_ENDPOINTS, clientId: "c", clientSecret: "s", redirectUri: "http://localhost:3000/api/youtube/callback", tokenUrl: `${google.url}token` };
+const api: YouTubeApi = { ...GOOGLE_ENDPOINTS, clientId: "c", clientSecret: "s", redirectUri: "http://localhost:3000/api/youtube/callback", tokenUrl: `${google.url}token`, vault: tokenVault(randomBytes(32)) };
 
 describe.skipIf(!tdb)("revoked YouTube access (throwaway Postgres, fake Google)", () => {
   test("AC:PUB-6 a refresh Google refuses deletes the stored tokens and channel, and says to reconnect", async () => {

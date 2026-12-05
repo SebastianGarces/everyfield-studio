@@ -8,7 +8,7 @@ import { handlers } from "./jobs/handlers/index.ts";
 import { runWorker } from "./jobs/worker.ts";
 import { killChildren, useChildRegistry } from "./media/children.ts";
 import { createLocalStorage } from "./media/storage.ts";
-import { youtubeFromEnv } from "./youtube/google.ts";
+import { startYouTube } from "./youtube/startup.ts";
 
 const { db, close } = createDb(env.databaseUrl);
 const storage = createLocalStorage(env.mediaDir, "");
@@ -25,5 +25,5 @@ const workerId = `${hostname()}:${process.pid}`;
 console.log(`studio worker ${workerId} polling (media: ${env.mediaDir})`);
 console.log(await describeLocalTranscriber());
 console.log(await describeLocalAi());
-await runWorker({ db, storage, handlers, workerId, youtube: youtubeFromEnv(), signal: controller.signal });
+await runWorker({ db, storage, handlers, workerId, youtube: await startYouTube(db), signal: controller.signal });
 await close();

@@ -71,7 +71,15 @@ async function setProblem(db: Db, churchId: string, problem: YouTubeConnectProbl
 export async function disconnectYouTube(deps: ConnectionsDeps, churchId: string): Promise<Response> {
   const [gone] = await deps.db.delete(youtubeConnections).where(eq(youtubeConnections.churchId, churchId)).returning();
   await setProblem(deps.db, churchId, null);
-  if (gone && deps.youtube) await revokeToken(deps.youtube, gone.refreshToken);
+  if (gone && deps.youtube) {
+    let token: string | null = null;
+    try {
+      token = deps.youtube.vault.open(gone.refreshToken, churchId, "refresh_token");
+    } catch (err) {
+      console.error("disconnect: the stored token can't be opened, so Google isn't asked to forget it", err);
+    }
+    if (token) await revokeToken(deps.youtube, token);
+  }
   return new Response(null, { status: 204 });
 }
 
@@ -115,8 +123,9 @@ export async function youtubeCallback(deps: ConnectionsDeps, url: URL): Promise<
       googleEmail: tokens.email,
       channelId: null,
       channelTitle: null,
-      refreshToken: tokens.refreshToken,
-      accessToken: tokens.accessToken,
+      // Encrypted at rest (token-vault.ts); only the worker and Disconnect open them.
+      refreshToken: deps.youtube.vault.seal(tokens.refreshToken, state.churchId, "refresh_token"),
+      accessToken: deps.youtube.vault.seal(tokens.accessToken, state.churchId, "access_token"),
       accessTokenExpiresAt: tokens.expiresAt,
       scope: tokens.scope,
     };

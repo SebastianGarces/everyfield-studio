@@ -126,7 +126,18 @@ export async function deleteChurch(deps: DeleteDeps, churchId: string, req: Requ
   // Ask Google first, while the token is still here. If Google can't be reached the tokens are deleted anyway.
   const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
   let youtube: DeleteChurchResult["youtube"] = "not_connected";
-  if (conn) youtube = deps.youtube && (await revokeToken(deps.youtube, conn.refreshToken)) ? "revoked" : "unreachable";
+  if (conn) {
+    // The stored token is ciphertext (token-vault.ts): Google must get the token itself, or it answers
+    // invalid_token, which revokeToken counts as already revoked. One that can't be opened is reported as not
+    // revoked, so the page tells the pastor to remove access by hand.
+    let token: string | null = null;
+    try {
+      token = deps.youtube ? deps.youtube.vault.open(conn.refreshToken, churchId, "refresh_token") : null;
+    } catch (err) {
+      console.error("delete church: the stored YouTube token can't be opened, so Google isn't asked to forget it", err);
+    }
+    youtube = deps.youtube && token && (await revokeToken(deps.youtube, token)) ? "revoked" : "unreachable";
+  }
 
   const files = await db.transaction(async (tx) => {
     const rows = await tx.select({ key: sermons.rawStorageKey }).from(sermons).where(eq(sermons.churchId, churchId));
