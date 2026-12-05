@@ -8,6 +8,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { churches, youtubeConnections } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
 import { eq } from "drizzle-orm";
+import { pgTable, text, uuid } from "drizzle-orm/pg-core";
 import { mkdtemp, rm } from "node:fs/promises";
 import { statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,6 +89,55 @@ describe.skipIf(!tdb)("AC:TOKENS-3 plain-text tokens from before encryption (thr
       expect(refreshed!.accessToken).toStartWith("v1:");
       expect(vault.open(refreshed!.accessToken!, churchId, "access_token")).toBe("at-fresh");
       expect(vault.open(refreshed!.refreshToken, churchId, "refresh_token")).toBe("rt-plain");
+    } finally {
+      google.stop(true);
+    }
+  });
+});
+
+describe.skipIf(!tdb)("AC:TOKENS-4 a build from before encryption, started against this database (issue #25)", () => {
+  // youtube_connections as a build from before #22 declares it, and what that build does when Google refuses the
+  // refresh token: it deletes the connection (since #13).
+  const oldConnections = pgTable("youtube_connections", { churchId: uuid("church_id").primaryKey(), refreshToken: text("refresh_token").notNull(), accessToken: text("access_token") });
+  async function oldBuildRefresh(db: NonNullable<typeof tdb>["db"], churchId: string, tokenUrl: string) {
+    const [conn] = await db.select().from(oldConnections).where(eq(oldConnections.churchId, churchId));
+    const res = await fetch(tokenUrl, { method: "POST", body: new URLSearchParams({ refresh_token: conn!.refreshToken, grant_type: "refresh_token" }) });
+    if (!res.ok) {
+      await db.delete(oldConnections).where(eq(oldConnections.churchId, churchId));
+      throw new Error("invalid_grant: the connection was deleted");
+    }
+  }
+
+  test("it can't read the sealed tokens, so it never sends them to Google and the connection stays", async () => {
+    const db = tdb!.db;
+    const vault = loadTokenVault(join(dir, "token.key"));
+    const sent: (string | null)[] = [];
+    // Google refuses anything that isn't a real refresh token, as it does with the ciphertext.
+    const google = Bun.serve({
+      port: 0,
+      fetch: async (req) => {
+        sent.push(new URLSearchParams(await req.text()).get("refresh_token"));
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      },
+    });
+    try {
+      const [church] = await db.insert(churches).values({ name: "Vertical Church North (old build)", slug: "vertical-north-old-build" }).returning();
+      const churchId = church!.id;
+      await db.insert(youtubeConnections).values({
+        churchId,
+        channelId: "UC-north",
+        channelTitle: "Vertical Church North",
+        refreshToken: vault.seal("rt-1", churchId, "refresh_token"),
+        accessToken: vault.seal("at-1", churchId, "access_token"),
+        accessTokenExpiresAt: new Date(Date.now() + 3_600_000),
+      });
+
+      const err = await oldBuildRefresh(db, churchId, `${google.url}token`).then(() => null, (e: unknown) => e);
+      expect(String((err as { cause?: unknown })?.cause ?? err)).toContain('column "refresh_token" does not exist');
+      expect(sent).toEqual([]);
+      const [row] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
+      expect(row).toMatchObject({ channelTitle: "Vertical Church North" });
+      expect(vault.open(row!.refreshToken, churchId, "refresh_token")).toBe("rt-1");
     } finally {
       google.stop(true);
     }
