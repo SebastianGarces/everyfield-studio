@@ -213,8 +213,11 @@ export const youtubeConnections = pgTable("youtube_connections", {
   churchId: uuid("church_id")
     .primaryKey()
     .references(() => churches.id, { onDelete: "cascade" }),
-  channelId: text("channel_id").notNull(),
-  channelTitle: text("channel_title").notNull(),
+  /** The Google account that signed in (the ID token's email); null on connections made before it was kept. */
+  googleEmail: text("google_email"),
+  /** The channel posts go to: unknown until the first upload, whose answer names it (Studio doesn't read channels). */
+  channelId: text("channel_id"),
+  channelTitle: text("channel_title"),
   refreshToken: text("refresh_token").notNull(),
   accessToken: text("access_token"),
   accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),

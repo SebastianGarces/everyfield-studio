@@ -134,7 +134,20 @@ function YouTubeRow({ data, notice }: { data: ConnectionsResponse; notice?: stri
         {...base}
         detail={
           <>
-            Posting to <span className="font-medium text-ink" data-testid="youtube-channel">{yt.channel.title}</span>. You choose who can see each post.
+            {yt.email && (
+              <span className="block">
+                Signed in as <span className="font-medium break-all text-ink" data-testid="youtube-email">{yt.email}</span>
+              </span>
+            )}
+            {yt.channel ? (
+              <span className="block">
+                Posting to <span className="font-medium text-ink" data-testid="youtube-channel">{yt.channel.title}</span>. You choose who can see each post.
+              </span>
+            ) : (
+              <span className="block" data-testid="youtube-channel-pending">
+                The channel name shows here after your first post.
+              </span>
+            )}
           </>
         }
         state={

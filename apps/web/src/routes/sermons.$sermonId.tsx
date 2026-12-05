@@ -15,7 +15,7 @@ type SermonTab = "watch" | "review" | "publish" | "details";
 const SERMON_TABS: readonly SermonTab[] = ["watch", "review", "publish", "details"];
 
 interface SermonSearch {
-  /** `?youtube=connected|cancelled|no_channel|failed`: how Google's sign-in sent the pastor back. */
+  /** `?youtube=connected|cancelled|failed|expired`: how Google's sign-in sent the pastor back. */
   youtube?: string;
   /** What is on the stage: the sermon (default) or one clip, by id. */
   clip?: string;

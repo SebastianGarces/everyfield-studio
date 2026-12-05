@@ -6,7 +6,7 @@ import { clipTools } from "../lib/clip-tools";
 import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
 import { PlaybackClock } from "./playback-clock";
-import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
+import { postsTo, problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
 import { ErrorNote, Failure, isRunning, RunningJob, useRefresh } from "./publishing";
 import { PostedVideoNote, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
 import { Cover, Icon, JobProgress, Tabs } from "./ui";
@@ -472,8 +472,8 @@ function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummar
         </div>
 
         <div className="space-y-3 border-t border-line pt-4" data-testid="clip-youtube">
-          {youtubeNotice === "connected" && yt.channel && <p className="note-ok">YouTube connected.</p>}
-          {!yt.channel ? (
+          {youtubeNotice === "connected" && yt.account && <p className="note-ok">YouTube connected.</p>}
+          {!yt.account ? (
             <YouTubeConnectPrompt
               youtube={{ ...yt, problem: yt.problem ?? problemFromNotice(youtubeNotice) }}
               churchId={sermon.churchId}
@@ -502,7 +502,7 @@ function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummar
                 </>
               )}
               {!ready && <p className="text-xs text-muted">The clip is still rendering. You can post it when it's done.</p>}
-              <p className="text-xs text-faint">To {yt.channel.title}. YouTube picks the thumbnail for clips: it doesn't take a custom one for Shorts.</p>
+              <p className="text-xs text-faint">To {postsTo(yt.account)}. YouTube picks the thumbnail for clips: it doesn't take a custom one for Shorts.</p>
             </>
           )}
           <ErrorNote error={post.error} />

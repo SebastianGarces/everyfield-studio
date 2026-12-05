@@ -1,4 +1,4 @@
-import type { YouTubeVisibility } from "@studio/shared";
+import { YOUTUBE_NO_CHANNEL_MESSAGE, type YouTubeVisibility } from "@studio/shared";
 import { timingSafeEqual } from "node:crypto";
 
 /**
@@ -16,7 +16,6 @@ export interface YouTubeApi {
   redirectUri: string;
   authUrl: string;
   tokenUrl: string;
-  apiBase: string;
   uploadUrl: string;
   revokeUrl: string;
   /** thumbnails.set (media upload). The youtube.upload scope covers it. */
@@ -31,14 +30,17 @@ export const UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
 export const GOOGLE_ENDPOINTS = {
   authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
   tokenUrl: "https://oauth2.googleapis.com/token",
-  apiBase: "https://www.googleapis.com/youtube/v3",
   uploadUrl: "https://www.googleapis.com/upload/youtube/v3/videos",
   revokeUrl: "https://oauth2.googleapis.com/revoke",
   thumbnailUrl: "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
 } as const;
 
-/** Upload a video, and read the channel's own name so the page can say which channel is connected. */
-export const YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"];
+/**
+ * Upload videos, plus basic sign-in so Connections can show which Google account is connected. Nothing reads the
+ * channel: its name comes from the first upload's answer (`videos.insert` returns the video's channel). Keep this
+ * list as small as it is: every added permission makes Google verify the app again.
+ */
+export const YOUTUBE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/youtube.upload"];
 
 /**
  * The production Google project's return address: a static page on the public site (apps/site) that hands the code
@@ -128,7 +130,6 @@ export function authorizeUrl(api: YouTubeApi, state: string): string {
     access_type: "offline",
     // Always ask, so Google returns a refresh token even when the account approved the app before.
     prompt: "consent",
-    include_granted_scopes: "true",
     state,
   }).toString();
   return u.toString();
@@ -139,6 +140,23 @@ export interface Tokens {
   expiresAt: Date;
   refreshToken: string | null;
   scope: string | null;
+  /** The signed-in Google account's email, from the ID token (code exchange only; a refresh has none). */
+  email: string | null;
+}
+
+/**
+ * The `email` claim of an ID token. The token came straight from Google's token endpoint over TLS, so its
+ * signature needs no check here (Google's OpenID Connect guide says the same); only the payload is read.
+ */
+export function emailFromIdToken(idToken: string | undefined): string | null {
+  const payload = idToken?.split(".")[1];
+  if (!payload) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { email?: unknown };
+    return typeof claims.email === "string" && claims.email ? claims.email : null;
+  } catch {
+    return null;
+  }
 }
 
 async function tokenRequest(api: YouTubeApi, params: Record<string, string>, signal?: AbortSignal): Promise<Tokens> {
@@ -148,7 +166,7 @@ async function tokenRequest(api: YouTubeApi, params: Record<string, string>, sig
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: api.clientId, client_secret: api.clientSecret, ...params }),
   });
-  const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; refresh_token?: string; scope?: string; error?: string; error_description?: string };
+  const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; refresh_token?: string; scope?: string; id_token?: string; error?: string; error_description?: string };
   if (!res.ok || !body.access_token) {
     if (body.error === "invalid_grant") {
       // Revoked, or expired: Google ends refresh tokens after 7 days while the project is in Testing mode.
@@ -161,6 +179,7 @@ async function tokenRequest(api: YouTubeApi, params: Record<string, string>, sig
     expiresAt: new Date(Date.now() + (body.expires_in ?? 3600) * 1000),
     refreshToken: body.refresh_token ?? null,
     scope: body.scope ?? null,
+    email: emailFromIdToken(body.id_token),
   };
 }
 
@@ -209,7 +228,7 @@ export class GoogleError extends Error {
 
   /** True when trying again gives the same answer: a 4xx other than 401 (token), 408 (timeout) or 429 (rate). */
   get permanent(): boolean {
-    return this.reason === "invalid_grant" || (this.status >= 400 && this.status < 500 && ![401, 408, 429].includes(this.status));
+    return this.reason === "invalid_grant" || this.reason === NO_CHANNEL || (this.status >= 400 && this.status < 500 && ![401, 408, 429].includes(this.status));
   }
 }
 
@@ -217,21 +236,24 @@ async function googleError(res: Response, what: string): Promise<GoogleError> {
   const body = (await res.json().catch(() => null)) as { error?: { message?: string; errors?: { reason?: string }[] } } | null;
   const reason = body?.error?.errors?.[0]?.reason;
   const message = body?.error?.message ?? res.statusText;
+  if (reason === NO_CHANNEL) return new GoogleError(NO_CHANNEL_MESSAGE, res.status, reason);
   if (reason === "uploadLimitExceeded" || reason === "quotaExceeded") return new GoogleError(`YouTube's daily limit is used up (${reason}). Try again tomorrow.`, res.status, reason);
   return new GoogleError(`${what} failed (${res.status}${reason ? ` ${reason}` : ""}): ${message}`, res.status, reason);
 }
 
-/** The reason on the error `myChannel` throws when the account has no channel. */
-export const NO_CHANNEL = "noChannel";
+/**
+ * Google's reason when the signed-in account has no YouTube channel (401 `youtubeSignupRequired`). Studio only finds
+ * out on the first post, because connecting no longer reads the channel.
+ */
+export const NO_CHANNEL = "youtubeSignupRequired";
 
-/** The signed-in account's own channel. */
-export async function myChannel(api: YouTubeApi, accessToken: string, signal?: AbortSignal): Promise<{ id: string; title: string }> {
-  const res = await fetch(`${api.apiBase}/channels?part=snippet&mine=true`, { signal, headers: { authorization: `Bearer ${accessToken}` } });
-  if (!res.ok) throw await googleError(res, "Reading the channel");
-  const body = (await res.json()) as { items?: { id: string; snippet?: { title?: string } }[] };
-  const ch = body.items?.[0];
-  if (!ch) throw new GoogleError("This Google account has no YouTube channel. Create one at youtube.com, then connect again.", 404, NO_CHANNEL);
-  return { id: ch.id, title: ch.snippet?.title ?? ch.id };
+/** What the pastor reads when the connected account has no channel. */
+export const NO_CHANNEL_MESSAGE = YOUTUBE_NO_CHANNEL_MESSAGE;
+
+/** The channel a video went to, from the video resource YouTube returns after the last chunk. */
+export interface UploadedChannel {
+  id: string;
+  title: string;
 }
 
 export interface VideoMetadata {
@@ -269,7 +291,14 @@ export async function startUpload(api: YouTubeApi, accessToken: string, meta: Vi
   return uri;
 }
 
-export type UploadProgress = { done: true; videoId: string } | { done: false; nextByte: number } | { gone: true };
+export type UploadProgress = { done: true; videoId: string; channel: UploadedChannel | null } | { done: false; nextByte: number } | { gone: true };
+
+/** The finished upload's answer: the video, with `snippet.channelId` and `snippet.channelTitle` (part=snippet). */
+async function finished(res: Response): Promise<UploadProgress> {
+  const video = (await res.json()) as { id: string; snippet?: { channelId?: string; channelTitle?: string } };
+  const id = video.snippet?.channelId;
+  return { done: true, videoId: video.id, channel: id ? { id, title: video.snippet?.channelTitle || id } : null };
+}
 
 function progressFrom(res: Response): UploadProgress | null {
   if (res.status === 308) {
@@ -290,7 +319,7 @@ export async function uploadStatus(sessionUri: string, accessToken: string, size
   });
   const p = progressFrom(res);
   if (p) return p;
-  if (res.ok) return { done: true, videoId: ((await res.json()) as { id: string }).id };
+  if (res.ok) return finished(res);
   throw await googleError(res, "Checking the upload");
 }
 
@@ -314,7 +343,7 @@ export async function sendChunk(sessionUri: string, accessToken: string, file: B
   });
   const p = progressFrom(res);
   if (p) return p;
-  if (res.ok) return { done: true, videoId: ((await res.json()) as { id: string }).id };
+  if (res.ok) return finished(res);
   throw await googleError(res, "Uploading the video");
 }
 

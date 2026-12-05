@@ -34,11 +34,18 @@ const mediaDir = await mkdtemp(join(tmpdir(), "studio-publish-"));
 /**
  * A fake of the Google endpoints Studio calls, recording every request. Each upload session keeps its own byte
  * count; the first is `abc` (the sermon, video `vid-123`), later ones are `s2`, `s3`… (video `vid-s2`…).
- * The authorization code `no-channel-code` signs in an account that has no YouTube channel.
+ * The authorization code `no-channel-code` signs in an account that has no YouTube channel: its tokens start
+ * `at-nochannel`, and videos.insert answers them 401 `youtubeSignupRequired`, as YouTube does.
+ * The channels endpoint answers 403 insufficientPermissions: Studio no longer has youtube.readonly.
  */
+/** An unsigned ID token: Studio reads only the payload of the one Google's token endpoint hands it. */
+const idToken = (claims: object) => ["e30", Buffer.from(JSON.stringify(claims)).toString("base64url"), "sig"].join(".");
+
 function fakeGoogle() {
   const calls: { method: string; path: string; body?: unknown; headers: Record<string, string> }[] = [];
   const sessions = new Map<string, number>();
+  /** videos.insert calls refused because the account has no channel (kept apart, so `calls` counts real uploads). */
+  const refusedInserts: unknown[] = [];
   /** thumbnails.set calls; `refuseThumbnails` answers 403 like a channel that isn't verified for custom thumbnails. */
   const thumbnails: { videoId: string | null; contentType: string | null; bytes: number }[] = [];
   const control = { refuseThumbnails: false };
@@ -55,8 +62,16 @@ function fakeGoogle() {
         calls.push({ method: "POST", path: "/token", body: Object.fromEntries(form), headers });
         const code = form.get("code");
         if (form.get("grant_type") === "authorization_code" && code !== "good-code" && code !== "no-channel-code") return Response.json({ error: "invalid_grant" }, { status: 400 });
-        const accessToken = code === "no-channel-code" ? "at-nochannel" : `at-${calls.length}`;
-        return Response.json({ access_token: accessToken, expires_in: 3600, refresh_token: "rt-1", scope: "youtube.upload youtube.readonly" });
+        const noChannel = code === "no-channel-code" || form.get("refresh_token") === "rt-nochannel";
+        const accessToken = `${noChannel ? "at-nochannel" : "at"}-${calls.length}`;
+        const signIn = form.get("grant_type") === "authorization_code";
+        const email = noChannel ? "no-channel@example.test" : "media@vertical.example";
+        return Response.json({
+          access_token: accessToken,
+          expires_in: 3600,
+          ...(signIn ? { refresh_token: noChannel ? "rt-nochannel" : "rt-1", id_token: idToken({ sub: noChannel ? "2" : "1", email, email_verified: true }) } : {}),
+          scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/youtube.upload",
+        });
       }
       if (url.pathname === "/upload/youtube/v3/thumbnails/set" && req.method === "POST") {
         const bytes = (await req.arrayBuffer()).byteLength;
@@ -71,13 +86,19 @@ function fakeGoogle() {
         calls.push({ method: "POST", path: "/revoke", body: Object.fromEntries(new URLSearchParams(await req.text())), headers });
         return new Response(null, { status: 200 });
       }
-      if (url.pathname === "/youtube/v3/channels") {
-        calls.push({ method: "GET", path: url.pathname + url.search, headers });
-        if (headers.authorization === "Bearer at-nochannel") return Response.json({ items: [] });
-        return Response.json({ items: [{ id: "UC-vertical-test", snippet: { title: "Vertical Church (test)" } }] });
+      if (url.pathname.startsWith("/youtube/v3/")) {
+        calls.push({ method: req.method, path: url.pathname + url.search, headers });
+        return Response.json({ error: { message: "Request had insufficient authentication scopes.", errors: [{ reason: "insufficientPermissions" }] } }, { status: 403 });
       }
       if (url.pathname === "/upload/youtube/v3/videos" && req.method === "POST") {
         const body = await req.json();
+        if (headers.authorization?.startsWith("Bearer at-nochannel")) {
+          refusedInserts.push(body);
+          return Response.json(
+            { error: { code: 401, message: "Unauthorized", errors: [{ domain: "youtube.header", reason: "youtubeSignupRequired", message: "Unauthorized", location: "Authorization", locationType: "header" }] } },
+            { status: 401 },
+          );
+        }
         calls.push({ method: "POST", path: url.pathname + url.search, body, headers });
         const name = sessions.size === 0 ? "abc" : `s${sessions.size + 1}`;
         sessions.set(name, 0);
@@ -107,7 +128,10 @@ function fakeGoogle() {
         received += bytes;
         sessions.set(session, received);
         if (received < Number(m[3])) return kept();
-        return Response.json({ id: session === "abc" ? "vid-123" : `vid-${session}`, status: { privacyStatus: "private" } }, { status: 201 });
+        return Response.json(
+          { id: session === "abc" ? "vid-123" : `vid-${session}`, snippet: { channelId: "UC-vertical-test", channelTitle: "Vertical Church (test)" }, status: { privacyStatus: "private" } },
+          { status: 201 },
+        );
       }
       return new Response("not found", { status: 404 });
     },
@@ -118,13 +142,12 @@ function fakeGoogle() {
     redirectUri: "http://localhost:3000/api/youtube/callback",
     authUrl: `${server.url}auth`,
     tokenUrl: `${server.url}token`,
-    apiBase: `${server.url}youtube/v3`,
     uploadUrl: `${server.url}upload/youtube/v3/videos`,
     revokeUrl: `${server.url}revoke`,
     thumbnailUrl: `${server.url}upload/youtube/v3/thumbnails/set`,
     chunkBytes: 256 * 1024,
   };
-  return { api, calls, thumbnails, control, received: (session = "abc") => sessions.get(session) ?? 0, chunks: () => chunks, stop: () => server.stop(true) };
+  return { api, calls, refusedInserts, thumbnails, control, received: (session = "abc") => sessions.get(session) ?? 0, chunks: () => chunks, stop: () => server.stop(true) };
 }
 
 /** Hears sentences every 0.4 s per word, starting 1 s into whatever it is given. */
@@ -241,7 +264,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
 
       // Nothing publishes on its own: no Google call, no publish job, no episode.
       expect(google.calls).toHaveLength(0);
-      expect(d.publishing.youtube).toMatchObject({ configured: true, channel: null, video: null, job: null });
+      expect(d.publishing.youtube).toMatchObject({ configured: true, account: null, video: null, job: null });
       expect(d.publishing.podcast).toMatchObject({ episode: null, job: null, feedUrl: `${BASE}/podcast/vertical-test/feed.xml` });
       expect(d.publishing.clips).toMatchObject({ transcriber: "test transcriber", clips: [], job: null });
 
@@ -349,21 +372,52 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect([early.status, ((await early.json()) as { error: string }).error]).toEqual([409, "Connect the church's YouTube channel first."]);
 
       // ── Criterion 5: YouTube ──
-      const connect = await call(`/api/youtube/connect?churchId=${church!.id}&returnTo=${encodeURIComponent(`/sermons/${id}`)}`);
-      expect(connect.status).toBe(302);
-      const consent = new URL(connect.headers.get("location")!);
+      // Upload-only: Google is asked for youtube.upload plus basic sign-in, nothing that reads YouTube.
+      const connectAt = async (returnTo: string) => {
+        const res = await call(`/api/youtube/connect?churchId=${church!.id}&returnTo=${encodeURIComponent(returnTo)}`);
+        expect(res.status).toBe(302);
+        return new URL(res.headers.get("location")!);
+      };
+      const consent = await connectAt(`/sermons/${id}`);
       expect(consent.searchParams.get("access_type")).toBe("offline");
-      expect(consent.searchParams.get("scope")).toContain("youtube.upload");
+      expect(consent.searchParams.get("scope")).toBe("openid email https://www.googleapis.com/auth/youtube.upload");
+      expect(consent.searchParams.has("include_granted_scopes")).toBe(false); // an older grant's youtube.readonly isn't folded back in
       const state = consent.searchParams.get("state")!;
+
+      // AC:SCOPE-4 An account with no channel connects (nothing reads the channel), shows its email, and its first
+      // post fails with Claire's exact sentence, at once (no retries, no token refresh), leaving the edit as it was.
+      const noChannelState = encodeURIComponent((await connectAt(`/sermons/${id}`)).searchParams.get("state")!);
+      expect((await call(`/api/youtube/callback?code=no-channel-code&state=${noChannelState}`)).headers.get("location")).toBe(`/sermons/${id}?youtube=connected`);
+      expect((await detail(id)).publishing.youtube.account).toEqual({ email: "no-channel@example.test", channel: null });
+      const [sermonBefore] = await db.select().from(sermons).where(eq(sermons.id, id));
+      const refreshesBefore = google.calls.filter((c) => c.path === "/token" && (c.body as Record<string, string>).grant_type === "refresh_token").length;
+      const firstTry = { editRevision: d.editRevision, title: "First try", description: "" };
+      expect((await send("POST", `/api/sermons/${id}/youtube`, firstTry)).status).toBe(202);
+      await work();
+      d = await detail(id);
+      expect(d.publishing.youtube.job).toMatchObject({ status: "failed", lastError: "This Google account doesn't have a YouTube channel. Disconnect and connect the church's channel account." });
+      expect(google.refusedInserts).toHaveLength(1);
+      const [refusedJob] = await db.select().from(processingJobs).where(eq(processingJobs.kind, "youtube_upload"));
+      expect(refusedJob!.attempts).toBe(1);
+      expect(google.calls.filter((c) => c.path === "/token" && (c.body as Record<string, string>).grant_type === "refresh_token")).toHaveLength(refreshesBefore);
+      const [sermonAfter] = await db.select().from(sermons).where(eq(sermons.id, id));
+      const editOf = (r: typeof sermonBefore) => ({ status: r!.status, editRevision: r!.editRevision, masterStorageKey: r!.masterStorageKey, youtubeVideoId: r!.youtubeVideoId, youtubeUploadUri: r!.youtubeUploadUri });
+      expect(editOf(sermonAfter)).toEqual(editOf(sermonBefore));
+      expect(sermonAfter!.status).toBe("ready");
+      expect(await Bun.file(storage.pathFor(sermonAfter!.masterStorageKey!)).exists()).toBe(true);
+      expect(d.publishing.youtube.account).toEqual({ email: "no-channel@example.test", channel: null }); // no channel to name
+
       // A changed link records nothing (it can't be trusted to name the church) and lands on Connections.
       const tampered = await call(`/api/youtube/callback?code=good-code&state=${encodeURIComponent(state)}x`);
       expect([tampered.status, tampered.headers.get("location")]).toEqual([302, "/settings/connections?youtube=expired"]);
+      // AC:SCOPE-2 Reconnect with the church's channel account: connected, with that account's email and no channel name yet.
       const cb = await call(`/api/youtube/callback?code=good-code&state=${encodeURIComponent(state)}`);
       expect(cb.headers.get("location")).toBe(`/sermons/${id}?youtube=connected`);
       d = await detail(id);
-      expect(d.publishing.youtube.channel).toEqual({ id: "UC-vertical-test", title: "Vertical Church (test)" });
-      // Connecting uploads nothing.
+      expect(d.publishing.youtube.account).toEqual({ email: "media@vertical.example", channel: null });
+      // Connecting uploads nothing and reads nothing from YouTube.
       expect(google.calls.filter((c) => c.path.startsWith("/upload/youtube/v3/videos"))).toHaveLength(0);
+      expect(google.calls.filter((c) => c.path.startsWith("/youtube/v3/"))).toHaveLength(0);
 
       // `<` and `>` are stripped: YouTube rejects them with invalidTitle.
       // ── Thumbnail: an upload is checked against YouTube's rules; a picked frame renders 1280×720 under 2 MB ──
@@ -400,6 +454,8 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord? Micah 7", visibility: "private", publishAt: null });
       const starts = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos"));
       expect(starts).toHaveLength(1); // one video, though the upload was interrupted and resumed
+      // AC:SCOPE-3 The first post named the channel, from YouTube's answer to the upload.
+      expect(d.publishing.youtube.account).toEqual({ email: "media@vertical.example", channel: { id: "UC-vertical-test", title: "Vertical Church (test)" } });
       // No visibility picked: Private.
       expect(starts[0]!.body).toMatchObject({ snippet: { title: "Who is Like the Lord? Micah 7", description: "Micah 7" }, status: { privacyStatus: "private" } });
       expect((starts[0]!.body as { status: object }).status).not.toHaveProperty("publishAt");
@@ -673,19 +729,17 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
     expect(back.headers.get("location")).toBe(`${clipPage}&youtube=cancelled`);
     expect((await connections()).youtube).toEqual({ status: "not_connected", problem: "cancelled" });
 
-    // Try again from Connections with an account that has no channel: a plain reason, still not connected.
-    back = await call(`/api/youtube/callback?code=no-channel-code&state=${await consent("/settings/connections")}`);
-    expect(back.headers.get("location")).toBe("/settings/connections?youtube=no_channel");
-    expect((await connections()).youtube).toEqual({ status: "not_connected", problem: "no_channel" });
-
     // Google refuses the code: failed.
     back = await call(`/api/youtube/callback?code=bad-code&state=${await consent("/settings/connections")}`);
     expect((await connections()).youtube).toEqual({ status: "not_connected", problem: "failed" });
 
-    // Try again and finish: connected with the channel's name, and the old failure is gone.
+    // Try again and finish: connected with the Google account's email (the channel is named by the first post),
+    // and the old failure is gone.
     back = await call(`/api/youtube/callback?code=good-code&state=${await consent("/settings/connections")}`);
     expect(back.headers.get("location")).toBe("/settings/connections?youtube=connected");
-    expect(await connections()).toEqual({ churchId, youtube: { status: "connected", channel: { id: "UC-vertical-test", title: "Vertical Church (test)" } }, podcast });
+    expect(await connections()).toEqual({ churchId, youtube: { status: "connected", email: "media@vertical.example", channel: null }, podcast });
+    const [stored] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
+    expect(stored).toMatchObject({ googleEmail: "media@vertical.example", channelId: null, channelTitle: null, refreshToken: "rt-1" });
 
     // Disconnect: Google is asked to forget the token, the tokens are deleted, and it reads Not connected. Twice is fine.
     const revokes = google.calls.filter((c) => c.path === "/revoke").length;
