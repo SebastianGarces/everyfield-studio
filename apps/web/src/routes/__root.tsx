@@ -1,8 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { createRootRouteWithContext, HeadContent, Link, Outlet, Scripts } from "@tanstack/react-router";
+import { PublicShell } from "@studio/public-pages";
+import { createRootRouteWithContext, HeadContent, Link, Outlet, redirect, Scripts, useLocation } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Icon } from "../components/ui";
+import { isPublicPath, needsAgreement } from "../lib/agreement";
+import { AGREEMENT_VERSION, readAgreement } from "../lib/copy";
 import appCss from "../styles.css?url";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -20,38 +23,67 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "stylesheet", href: appCss },
     ],
   }),
+  // Nobody uses Studio before agreeing to the privacy policy and terms; those two pages stay open to everyone.
+  beforeLoad: ({ location }) => {
+    if (needsAgreement(location.pathname, readAgreement(), AGREEMENT_VERSION)) {
+      throw redirect({ to: "/agree", search: { next: location.href } });
+    }
+  },
   component: RootComponent,
   notFoundComponent: () => <p className="p-8 text-muted">Page not found.</p>,
 });
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const pathname = useLocation({ select: (l) => l.pathname });
   return (
     <RootDocument>
-      <QueryClientProvider client={queryClient}>
-        <div className="flex min-h-dvh bg-canvas text-ink">
-          <Sidebar />
-          <main className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 md:hidden">
-              <Link to="/" className="flex items-center gap-2">
-                <Mark />
-                <span className="text-sm font-semibold tracking-tight">Everyfield Studio</span>
-              </Link>
-              <div className="flex items-center gap-1">
-                <Link to="/settings/connections" className="btn-ghost size-9 p-0" aria-label="Settings: Connections">
-                  <Icon name="sliders" />
-                </Link>
-                <Link to="/upload" className="btn-create px-3.5 py-1.5">
-                  <Icon name="upload" className="size-3.5" />
-                  Upload
-                </Link>
-              </div>
-            </div>
-            <Outlet />
-          </main>
-        </div>
-      </QueryClientProvider>
+      <QueryClientProvider client={queryClient}>{isPublicPath(pathname) ? <PublicLayout agreeing={pathname.startsWith("/agree")} /> : <AppLayout />}</QueryClientProvider>
     </RootDocument>
+  );
+}
+
+/** Privacy, Terms and the agreement: the public site's header and footer, no editor navigation. */
+function PublicLayout({ agreeing }: { agreeing: boolean }) {
+  return (
+    <PublicShell
+      aside={
+        agreeing ? null : (
+          <a href="/" className="btn-ghost -mr-3">
+            Open Studio
+          </a>
+        )
+      }
+    >
+      <Outlet />
+    </PublicShell>
+  );
+}
+
+function AppLayout() {
+  return (
+    <div className="flex min-h-dvh bg-canvas text-ink">
+      <Sidebar />
+      <main className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 md:hidden">
+          <Link to="/" className="flex items-center gap-2">
+            <Mark />
+            <span className="text-sm font-semibold tracking-tight">Everyfield Studio</span>
+          </Link>
+          <div className="flex items-center gap-1">
+            <Link to="/settings/connections" className="btn-ghost size-9 p-0" aria-label="Settings: Connections">
+              <Icon name="sliders" />
+            </Link>
+            <Link to="/upload" className="btn-create px-3.5 py-1.5">
+              <Icon name="upload" className="size-3.5" />
+              Upload
+            </Link>
+          </div>
+        </div>
+        <Outlet />
+        <LegalLinks className="flex justify-center gap-5 border-t border-line px-4 py-5 md:hidden" />
+      </main>
+    </div>
   );
 }
 
@@ -85,7 +117,22 @@ function Sidebar() {
           Connections
         </Link>
       </nav>
+      <LegalLinks className="mt-auto flex gap-4 px-3" />
     </aside>
+  );
+}
+
+/** Privacy and Terms, always one click away inside the app. */
+function LegalLinks({ className }: { className: string }) {
+  return (
+    <nav aria-label="Legal" className={`text-xs ${className}`}>
+      <Link to="/privacy" className="text-faint transition-colors duration-150 hover:text-ink" data-testid="nav-privacy">
+        Privacy
+      </Link>
+      <Link to="/terms" className="text-faint transition-colors duration-150 hover:text-ink" data-testid="nav-terms">
+        Terms
+      </Link>
+    </nav>
   );
 }
 

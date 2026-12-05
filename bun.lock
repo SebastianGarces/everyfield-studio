@@ -23,11 +23,28 @@
         "fast-xml-parser": "^5.12.1",
       },
     },
+    "apps/site": {
+      "name": "@studio/site",
+      "version": "0.0.0",
+      "dependencies": {
+        "@studio/public-pages": "workspace:*",
+        "react": "^19.2.0",
+        "react-dom": "^19.2.0",
+      },
+      "devDependencies": {
+        "@tailwindcss/vite": "^4.1.0",
+        "@types/react": "^19.2.0",
+        "@types/react-dom": "^19.2.0",
+        "tailwindcss": "^4.1.0",
+        "vite": "^8.0.0",
+      },
+    },
     "apps/web": {
       "name": "@studio/web",
       "version": "0.0.0",
       "dependencies": {
         "@number-flow/react": "0.6.2",
+        "@studio/public-pages": "workspace:*",
         "@studio/shared": "workspace:*",
         "@tanstack/react-query": "^5.90.0",
         "@tanstack/react-router": "^1.169.0",
@@ -55,6 +72,18 @@
       },
       "devDependencies": {
         "drizzle-kit": "^0.31.0",
+      },
+    },
+    "packages/public-pages": {
+      "name": "@studio/public-pages",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@types/react": "^19.2.0",
+        "react": "^19.2.0",
+        "react-dom": "^19.2.0",
+      },
+      "peerDependencies": {
+        "react": "^19.2.0",
       },
     },
     "packages/shared": {
@@ -244,7 +273,11 @@
 
     "@studio/db": ["@studio/db@workspace:packages/db"],
 
+    "@studio/public-pages": ["@studio/public-pages@workspace:packages/public-pages"],
+
     "@studio/shared": ["@studio/shared@workspace:packages/shared"],
+
+    "@studio/site": ["@studio/site@workspace:apps/site"],
 
     "@studio/web": ["@studio/web@workspace:apps/web"],
 

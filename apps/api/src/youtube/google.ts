@@ -40,9 +40,33 @@ export const GOOGLE_ENDPOINTS = {
 /** Upload a video, and read the channel's own name so the page can say which channel is connected. */
 export const YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"];
 
-/** Where Google sends the browser back: the web app proxies `/api/*` to this API. */
+/**
+ * The production Google project's return address: a static page on the public site (apps/site) that hands the code
+ * and state on to the editor running on this computer, at `/api/youtube/callback`.
+ */
+export const PRODUCTION_REDIRECT_URI = "https://studio.everyfield.app/youtube/callback";
+
+const isLocalHost = (host: string) => host === "localhost" || host === "[::1]" || host.startsWith("127.") || host.endsWith(".localhost");
+
+/**
+ * Where Google sends the browser back. The testing project (default) returns straight to the editor: the web app
+ * proxies `/api/*` to this API. With `STUDIO_GOOGLE_ENV=production` (the Everyfield-owned, verified project) it is
+ * `YOUTUBE_REDIRECT_URI` or the public site's return page, and never this computer: Google verifies every return
+ * address's domain.
+ */
 export function youtubeRedirectUri(env: Record<string, string | undefined> = process.env): string {
-  return env.YOUTUBE_REDIRECT_URI || `http://localhost:${env.WEB_PORT || 3000}/api/youtube/callback`;
+  const configured = env.YOUTUBE_REDIRECT_URI?.trim();
+  if (env.STUDIO_GOOGLE_ENV?.trim() === "production") {
+    const uri = configured || PRODUCTION_REDIRECT_URI;
+    let ok = false;
+    try {
+      const u = new URL(uri);
+      ok = u.protocol === "https:" && !isLocalHost(u.hostname);
+    } catch {}
+    if (!ok) throw new Error(`STUDIO_GOOGLE_ENV=production needs an https YOUTUBE_REDIRECT_URI on the public site, not ${uri}`);
+    return uri;
+  }
+  return configured || `http://localhost:${env.WEB_PORT || 3000}/api/youtube/callback`;
 }
 
 /** The configured API, or null when the client id or secret is missing (the page then says how to set it up). */

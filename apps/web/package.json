@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@number-flow/react": "0.6.2",
+    "@studio/public-pages": "workspace:*",
     "@studio/shared": "workspace:*",
     "@tanstack/react-query": "^5.90.0",
     "@tanstack/react-router": "^1.169.0",

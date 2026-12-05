@@ -30,19 +30,19 @@ General does not mean false. Every line must still be true of the product, and n
 
 ## Where the text lives
 
-- Live source: none yet. The routes that render
-  it (none yet) only render it.
-- Prototype copy, if a design prototype carries the same pages: give each line it already has the same wording.
-- What the text must say: the legal and privacy requirements in not in the repo yet.
+- Live source: `packages/public-pages/copy/privacy.md` and `terms.md` (and `home.md`). The static site
+  (`apps/site`) and the editor's /privacy and /terms routes only render them. Format rules: `packages/public-pages/copy/README.md`.
+- What the text must say: Google's and YouTube's requirements, checked by `apps/site/prerender.test.ts`. True answers
+  about the build: `~/dev/everyfield-studio-design/copy/build-facts.md` (outside the repo).
   A requirement or case that asks the public text for a specific this skill forbids is wrong: reword it to the
-  category.
+  category. Google, YouTube and their required links are named because the requirement asks for them.
 
 ## Steps
 
 1. Read these rules and the current text.
 2. Edit the live source (and the prototype copy, if any). Change the page's `updated` date to the day of the final
    edit in both.
-3. Run the legal-copy guard test (none yet). It should refuse
+3. Run `bun test apps/site packages/public-pages`. A legal-copy guard test does not exist yet; it should refuse
    the obvious breaches: vendor names, exact timeframes, outage lines. A timeframe or outage line the law requires or
    the product owner approved goes in its allow list, as the exact line with the reason and the approval date. The
    test cannot judge tone or internal detail, so read every changed line against the rules yourself.
