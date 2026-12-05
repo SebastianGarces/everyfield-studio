@@ -38,6 +38,9 @@ const mediaDir = await mkdtemp(join(tmpdir(), "studio-publish-"));
 function fakeGoogle() {
   const calls: { method: string; path: string; body?: unknown; headers: Record<string, string> }[] = [];
   const sessions = new Map<string, number>();
+  /** thumbnails.set calls; `refuseThumbnails` answers 403 like a channel that isn't verified for custom thumbnails. */
+  const thumbnails: { videoId: string | null; contentType: string | null; bytes: number }[] = [];
+  const control = { refuseThumbnails: false };
   let interruptedOnce = false;
   let chunks = 0;
   let rejectToken = "";
@@ -53,6 +56,15 @@ function fakeGoogle() {
         if (form.get("grant_type") === "authorization_code" && code !== "good-code" && code !== "no-channel-code") return Response.json({ error: "invalid_grant" }, { status: 400 });
         const accessToken = code === "no-channel-code" ? "at-nochannel" : `at-${calls.length}`;
         return Response.json({ access_token: accessToken, expires_in: 3600, refresh_token: "rt-1", scope: "youtube.upload youtube.readonly" });
+      }
+      if (url.pathname === "/upload/youtube/v3/thumbnails/set" && req.method === "POST") {
+        const bytes = (await req.arrayBuffer()).byteLength;
+        calls.push({ method: "POST", path: url.pathname, headers });
+        if (control.refuseThumbnails) {
+          return Response.json({ error: { message: "The authenticated user doesn't have permissions to upload and set custom video thumbnails.", errors: [{ reason: "forbidden" }] } }, { status: 403 });
+        }
+        thumbnails.push({ videoId: url.searchParams.get("videoId"), contentType: req.headers.get("content-type"), bytes });
+        return Response.json({ items: [{ default: { url: "https://i.ytimg.com/x.jpg" } }] });
       }
       if (url.pathname === "/revoke") {
         calls.push({ method: "POST", path: "/revoke", body: Object.fromEntries(new URLSearchParams(await req.text())), headers });
@@ -108,9 +120,10 @@ function fakeGoogle() {
     apiBase: `${server.url}youtube/v3`,
     uploadUrl: `${server.url}upload/youtube/v3/videos`,
     revokeUrl: `${server.url}revoke`,
+    thumbnailUrl: `${server.url}upload/youtube/v3/thumbnails/set`,
     chunkBytes: 256 * 1024,
   };
-  return { api, calls, received: (session = "abc") => sessions.get(session) ?? 0, chunks: () => chunks, stop: () => server.stop(true) };
+  return { api, calls, thumbnails, control, received: (session = "abc") => sessions.get(session) ?? 0, chunks: () => chunks, stop: () => server.stop(true) };
 }
 
 /** Hears sentences every 0.4 s per word, starting 1 s into whatever it is given. */
@@ -349,33 +362,73 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       d = await detail(id);
       expect(d.publishing.youtube.channel).toEqual({ id: "UC-vertical-test", title: "Vertical Church (test)" });
       // Connecting uploads nothing.
-      expect(google.calls.filter((c) => c.path.startsWith("/upload"))).toHaveLength(0);
+      expect(google.calls.filter((c) => c.path.startsWith("/upload/youtube/v3/videos"))).toHaveLength(0);
 
       // `<` and `>` are stripped: YouTube rejects them with invalidTitle.
+      // ── Thumbnail: an upload is checked against YouTube's rules; a picked frame renders 1280×720 under 2 MB ──
+      const image = async (size: string, ext: "png" | "jpg") => {
+        const path = join(mediaDir, `thumb-${size}.${ext}`);
+        await run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", `testsrc2=s=${size}`, "-frames:v", "1", path]);
+        return Bun.file(path);
+      };
+      const putThumb = (body: Blob, type: string) => call(`/api/sermons/${id}/thumbnail`, { method: "PUT", body, headers: { "content-type": type } });
+      const refused = async (res: Response) => [res.status, ((await res.json()) as { error: string }).error];
+      expect(await refused(await putThumb(await image("800x600", "png"), "image/png"))).toEqual([422, "The image is 800×600. YouTube thumbnails are 16:9, like 1280×720."]);
+      expect(await refused(await putThumb(await image("480x270", "jpg"), "image/jpeg"))).toEqual([422, "The image is 480×270. YouTube needs at least 640 px wide; 1280×720 is best."]);
+      expect(await refused(await putThumb(new Blob([new Uint8Array(2 * 1024 * 1024 + 1)]), "image/png"))).toEqual([413, "The image is over 2 MB. YouTube takes thumbnails up to 2 MB."]);
+      expect(await refused(await putThumb(new Blob([new Uint8Array(10)]), "image/gif"))).toEqual([415, "Use a JPG or PNG image."]);
+      const uploaded = await putThumb(await image("1280x720", "png"), "image/png");
+      expect(uploaded.status).toBe(200);
+      expect(((await uploaded.json()) as { thumbnail: { frameSeconds: number | null } }).thumbnail.frameSeconds).toBeNull();
+      const framed = await send("POST", `/api/sermons/${id}/thumbnail/frame`, { editRevision: d.editRevision, atSeconds: 20 });
+      const frame = ((await framed.json()) as { thumbnail: { url: string; frameSeconds: number } }).thumbnail;
+      expect(frame.frameSeconds).toBe(20);
+      const framePath = storage.pathFor(decodeURIComponent(frame.url.slice("/media/".length)));
+      expect((await probe(framePath)).video).toMatchObject({ width: 1280, height: 720 });
+      expect(Bun.file(framePath).size).toBeLessThan(2 * 1024 * 1024);
+      expect(((await detail(id)).publishing.youtube.thumbnail)).toEqual(frame); // the upload it replaced is gone
+      expect(google.thumbnails).toHaveLength(0); // nothing goes to YouTube until Post
+
+      // The channel can't use custom thumbnails yet: the video still publishes, and the page says why.
+      google.control.refuseThumbnails = true;
       const pub = { editRevision: d.editRevision, title: "Who is Like the Lord? <Micah 7>", description: "Micah 7" };
       expect((await send("POST", `/api/sermons/${id}/youtube`, pub)).status).toBe(202);
       expect((await send("POST", `/api/sermons/${id}/youtube`, pub)).status).toBe(200); // double click: same job
       await work();
       d = await detail(id);
-      expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord? Micah 7", privacy: "private" });
-      const starts = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload"));
+      expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord? Micah 7", visibility: "private", publishAt: null });
+      const starts = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos"));
       expect(starts).toHaveLength(1); // one video, though the upload was interrupted and resumed
+      // No visibility picked: Private.
       expect(starts[0]!.body).toMatchObject({ snippet: { title: "Who is Like the Lord? Micah 7", description: "Micah 7" }, status: { privacyStatus: "private" } });
+      expect((starts[0]!.body as { status: object }).status).not.toHaveProperty("publishAt");
       expect(google.received()).toBe(Bun.file(storage.pathFor(decodeURIComponent(d.masterUrl!.slice(7)))).size);
       expect(google.chunks()).toBeGreaterThan(2); // sent in chunks, so the page shows progress
       // The 401 mid-upload forced a refresh instead of resending the rejected token.
       expect(google.calls.filter((c) => c.path === "/token" && (c.body as Record<string, string>).grant_type === "refresh_token")).toHaveLength(1);
       const ytJob = await db.select().from(processingJobs).where(eq(processingJobs.kind, "youtube_upload"));
       expect(ytJob[0]!.attempts).toBe(1); // resumed inside one attempt
+      expect(ytJob[0]!.status).toBe("succeeded");
+      expect(ytJob[0]!.steps.find((s) => s.key === "thumbnail")).toMatchObject({ status: "skipped", detail: "Not applied" });
+      expect(d.publishing.youtube.thumbnailResult).toEqual({
+        applied: false,
+        error: "YouTube didn't take the thumbnail: this channel can't use custom thumbnails yet. Verify the channel at youtube.com/verify, then try again.",
+      });
+      // Once verified, Try again sends the thumbnail to the same video; the video is not uploaded again.
+      google.control.refuseThumbnails = false;
+      const retried = await call(`/api/sermons/${id}/youtube/thumbnail`, { method: "POST" });
+      expect(await retried.json()).toEqual({ applied: true, error: null });
+      expect(google.thumbnails).toEqual([{ videoId: "vid-123", contentType: "image/jpeg", bytes: Bun.file(framePath).size }]);
+      expect((await detail(id)).publishing.youtube.thumbnailResult).toEqual({ applied: true, error: null });
       // Clicking again after it finished does not upload again.
       await send("POST", `/api/sermons/${id}/youtube`, pub);
       await work();
-      expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload"))).toHaveLength(1);
+      expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos"))).toHaveLength(1);
       const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, church!.id));
       expect(conn!.refreshToken).toBe("rt-1");
 
-      // ── Connections 8: a clip's Post tab posts that render to YouTube as Private, with the edited title and description ──
-      const clipPost = { captionRevision: 2, title: "Not alone <short>", description: "You were never meant to carry this alone. #grace" };
+      // ── Connections 8: a clip's Post tab posts that render to YouTube as he chose (Unlisted here), with the edited title and description ──
+      const clipPost = { captionRevision: 2, title: "Not alone <short>", description: "You were never meant to carry this alone. #grace", visibility: "unlisted" };
       expect((await send("POST", `/api/clips/${trimmed.id}/youtube`, { ...clipPost, captionRevision: 1 })).status).toBe(409); // an older render
       expect((await send("POST", `/api/clips/${trimmed.id}/youtube`, clipPost)).status).toBe(202);
       expect((await send("POST", `/api/clips/${trimmed.id}/youtube`, clipPost)).status).toBe(200); // double click: same job
@@ -384,17 +437,29 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(posted).toMatchObject({
         title: "Not alone short", // saved as the clip's post text too
         socialCaption: clipPost.description,
-        youtube: { id: "vid-s2", url: "https://www.youtube.com/watch?v=vid-s2", title: "Not alone short" },
+        youtube: { id: "vid-s2", url: "https://www.youtube.com/watch?v=vid-s2", title: "Not alone short", visibility: "unlisted", publishAt: null },
         youtubeJob: { kind: "clip_youtube_upload", status: "succeeded" },
       });
-      const clipStart = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload")).at(-1)!;
-      expect(clipStart.body).toMatchObject({ snippet: { title: "Not alone short", description: clipPost.description }, status: { privacyStatus: "private" } });
+      const clipStart = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos")).at(-1)!;
+      expect(clipStart.body).toMatchObject({ snippet: { title: "Not alone short", description: clipPost.description }, status: { privacyStatus: "unlisted" } });
       expect(google.received("s2")).toBe(Bun.file(storage.pathFor(decodeURIComponent(trimmed.url!.slice(7)))).size);
       // Posting the same render again does not upload again; the sermon's own video is untouched.
       await send("POST", `/api/clips/${trimmed.id}/youtube`, clipPost);
       await work();
-      expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload"))).toHaveLength(2);
+      expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos"))).toHaveLength(2);
       expect((await detail(id)).publishing.youtube.video?.id).toBe("vid-123");
+
+      // ── Publish on: another clip, scheduled. It goes up private with publishAt, and the page shows the time. ──
+      const other = (await detail(id)).publishing.clips.clips.find((c) => c.id !== trimmed.id && c.status === "ready")!;
+      const soon = { captionRevision: other.captionRevision, title: other.title, description: "", visibility: "public", publishAt: new Date(Date.now() + 60_000).toISOString() };
+      const tooSoon = await send("POST", `/api/clips/${other.id}/youtube`, soon);
+      expect([tooSoon.status, ((await tooSoon.json()) as { error: string }).error]).toEqual([422, "Pick a Publish on time at least 5 minutes from now."]);
+      const publishAt = new Date(Date.now() + 3 * 86_400_000).toISOString(); // days away: no clock race
+      expect((await send("POST", `/api/clips/${other.id}/youtube`, { ...soon, publishAt })).status).toBe(202);
+      expect(await work()).toBe(1);
+      const scheduled = (await detail(id)).publishing.clips.clips.find((c) => c.id === other.id)!;
+      expect(scheduled.youtube).toMatchObject({ visibility: "private", publishAt });
+      expect(google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos")).at(-1)!.body).toMatchObject({ status: { privacyStatus: "private", publishAt } });
 
       // ── Criterion 6: podcast ──
       expect((await send("POST", `/api/sermons/${id}/podcast`, { editRevision: d.editRevision })).status).toBe(202);
@@ -452,7 +517,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
 
       const kinds = (await db.select({ kind: processingJobs.kind }).from(processingJobs).where(eq(processingJobs.sermonId, id))).map((j) => j.kind);
       expect(kinds.filter((k) => k === "youtube_upload")).toHaveLength(1);
-      expect(kinds.filter((k) => k === "clip_youtube_upload")).toHaveLength(1);
+      expect(kinds.filter((k) => k === "clip_youtube_upload")).toHaveLength(2);
       expect(kinds.filter((k) => k === "podcast_publish")).toHaveLength(1);
 
       // Renaming the show keeps the old feed and episode URLs working: a 301 to the new slug.

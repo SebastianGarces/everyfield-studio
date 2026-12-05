@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { GoogleError, PRODUCTION_REDIRECT_URI, refreshAccessToken, YOUTUBE_RECONNECT_MESSAGE, youtubeRedirectUri, type YouTubeApi } from "./google.ts";
+import { GoogleError, PRODUCTION_REDIRECT_URI, refreshAccessToken, startUpload, YOUTUBE_RECONNECT_MESSAGE, youtubeRedirectUri, type YouTubeApi } from "./google.ts";
 
 /** Google's token endpoint after a refresh token was revoked or (Testing mode) turned 7 days old. */
 const server = Bun.serve({ port: 0, fetch: () => Response.json({ error: "invalid_grant", error_description: "Token has been expired or revoked." }, { status: 400 }) });
@@ -13,6 +13,7 @@ const api: YouTubeApi = {
   apiBase: `${server.url}yt`,
   uploadUrl: `${server.url}upload`,
   revokeUrl: `${server.url}revoke`,
+  thumbnailUrl: `${server.url}thumbnails`,
 };
 
 describe("Google failures", () => {
@@ -42,5 +43,33 @@ describe("AC:PUB-5 Google return address", () => {
     for (const bad of ["http://localhost:3000/api/youtube/callback", "https://localhost/cb", "https://127.0.0.1/cb", "http://studio.everyfield.app/youtube/callback", "nonsense"]) {
       expect(() => youtubeRedirectUri({ STUDIO_GOOGLE_ENV: "production", YOUTUBE_REDIRECT_URI: bad })).toThrow(/STUDIO_GOOGLE_ENV=production/);
     }
+  });
+});
+
+/** A fake videos.insert that records the metadata Studio sends. */
+const inserts: unknown[] = [];
+const uploads: Bun.Server<undefined> = Bun.serve({
+  port: 0,
+  async fetch(req): Promise<Response> {
+    inserts.push(await req.json());
+    return new Response(null, { status: 200, headers: { location: `${uploads.url}session/1` } });
+  },
+});
+afterAll(() => uploads.stop(true));
+
+describe("who can see an upload", () => {
+  test("AC:YT-VISIBILITY each choice is sent as status.privacyStatus; Publish on goes up private with publishAt", async () => {
+    const at = "2026-12-13T14:00:00.000Z";
+    const cases = [
+      [{ visibility: "private", publishAt: null }, { privacyStatus: "private" }],
+      [{ visibility: "unlisted", publishAt: null }, { privacyStatus: "unlisted" }],
+      [{ visibility: "public", publishAt: null }, { privacyStatus: "public" }],
+      // YouTube only schedules a private video; a scheduled pick of Public still goes up private until then.
+      [{ visibility: "public", publishAt: at }, { privacyStatus: "private", publishAt: at }],
+    ] as const;
+    for (const [choice] of cases) {
+      await startUpload({ ...api, uploadUrl: `${uploads.url}upload` }, "at", { title: "t", description: "d", ...choice }, 1000);
+    }
+    expect(inserts.map((b) => (b as { status: unknown }).status)).toEqual(cases.map(([, status]) => ({ ...status, selfDeclaredMadeForKids: false })));
   });
 });

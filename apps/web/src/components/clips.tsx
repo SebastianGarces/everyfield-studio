@@ -1,4 +1,4 @@
-import { CLIP_RULES, CLIP_STEPS, type ClipSummary, type SermonDetail } from "@studio/shared";
+import { CLIP_RULES, CLIP_STEPS, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { editCaptions, editClipPost, makeClips, postClipYouTube, removeClip } from "../lib/api";
@@ -7,7 +7,8 @@ import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
 import { PlaybackClock } from "./playback-clock";
 import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
-import { ErrorNote, Failure, isRunning, PrivateNote, RunningJob, useRefresh } from "./publishing";
+import { ErrorNote, Failure, isRunning, RunningJob, useRefresh } from "./publishing";
+import { PostedVideoNote, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
 import { Cover, Icon, JobProgress, Tabs } from "./ui";
 
 export type ClipTab = "watch" | "captions" | "trim" | "post";
@@ -409,7 +410,8 @@ function CopyButton({ text }: { text: string }) {
 
 /**
  * The clip's post: its title and description (the social caption). Save only stores the text. Post to YouTube
- * saves it and posts this render as a Private video; before YouTube is connected the inline prompt takes its place.
+ * saves it and posts this render as he chose (Private by default, or on a Publish on time); before YouTube is
+ * connected the inline prompt takes its place.
  */
 function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummary; sermon: SermonDetail; youtubeNotice?: string; onSaved: () => void }) {
   const refresh = useRefresh(sermon.id);
@@ -423,9 +425,10 @@ function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummar
     onSettled: refresh,
   });
   const post = useMutation({
-    mutationFn: () => postClipYouTube(clip.id, { captionRevision: clip.captionRevision, title, description: caption }),
+    mutationFn: () => postClipYouTube(clip.id, { captionRevision: clip.captionRevision, title, description: caption, ...pick(choice.choice) }),
     onSettled: refresh,
   });
+  const choice = useYouTubeChoice();
   const job = clip.youtubeJob;
   // The job for an earlier render (a caption fix or trim since) is history, not this render's state.
   const current = job && clip.youtube == null ? job : null;
@@ -478,27 +481,28 @@ function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummar
               what="this clip"
             />
           ) : clip.youtube ? (
-            <p className="note-ok" data-testid="clip-on-youtube">
-              On YouTube as <span className="font-medium">Private</span>:{" "}
-              <a href={clip.youtube.url} target="_blank" rel="noreferrer" className="font-medium underline">
-                {clip.youtube.title}
-              </a>
-            </p>
+            <PostedVideoNote video={clip.youtube} testId="clip-on-youtube" />
           ) : (
             <>
               {isRunning(current) && current && <RunningJob job={current} />}
               {current?.status === "failed" && <Failure job={current} retryLabel="Try again" busy={post.isPending} onRetry={() => post.mutate()} />}
               {!isRunning(current) && current?.status !== "failed" && (
-                <div className="flex flex-wrap items-center gap-3">
-                  <button type="button" className="btn-primary" disabled={!ready || posting || !title.trim()} onClick={() => post.mutate()} data-testid="clip-post-youtube">
+                <>
+                  <YouTubeChoiceFields state={choice} disabled={posting} />
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={!ready || posting || !title.trim() || choice.choice.problem != null}
+                    onClick={() => post.mutate()}
+                    data-testid="clip-post-youtube"
+                  >
                     <Icon name="send" className="size-3.5" />
                     Post to YouTube
                   </button>
-                  <PrivateNote />
-                </div>
+                </>
               )}
               {!ready && <p className="text-xs text-muted">The clip is still rendering. You can post it when it's done.</p>}
-              <p className="text-xs text-faint">To {yt.channel.title}.</p>
+              <p className="text-xs text-faint">To {yt.channel.title}. YouTube picks the thumbnail for clips: it doesn't take a custom one for Shorts.</p>
             </>
           )}
           <ErrorNote error={post.error} />
@@ -517,6 +521,8 @@ function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummar
     </div>
   );
 }
+
+const pick = ({ visibility, publishAt }: { visibility: YouTubeVisibility; publishAt: string | null }) => ({ visibility, publishAt });
 
 /* ------------------------------------------------------- caption studio */
 
