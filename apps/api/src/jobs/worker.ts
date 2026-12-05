@@ -1,6 +1,6 @@
-import { type Db, processingJobs } from "@studio/db";
+import { type Db, processingJobs, sermons } from "@studio/db";
 import { and, eq } from "drizzle-orm";
-import type { MediaStorage } from "../media/storage.ts";
+import { type MediaStorage, sermonDir } from "../media/storage.ts";
 import { type AiBackendSource, localAiBackend } from "../ai/model.ts";
 import { localTranscriber, type TranscriberSource } from "../edit/transcriber.ts";
 import { reapOrphans } from "../media/children.ts";
@@ -47,6 +47,7 @@ export async function runOnce(
     ai: opts.ai ?? (() => localAiBackend()),
   };
   log("claimed", { attempt: job.attempts });
+  const [owner] = await db.select({ churchId: sermons.churchId }).from(sermons).where(eq(sermons.id, job.sermonId));
 
   const heartbeat = setInterval(() => {
     db.update(processingJobs)
@@ -74,6 +75,14 @@ export async function runOnce(
     if (outcome === "failed") await handlers[job.kind].onFailed?.(job, ctx, message);
   } finally {
     clearInterval(heartbeat);
+    // The sermon was deleted while this job ran: remove whatever the job wrote after the delete cleaned up.
+    if (owner) {
+      const [still] = await db.select({ id: sermons.id }).from(sermons).where(eq(sermons.id, job.sermonId));
+      if (!still) {
+        await storage.removeTree(sermonDir(owner.churchId, job.sermonId));
+        log("sermon deleted while running: files removed");
+      }
+    }
   }
   return true;
 }

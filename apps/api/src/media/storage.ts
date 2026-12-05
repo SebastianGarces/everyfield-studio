@@ -1,5 +1,5 @@
 // Bun has no mkdir or rename of its own (checked on 1.4.5, the latest); its node:fs is native. Everything else uses Bun.file.
-import { mkdir, rename } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join, normalize, sep } from "node:path";
 
 /**
@@ -18,14 +18,31 @@ export interface MediaStorage {
   write(key: string, data: ReadableStream<Uint8Array> | Blob | Uint8Array | string): Promise<{ bytes: number }>;
   exists(key: string): Promise<boolean>;
   remove(key: string): Promise<void>;
+  /** Delete a folder and everything in it (`churches/<id>`, `uploads/<id>`). Already gone is fine. Never the root. */
+  removeTree(prefix: string): Promise<void>;
   /** Move a finished file into place (same filesystem: atomic). */
   move(fromKey: string, toKey: string): Promise<void>;
   file(key: string): Bun.BunFile;
   publicUrl(key: string): string;
 }
 
+/** The folder holding everything made from one sermon (master, audio, transcript, clips, thumbnails, work files). */
+export function sermonDir(churchId: string, sermonId: string): string {
+  return `churches/${churchId}/sermons/${sermonId}`;
+}
+
+export function churchDir(churchId: string): string {
+  return `churches/${churchId}`;
+}
+
+/** `uploads/<id>` for a key inside an upload's folder (`uploads/<id>/original.mp4`); null for any other key. */
+export function uploadDirOf(key: string): string | null {
+  const m = /^uploads\/([0-9a-f-]{36})\//i.exec(key);
+  return m ? `uploads/${m[1]}` : null;
+}
+
 export function sermonKey(churchId: string, sermonId: string, name: string): string {
-  return `churches/${churchId}/sermons/${sermonId}/${name}`;
+  return `${sermonDir(churchId, sermonId)}/${name}`;
 }
 
 /** Staged uploads live here for good: a sermon points at its raw upload's key, files are never moved. */
@@ -78,6 +95,7 @@ export function createLocalStorage(root: string, publicBaseUrl: string): MediaSt
     // A fresh BunFile each time: a BunFile caches what it learned about the file.
     exists: (key) => Bun.file(pathFor(key)).exists(), // false for directories
     remove: (key) => removeFile(pathFor(key)),
+    removeTree: (prefix) => rm(pathFor(prefix), { recursive: true, force: true }),
     move: async (fromKey, toKey) => rename(pathFor(fromKey), await prepareWrite(toKey)),
     file: (key) => Bun.file(pathFor(key)),
     publicUrl: (key) => `${publicBaseUrl}/media/${key.split("/").map(encodeURIComponent).join("/")}`,

@@ -7,7 +7,8 @@ import { CLIP_TABS, type ClipTab, ClipWorkspace, ClipsRail, useOrderedClips } fr
 import { SermonReview } from "../components/sermon-review";
 import { SermonStatusBadge } from "../components/status";
 import { Cover, Icon, JobProgress, Tabs } from "../components/ui";
-import { sermonQuery, startEdit } from "../lib/api";
+import { ConfirmDelete, plural, quotedEnd } from "../components/confirm-delete";
+import { deleteSermon, overviewQuery, sermonQuery, startEdit } from "../lib/api";
 import { formatDuration, formatPreachedOn, formatTimestamp, missingClipsNote } from "../lib/format";
 
 type SermonTab = "watch" | "review" | "publish" | "details";
@@ -285,6 +286,7 @@ function SermonStage({
         <div className="space-y-4">
           {s.report && <EditSummary s={s} />}
           <AiUsageCard s={s} />
+          <DeleteSermon s={s} />
         </div>
       )}
     </div>
@@ -379,3 +381,70 @@ function EditSummary({ s }: { s: SermonDetail }) {
   );
 }
 
+
+/** Delete the sermon and everything made from it, after one confirm. Videos already on YouTube stay there. */
+function DeleteSermon({ s }: { s: SermonDetail }) {
+  const [open, setOpen] = useState(false);
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const remove = useMutation({
+    mutationFn: () => deleteSermon(s.id),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: overviewQuery.queryKey });
+      await navigate({ to: "/", search: { deleted: s.title } });
+      queryClient.removeQueries({ queryKey: sermonQuery(s.id).queryKey });
+    },
+  });
+  const clips = s.publishing.clips.clips;
+  const onYouTube = (s.publishing.youtube.video ? 1 : 0) + clips.filter((c) => c.youtube).length;
+  const goes = [
+    "the recording you uploaded",
+    s.masterUrl && "the edited sermon",
+    s.publishing.clips.job && "its transcript",
+    clips.length > 0 && plural(clips.length, "clip"),
+    s.publishing.podcast.episode && "its podcast episode",
+  ].filter((x): x is string => Boolean(x));
+  const list = goes.length > 1 ? `${goes.slice(0, -1).join(", ")} and ${goes.at(-1)}` : goes[0];
+
+  return (
+    <section aria-labelledby="delete-sermon" className="panel flex flex-wrap items-center justify-between gap-4 p-5" data-testid="delete-sermon">
+      <div className="min-w-0 flex-1 basis-72">
+        <h3 id="delete-sermon" className="font-semibold tracking-tight">
+          Delete sermon
+        </h3>
+        <p className="mt-0.5 text-sm text-muted text-pretty">Removes this sermon from Studio with its recording, transcript and clips.</p>
+      </div>
+      <button type="button" className="btn-secondary" onClick={() => setOpen(true)} data-testid="delete-sermon-open">
+        <Icon name="trash" className="size-3.5" />
+        Delete sermon
+      </button>
+      {open && (
+        <ConfirmDelete
+          title={`Delete ${quotedEnd(s.title, "?")}`}
+          confirmLabel="Delete sermon"
+          pendingLabel="Deleting…"
+          pending={remove.isPending}
+          error={remove.error}
+          onConfirm={() => remove.mutate()}
+          onClose={() => {
+            setOpen(false);
+            remove.reset();
+          }}
+          testId="delete-sermon-dialog"
+        >
+          <p>
+            Studio deletes {list}. You can't undo this.
+          </p>
+          {onYouTube > 0 ? (
+            <p className="note-warn" data-testid="delete-sermon-youtube">
+              {onYouTube === 1 ? "1 video is" : `${onYouTube} videos are`} already on YouTube. {onYouTube === 1 ? "It stays" : "They stay"} there. To remove{" "}
+              {onYouTube === 1 ? "it" : "them"}, delete {onYouTube === 1 ? "it" : "them"} in YouTube Studio.
+            </p>
+          ) : (
+            <p>Nothing has been posted to YouTube from this sermon.</p>
+          )}
+        </ConfirmDelete>
+      )}
+    </section>
+  );
+}
