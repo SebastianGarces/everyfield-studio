@@ -680,7 +680,9 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const done = await send("DELETE", `/api/churches/${churchId}`, { confirmName: "  vertical renamed " });
       expect(done.status).toBe(200);
       expect((await done.json()) as DeleteChurchResult).toEqual({ youtube: "revoked" });
-      expect(google.calls.filter((x) => x.path === "/revoke").map((x) => x.body).slice(revokes)).toEqual([{ token: conn!.refreshToken }]);
+      expect(google.calls.filter((x) => x.path === "/revoke").map((x) => x.body).slice(revokes)).toEqual([{ token: google.api.vault.open(conn!.refreshToken, churchId, "refresh_token") }]);
+      // Google gets the token itself, never the stored ciphertext (it would answer invalid_token, read as revoked).
+      expect(conn!.refreshToken).toStartWith("v1:");
       expect(google.calls.filter((x) => x.method === "DELETE")).toEqual([]);
 
       expect(await db.select().from(churches).where(eq(churches.id, churchId))).toEqual([]);
