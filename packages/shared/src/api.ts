@@ -196,6 +196,32 @@ export const EditReport = z.object({
 });
 export type EditReport = z.infer<typeof EditReport>;
 
+/** A place the edit could start: the start of a transcript sentence, what that moment is, and the sentence. */
+export const StartChoice = z.object({
+  startSeconds: z.number(),
+  /** Short, for a button row ("Sermon begins", "Interview with Mason and Chloe"). */
+  label: z.string(),
+  /** The transcript sentence the edit would open on; null without a transcript. */
+  line: z.string().nullable(),
+});
+export type StartChoice = z.infer<typeof StartChoice>;
+
+/**
+ * Where the sermon starts, as found by the last full edit: the chosen start and two or three other likely ones.
+ * `confidence: "low"` means Studio saw no clear handoff to the message (or no AI answered), so the preview asks
+ * the pastor to check the start.
+ */
+export const StartPick = z.object({
+  confidence: z.enum(["high", "low"]),
+  /** "ai": a language model read the transcript; "rules": it didn't (AI off or failed). */
+  by: z.enum(["ai", "rules"]),
+  /** One plain sentence for the preview: why it starts there, or why Studio isn't sure. */
+  reason: z.string().nullable(),
+  chosen: StartChoice,
+  alternates: z.array(StartChoice),
+});
+export type StartPick = z.infer<typeof StartPick>;
+
 export const SermonClipInfo = z.object({ durationSeconds: z.number().nullable(), url: z.string() });
 export type SermonClipInfo = z.infer<typeof SermonClipInfo>;
 
@@ -212,6 +238,8 @@ export const SermonDetail = SermonSummary.extend({
   detectedStartSeconds: z.number().nullable(),
   detectedEndSeconds: z.number().nullable(),
   boundaryMethod: BoundaryMethod.nullable(),
+  /** Where the sermon starts and the other likely starts, from the last full edit; null before one or without a transcript. */
+  startPick: StartPick.nullable(),
   timeline: z.array(TimelineRegion),
   report: EditReport.nullable(),
   /** The job for the current edit revision, if one was started. */

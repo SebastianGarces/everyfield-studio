@@ -96,7 +96,7 @@ export function Publishing({ s, youtubeNotice }: { s: SermonDetail; youtubeNotic
 
 const Badge = ({ className }: { className: string }) => <span aria-hidden className={`grid size-7 place-items-center rounded-lg ${className}`} />;
 
-const FEATURE_LABEL: Record<AiFeature, string> = { clip_judge: "Clip judge", publishing_copy: "Titles and captions" };
+const FEATURE_LABEL: Record<AiFeature, string> = { clip_judge: "Clip judge", publishing_copy: "Titles and captions", sermon_start: "Sermon start" };
 const usd = (n: number) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
 const callCount = (n: number) => `${n} ${n === 1 ? "call" : "calls"}`;
 

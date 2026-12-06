@@ -1,10 +1,12 @@
 import { bumpers, type ProcessingJob, type Sermon, sermons } from "@studio/db";
-import { EDIT_RULES, type EditReport } from "@studio/shared";
+import { EDIT_RULES, type EditReport, type StartPick } from "@studio/shared";
 import { and, eq, inArray } from "drizzle-orm";
 import { type AudioAnalysis, analyzeLevels, decodeLevels, encodeLevels, readWavLevels, sermonSilences } from "../../edit/analysis.ts";
 import type { Boundaries } from "../../edit/boundaries.ts";
+import { dbUsageSink, metered } from "../../ai/metered.ts";
 import { findSermon } from "../../edit/find-sermon.ts";
 import { planEdit, readPauses } from "../../edit/plan.ts";
+import { pickStart } from "../../edit/start-pick.ts";
 import { localTranscriber, type TranscriptSegment } from "../../edit/transcriber.ts";
 import {
   extractAudioArgs,
@@ -79,6 +81,7 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
   let boundaries: Boundaries;
   let detected: { startSeconds: number; endSeconds: number };
   let transcriberName: string | null = null;
+  let startPick: StartPick | null = null;
   const reuse = !payload.reanalyze && sermon.analysisStorageKey && sermon.sermonStartSeconds != null && sermon.sermonEndSeconds != null;
   const retryReuse = !reuse && job.attempts > 1 && (await storage.exists(analysisKey)) && (await storage.exists(levelsKey));
   if (reuse) {
@@ -117,6 +120,30 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
     boundaries = found.boundaries;
     transcriberName = found.transcriberName;
     const transcript = found.transcript;
+    // Where the message starts: past a welcome, announcements or an interview in the preacher's own voice (#38).
+    // The words are the sermon's whole transcript, kept for the pause step too.
+    if (boundaries.method !== "whole-recording") {
+      const words = await sermonWords(ctx, {
+        wavKey,
+        cacheKey: key("work/sermon-words.json"),
+        workDir,
+        range: boundaries,
+        progress: (detail) => step("detect_sermon", "running", detail),
+      });
+      if (words) {
+        const backend = await ctx.ai();
+        const model = backend ? metered(backend, dbUsageSink(db), { sermonId: sermon.id }) : null;
+        if (model) await step("detect_sermon", "running", `Finding where the message begins with ${model.name}`);
+        const picked = await pickStart(words, boundaries, model, {
+          signal,
+          onError: (err) => log("start pick failed; keeping the start the audio found", { error: err instanceof Error ? err.message : String(err) }),
+        });
+        if (picked) {
+          boundaries = { ...boundaries, startSeconds: picked.startSeconds, notes: [...(boundaries.notes ?? []), picked.note] };
+          startPick = picked.pick;
+        }
+      }
+    }
     detected = { startSeconds: boundaries.startSeconds, endSeconds: boundaries.endSeconds };
     await step(
       "detect_sermon",
@@ -231,6 +258,8 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
         detectedStartSeconds: detected.startSeconds,
         detectedEndSeconds: detected.endSeconds,
         boundaryMethod: reuse && !moved ? (sermon.boundaryMethod ?? "manual") : boundaries.method,
+        // A nudge keeps the choices the full edit found; a full edit replaces them.
+        ...(reuse ? {} : { startPick }),
         analysisStorageKey: analysisKey,
         timeline: analysis.timeline,
         editReport: report,

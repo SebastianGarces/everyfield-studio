@@ -1,6 +1,6 @@
 import { AI_FEATURES, BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES, YOUTUBE_VISIBILITIES } from "@studio/shared";
 import { sql } from "drizzle-orm";
-import type { CaptionLine, EditReport, JobStep, TimelineRegion, YouTubeConnectProblem, YouTubeSuggestion } from "@studio/shared";
+import type { CaptionLine, EditReport, JobStep, StartPick, TimelineRegion, YouTubeConnectProblem, YouTubeSuggestion } from "@studio/shared";
 import {
   bigint,
   boolean,
@@ -121,6 +121,8 @@ export const sermons = pgTable(
     boundaryMethod: text("boundary_method").$type<EditReport["boundaryMethod"]>(),
     /** Stored analysis of the raw audio (speech/music/silence), reused by re-renders after a nudge. */
     analysisStorageKey: text("analysis_storage_key"),
+    /** Where the sermon starts and the other likely starts, set by each full edit (a nudge keeps it). */
+    startPick: jsonb("start_pick").$type<StartPick>(),
     timeline: jsonb("timeline").$type<TimelineRegion[]>(),
     editReport: jsonb("edit_report").$type<EditReport>(),
     masterStorageKey: text("master_storage_key"),
