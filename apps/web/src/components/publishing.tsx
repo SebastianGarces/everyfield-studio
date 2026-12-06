@@ -2,7 +2,7 @@ import { type AiFeature, JOB_STEPS, type JobSummary, type SermonDetail, YOUTUBE_
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { aiUsageQuery, publishPodcast, publishYouTube, sermonQuery, youtubeConnectHref } from "../lib/api";
+import { aiUsageQuery, publishPodcast, publishYouTube, sermonQuery, writeYouTubeCopy, youtubeConnectHref } from "../lib/api";
 import { formatPreachedOn } from "../lib/format";
 import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
 import { JobLine } from "./ui";
@@ -96,7 +96,7 @@ export function Publishing({ s, youtubeNotice }: { s: SermonDetail; youtubeNotic
 
 const Badge = ({ className }: { className: string }) => <span aria-hidden className={`grid size-7 place-items-center rounded-lg ${className}`} />;
 
-const FEATURE_LABEL: Record<AiFeature, string> = { clip_judge: "Clip judge", publishing_copy: "Titles and captions" };
+const FEATURE_LABEL: Record<AiFeature, string> = { clip_judge: "Clip judge", publishing_copy: "Clip titles and captions", youtube_copy: "YouTube title and description" };
 const usd = (n: number) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
 const callCount = (n: number) => `${n} ${n === 1 ? "call" : "calls"}`;
 
@@ -142,7 +142,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
   const [description, setDescription] = useState(
     suggestion?.description ?? [s.title, s.preacher, s.preachedOn ? formatPreachedOn(s.preachedOn) : null].filter(Boolean).join(" · "),
   );
-  // AI copy can arrive while the page is open (Make clips writes it): fill the form unless the pastor typed in it.
+  // AI copy can arrive while the page is open (the youtube_copy job after an edit): fill the form unless the pastor typed in it.
   const [touched, setTouched] = useState(false);
   const suggestionKey = suggestion ? `${suggestion.title}\n${suggestion.description}` : "";
   const [seenKey, setSeenKey] = useState(suggestionKey);
@@ -234,10 +234,12 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
                   }}
                 />
               </div>
-              {suggestion && (
+              {suggestion ? (
                 <p className="text-xs text-muted" data-testid="youtube-suggested">
                   Title and description written by AI from the transcript. Check them and change anything before you post.
                 </p>
+              ) : (
+                <CopyStatus s={s} />
               )}
               <ThumbnailPicker s={s} disabled={publish.isPending} />
               <YouTubeChoiceFields state={choice} disabled={publish.isPending} />
@@ -259,6 +261,29 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
         </>
       )}
     </Card>
+  );
+}
+
+/**
+ * Where the AI-written title and description stand when there is none yet: being written (after every edit),
+ * failed (Try again), or never asked for (a sermon edited before Studio wrote them on its own).
+ */
+function CopyStatus({ s }: { s: SermonDetail }) {
+  const job = s.publishing.youtube.copyJob;
+  const refresh = useRefresh(s.id);
+  const write = useMutation({ mutationFn: () => writeYouTubeCopy(s.id, s.editRevision), onSettled: refresh });
+  if (job && isRunning(job)) return <RunningJob job={job} />;
+  const skipped = job?.status === "succeeded" ? job.steps.find((st) => st.status === "skipped")?.detail : null;
+  if (skipped) return <p className="text-xs text-muted">No AI description: {skipped.charAt(0).toLowerCase() + skipped.slice(1)}.</p>;
+  if (job && job.status !== "failed") return null;
+  return (
+    <div className="space-y-1 text-sm" data-testid="youtube-copy-status">
+      {job && <p className="text-muted">{job.lastError ?? "AI couldn't write a description."}</p>}
+      <button type="button" className="btn-secondary" disabled={write.isPending} onClick={() => write.mutate()} data-testid="write-youtube-copy">
+        {job ? "Try again" : "Write title and description with AI"}
+      </button>
+      <ErrorNote error={write.error} />
+    </div>
   );
 }
 

@@ -3,7 +3,7 @@ import { CLIP_RULES } from "@studio/shared";
 import { and, eq } from "drizzle-orm";
 import { captionLines } from "../../clips/captions.ts";
 import { applyCorrections, type Correction } from "../../ai/corrections.ts";
-import { type CopyResult, writeCopy } from "../../ai/copy.ts";
+import { type ClipCopy, type CopyResult, writeClipCopy } from "../../ai/copy.ts";
 import { dbUsageSink, metered } from "../../ai/metered.ts";
 import { chooseClips, clipJudge } from "../../clips/judge.ts";
 import { toSentences, usableWords, type Word } from "../../clips/pick.ts";
@@ -108,8 +108,9 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
  * Make clips (spec criterion 7): transcribe the edited sermon word by word, pick 3–5 moments of 30–60 s on
  * sentence edges, save them with their captions and queue one render each. The AI judge (when on) chooses the
  * moments and writes each one's title and reason; when it is off or fails, the rule-based picker does. Then AI
- * writes the publishing copy (YouTube title and description, each clip's title and social caption), which only
- * prefills fields the pastor edits; when it fails, the usual titles stay. Nothing is published here.
+ * writes each clip's title and social caption, which only prefill fields the pastor edits; when it fails, the
+ * usual titles stay. (The YouTube title and description come from the youtube_copy job, run after every edit.)
+ * Nothing is published here.
  *
  * Safe to run twice: the transcript is cached per edit revision, and clip rows are inserted only if this
  * revision has none yet (in one transaction with their render jobs), so a retry never doubles the clips. A retry
@@ -158,13 +159,13 @@ export const makeClips: JobKindHandler = {
       throw new NonRetryableError(`No ${CLIP_RULES.minSeconds}–${CLIP_RULES.maxSeconds} second stretch of speech that starts and ends on a full sentence was found.`);
     }
 
-    // Publishing copy, before saving, so each clip row is written once with its final title and caption.
-    let copy: CopyResult | null = null;
+    // Clip copy, before saving, so each clip row is written once with its final title and caption.
+    let copy: CopyResult<ClipCopy> | null = null;
     if (model && picked.length) {
       await step("pick_moments", "done", pickDetail(picked.map((p) => p.endSeconds - p.startSeconds), chosen.note));
       await step("write_copy", "running", `Writing with ${model.name}`);
       const [church] = await db.select({ name: churches.name }).from(churches).where(eq(churches.id, sermon.churchId));
-      copy = await writeCopy(
+      copy = await writeClipCopy(
         {
           sentences: toSentences(usableWords(words)),
           sermon: { title: sermon.title, preacher: sermon.preacher, preachedOn: sermon.preachedOn, churchName: church?.name ?? "" },
@@ -194,13 +195,6 @@ export const makeClips: JobKindHandler = {
         .select()
         .from(clips)
         .where(and(eq(clips.sermonId, sermon.id), eq(clips.editRevision, payload.editRevision)));
-      if (!existing.length && copy?.copy) {
-        const { title, description } = copy.copy.youtube;
-        await tx
-          .update(sermons)
-          .set({ youtubeSuggestion: { editRevision: payload.editRevision, title, description, by: model!.name } })
-          .where(eq(sermons.id, sermon.id));
-      }
       const rows = existing.length
         ? existing
         : await tx
@@ -223,7 +217,7 @@ export const makeClips: JobKindHandler = {
       return rows;
     });
     await step("pick_moments", "done", pickDetail(made.map((c) => c.endSeconds - c.startSeconds), saved.length ? null : chosen.note));
-    if (copy) await step("write_copy", "done", capitalize(copy.note) + correctedNote(corrected));
+    if (copy) await step("write_copy", "done", capitalize(copy.note) + (copy.copy ? "" : ", so the usual titles stay") + correctedNote(corrected));
     else await step("write_copy", "skipped", saved.length ? null : "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)");
     return {
       pickedBy: saved.length ? "earlier run" : chosen.by,

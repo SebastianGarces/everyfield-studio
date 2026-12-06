@@ -125,7 +125,7 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
       expect(((await again.json()) as { job: JobSummary }).job.id).toBe(job.id);
       expect(job.steps.map((s) => s.status)).toEqual(Array(6).fill("pending"));
 
-      expect(await work()).toBe(1); // only the edit: nothing is published (AC:NUDGE-4)
+      expect(await work()).toBe(2); // the edit and its YouTube copy suggestion: nothing is published (AC:NUDGE-4)
       const d = await detail(id);
       expect(d.status).toBe("ready");
       expect(d.editJob!.steps.every((s) => s.status === "done")).toBe(true);
@@ -161,7 +161,7 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
         endSeconds: d.sermonEndSeconds! - 1,
       });
       expect(nudged.status).toBe(202);
-      expect(await work()).toBe(1);
+      expect(await work()).toBe(2);
       const n = await detail(id);
       expect(n.editJob!.steps.filter((s) => s.status === "skipped").map((s) => s.key)).toEqual(["extract_audio", "analyze_audio", "detect_sermon"]);
       expect(n.boundaryMethod).toBe("manual");
@@ -171,7 +171,7 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
       expect((await call(d.masterUrl!)).status).toBe(404); // the old render is cleaned up
 
       const jobs = (await (await call(`/api/sermons/${id}/jobs`)).json()) as { jobs: JobSummary[] };
-      expect(jobs.jobs.map((j) => j.kind)).toEqual(["auto_edit", "auto_edit"]);
+      expect(jobs.jobs.map((j) => j.kind).sort()).toEqual(["auto_edit", "auto_edit", "youtube_copy", "youtube_copy"]);
     },
     120_000,
   );

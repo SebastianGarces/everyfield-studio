@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
 import { createPublicApp } from "../src/public.ts";
-import { COPY_SYSTEM } from "../src/ai/copy.ts";
+import { CLIP_COPY_SYSTEM, YOUTUBE_COPY_SYSTEM } from "../src/ai/copy.ts";
 import type { AiBackend } from "../src/ai/model.ts";
 import { JUDGE_RUBRIC } from "../src/clips/judge.ts";
 import type { Transcriber, TranscriptSegment } from "../src/edit/transcriber.ts";
@@ -210,15 +210,23 @@ function answer({ system, prompt }: { system: string; prompt: string }): unknown
         }
         return { clips };
       }
-      expect(system).toBe(COPY_SYSTEM);
-      const ids = [...prompt.matchAll(/<clip id="([^"]+)"/g)].map((m) => m[1]!);
-      return {
-        youtube: {
+      if (system === YOUTUBE_COPY_SYSTEM) {
+        expect(prompt).toContain("What does God want from you?"); // the edit's transcript
+        return {
           title: "Who Is Like the Lord? | Micah 7",
-          summary: "God is near to the humble. He asks us to do justice and love mercy.",
+          summary: [
+            "What does God want from you? This week we hear that He has already told us what is good, and it is not a bigger offering.",
+            "It is to do justice, to love mercy, and to walk humbly with Him. We look at the first point of the passage and what it asks of us.",
+            "And we hear the promise underneath it all: you were never meant to carry this alone.",
+          ],
+          takeaway: "Take one step of mercy this week, knowing God walks it with you.",
           scripture: [], // the synthetic sermon cites none
           chapters: [{ startSentence: 0, label: "Welcome" }, { startSentence: 10, label: "What God wants" }, { startSentence: 20, label: "Not alone" }],
-        },
+        };
+      }
+      expect(system).toBe(CLIP_COPY_SYSTEM);
+      const ids = [...prompt.matchAll(/<clip id="([^"]+)"/g)].map((m) => m[1]!);
+      return {
         clips: ids.map((id, i) => ({ id, title: `Post title ${i + 1}`, caption: `Caption ${i + 1}.`, hashtags: ["faith", "#Micah", "#church"] })),
       };
     }
@@ -262,9 +270,20 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect((await call(`/api/uploads/${uploadId}?name=service.mp4`, { method: "PUT", body: Bun.file(raw) })).status).toBe(201);
       const { id } = (await (await send("POST", "/api/sermons", { churchId: church!.id, title: "Who is Like the Lord?", rawUploadId: uploadId })).json()) as { id: string };
       await send("POST", `/api/sermons/${id}/edit`, { baseRevision: 0 });
-      expect(await work()).toBe(1);
+      expect(await work()).toBe(2); // the edit, then the YouTube copy it queues
       let d = await detail(id);
       expect(d.status).toBe("ready");
+
+      // BUG-take-god-seriously: the YouTube title and description are written from the transcript after the edit,
+      // without Make clips (before, only Make clips wrote them, so the form showed just the title and date).
+      const description =
+        /^What does God want from you\? This week .*\n\nIt is to do justice.*\n\nAnd we hear .*\n\nTake one step of mercy this week, knowing God walks it with you\.\n\nChapters\n0:00 Welcome\n\d+:\d\d What God wants\n\d+:\d\d Not alone\n\nWho is Like the Lord\? · Vertical Test Church$/;
+      expect(d.publishing.youtube.suggestion).toEqual({ title: "Who Is Like the Lord? | Micah 7", description: expect.stringMatching(description), by: "test model" });
+      expect(d.publishing.youtube.copyJob).toMatchObject({ kind: "youtube_copy", status: "succeeded" });
+      expect(d.publishing.youtube.copyJob!.steps.find((s) => s.key === "write_copy")).toMatchObject({ status: "done", detail: "Written by AI, test model" });
+      // Write with AI again (a double click, or after it succeeded) is the same job: no second call.
+      expect((await send("POST", `/api/sermons/${id}/youtube/copy`, { editRevision: d.editRevision })).status).toBe(200);
+      expect(await work()).toBe(0);
 
       // Nothing publishes on its own: no Google call, no publish job, no episode.
       expect(google.calls).toHaveLength(0);
@@ -282,7 +301,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(clips.length).toBeGreaterThanOrEqual(3);
       expect(clips.length).toBeLessThanOrEqual(5);
       // The AI judge chose them (its reasons show), AI copy titled them and wrote their social captions, and the
-      // steps say so. The YouTube form gets a suggested title and description: nothing was published.
+      // steps say so. The YouTube suggestion is untouched: nothing was published.
       expect(clips.map((c) => [c.title, c.reason, c.socialCaption])).toEqual(
         [1, 2, 3].map((n) => [`Post title ${n}`, `Judge reason ${n}.`, `Caption ${n}.\n\n#faith #Micah #church`]),
       );
@@ -291,20 +310,17 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(steps.find((s) => s.key === "write_copy")).toMatchObject({ status: "done", detail: "Written by AI, test model" });
       // Every AI call was recorded under this sermon, through the one wrapper, with what the backend reported.
       const usage = await db.select().from(aiUsage).where(eq(aiUsage.sermonId, id));
-      expect(usage.map((u) => u.feature).sort()).toEqual(["clip_judge", "publishing_copy"]);
+      expect(usage.map((u) => u.feature).sort()).toEqual(["clip_judge", "publishing_copy", "youtube_copy"]);
       for (const u of usage) {
         expect(u).toMatchObject({ backend: "test model", model: "test-model-1", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 50, cacheCreationTokens: 10, costUsd: 0.0125, ok: true, error: null });
         expect(u.durationMs).toBeGreaterThanOrEqual(0);
       }
       const shown = (await (await call(`/api/ai-usage?sermonId=${id}`)).json()) as AiUsageSummary;
-      expect(shown.sermon).toMatchObject({ calls: 2, failedCalls: 0, costUsd: 0.025, inputTokens: 2000, outputTokens: 400 });
-      expect(shown.sermon!.byFeature.map((f) => f.feature).sort()).toEqual(["clip_judge", "publishing_copy"]);
+      expect(shown.sermon).toMatchObject({ calls: 3, failedCalls: 0, inputTokens: 3000, outputTokens: 600 });
+      expect(shown.sermon!.costUsd).toBeCloseTo(0.0375, 6);
+      expect(shown.sermon!.byFeature.map((f) => f.feature).sort()).toEqual(["clip_judge", "publishing_copy", "youtube_copy"]);
       expect(shown.all.costUsd).toBeGreaterThanOrEqual(0.025);
-      expect(d.publishing.youtube.suggestion).toEqual({
-        title: "Who Is Like the Lord? | Micah 7",
-        description: expect.stringMatching(/^God is near to the humble\. He asks us to do justice and love mercy\.\n\nChapters\n0:00 Welcome\n\d+:\d\d What God wants\n\d+:\d\d Not alone\n\nVertical Test Church$/),
-        by: "test model",
-      });
+      expect(d.publishing.youtube.suggestion).toMatchObject({ title: "Who Is Like the Lord? | Micah 7", description: expect.stringMatching(description) });
       expect(google.calls).toHaveLength(0);
       // The pastor edits a clip's post text; it is saved as typed.
       const post = await send("PUT", `/api/clips/${clips[0]!.id}/post`, { title: "My title", socialCaption: "My caption #grace" });
@@ -678,7 +694,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       // One more sermon, edited, with a closing clip; then delete the whole church.
       const c = (await (await send("POST", "/api/sermons", { churchId, title: "Last one", rawUploadId: await upload(join(mediaDir, "service.mp4")), closingUploadId: await upload(bumperFiles.closing) })).json()) as { id: string };
       await send("POST", `/api/sermons/${c.id}/edit`, { baseRevision: 0 });
-      expect(await work()).toBe(1);
+      expect(await work()).toBe(2); // the edit and its YouTube copy
       const [cRow] = await db.select().from(sermons).where(eq(sermons.id, c.id));
       expect(await exists(cRow!.masterStorageKey!)).toBe(true);
       const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));

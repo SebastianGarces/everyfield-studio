@@ -1,15 +1,21 @@
 import { z } from "zod";
+import type { AiFeature } from "@studio/shared";
 import type { Sentence } from "../clips/pick.ts";
 import { acceptCorrections, type Correction } from "./corrections.ts";
 import { type AiModel, failureReason, jsonSchemaOf, oneLine } from "./model.ts";
 
 /**
- * AI-written publishing copy: the YouTube title and description for the sermon, and a title and social caption
- * for each clip. The model writes the parts (summary, scripture cited, chapter starts as sentence ids, captions);
- * code checks them against the transcript and builds the description, adding the church name itself. Like the
- * clip judge: one retry with the exact problems, then null (the publish fields keep today's defaults).
+ * AI-written publishing copy, in two independent calls:
  *
- * Copy is only a suggestion: it prefills fields the pastor edits, and nothing here publishes anything.
+ * - YouTube copy (`writeYouTubeCopy`, run by the youtube_copy job after every edit): the title and the parts of
+ *   the description (summary paragraphs, a takeaway, scripture cited, chapter starts as sentence ids). Code checks
+ *   them against the transcript and builds the description, adding the sermon's title, preacher, church and date.
+ * - Clip copy (`writeClipCopy`, run by Make clips): a title, social caption, hashtags and caption corrections per
+ *   clip.
+ *
+ * Each is checked on its own, so a bad clip answer never costs the sermon its description, and the description
+ * never waits for clips. Like the clip judge: one retry with the exact problems, then null (the fields keep their
+ * defaults). Copy is only a suggestion: it prefills fields the pastor edits, and nothing here publishes anything.
  */
 
 export interface CopyClip {
@@ -19,25 +25,116 @@ export interface CopyClip {
   text: string;
 }
 
-export interface CopyRequest {
+export interface CopySermon {
+  title: string;
+  preacher: string | null;
+  preachedOn: string | null;
+  churchName: string;
+}
+
+export interface YouTubeCopyRequest {
   sentences: Sentence[];
-  sermon: { title: string; preacher: string | null; preachedOn: string | null; churchName: string };
+  sermon: CopySermon;
+}
+
+export interface ClipCopyRequest {
+  sentences: Sentence[];
+  sermon: CopySermon;
   clips: CopyClip[];
-  retry?: { previous: unknown; problems: string[] };
 }
 
 export const YOUTUBE_TITLE_MAX = 60;
 /** YouTube shows chapters only when there are 3+, the first at 0:00, each at least 10 s long. */
 const MIN_CHAPTERS = 3;
 const MIN_CHAPTER_SECONDS = 10;
+/** The summary has to say what the message is about: a line that repeats the title is refused. */
+const SUMMARY = { minParagraphs: 2, maxParagraphs: 3, maxSentencesEach: 4, minWords: 70 } as const;
 
-const CopyAnswer = z.strictObject({
-  youtube: z.strictObject({
-    title: z.string().min(1).max(200),
-    summary: z.string().min(1).max(1200),
-    scripture: z.array(z.string().min(1).max(60)).max(20),
-    chapters: z.array(z.strictObject({ startSentence: z.number().int(), label: z.string().min(1).max(120) })).max(20),
-  }),
+// ── YouTube ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+const YouTubeAnswer = z.strictObject({
+  title: z.string().min(1).max(200),
+  summary: z.array(z.string().min(1).max(1200)).min(1).max(6),
+  takeaway: z.string().min(1).max(400),
+  scripture: z.array(z.string().min(1).max(60)).max(20),
+  chapters: z.array(z.strictObject({ startSentence: z.number().int(), label: z.string().min(1).max(120) })).max(20),
+});
+export const YOUTUBE_COPY_JSON_SCHEMA = jsonSchemaOf(YouTubeAnswer);
+
+export const YOUTUBE_COPY_SYSTEM = `You write the YouTube post for a church's sermon video: its title and the parts of its description. You get the sermon's details and its transcript as numbered sentences ([id] start-end seconds, then the text; from speech-to-text, so ignore small slips and misheard words). The video may open and close with a short church bumper; ignore those.
+
+- title: at most ${YOUTUBE_TITLE_MAX} characters. Plain and true to the message; no clickbait, no ALL CAPS, no emoji, no hashtags. The main passage can be in it (e.g. "Who Is Like the Lord? | Micah 1").
+- summary: ${SUMMARY.minParagraphs} or ${SUMMARY.maxParagraphs} short paragraphs, each 2 to ${SUMMARY.maxSentencesEach} sentences, for someone deciding whether to watch. Say what the message is about: the passage or question it starts from, the main points in the order the preacher makes them, and the stories or illustrations that carry them. Write in the church's own voice, warm and plain ("This week we…", "Pastor Ana walks us through…"); speak to the viewer as "you" where it fits. Don't open with the sermon's title, date or church name (they are added below the description), and don't write "In this sermon".
+- takeaway: one sentence the viewer can carry into their week, drawn from the sermon's own application or call to respond.
+- scripture: every Bible reference the sermon cites, written like "Micah 6:8" or "Micah 1:1-7", in the order first cited. Only references actually said in the transcript.
+- chapters: ${MIN_CHAPTERS} to 8 chapters marking where the sermon moves to a new section. Each is the id of the sentence where it starts and a short label (2-6 words). The first chapter starts at sentence 0. Chapters are at least a minute apart.
+
+Never invent anything the transcript does not say: no names, numbers, stories, quotes or passages that are not in it. When a part is unclear, say less rather than guess.`;
+
+export function youtubeCopyPrompt(req: YouTubeCopyRequest, retry?: Retry): string {
+  return withRetry(`${sermonTag(req.sermon)}\n\n${transcript(req.sentences)}`, retry);
+}
+
+export interface YouTubeCopy {
+  title: string;
+  description: string;
+  scripture: string[];
+  chapters: { seconds: number; label: string }[];
+}
+
+/** Checks a YouTube answer against the transcript; returns the copy, or the problems phrased for the retry. */
+export function validateYouTubeCopy(raw: unknown, req: YouTubeCopyRequest): Checked<YouTubeCopy> {
+  const parsed = YouTubeAnswer.safeParse(raw);
+  if (!parsed.success) return schemaProblem(parsed.error);
+  const answer = parsed.data;
+  const problems: string[] = [];
+
+  const title = oneLine(answer.title, 200).replace(/^["'“”]+|["'“”]+$/g, "");
+  if (title.length > YOUTUBE_TITLE_MAX) problems.push(`The YouTube title is ${title.length} characters; it must be at most ${YOUTUBE_TITLE_MAX}.`);
+  const letters = title.replace(/[^A-Za-z]/g, "");
+  if (/#|!!|\?\?|you won'?t believe|shocking/i.test(title) || (letters.length > 8 && letters.replace(/[^A-Z]/g, "").length / letters.length > 0.6)) {
+    problems.push("The YouTube title reads as clickbait (hashtags, ALL CAPS, !! or hype words); make it plain.");
+  }
+
+  const paragraphs = answer.summary.map((p) => oneLine(p, 1200)).filter(Boolean);
+  if (paragraphs.length < SUMMARY.minParagraphs || paragraphs.length > SUMMARY.maxParagraphs) {
+    problems.push(`The summary has ${paragraphs.length} paragraphs; write ${SUMMARY.minParagraphs} or ${SUMMARY.maxParagraphs}.`);
+  }
+  for (const [i, p] of paragraphs.entries()) {
+    const n = sentenceCount(p);
+    if (n > SUMMARY.maxSentencesEach) problems.push(`Summary paragraph ${i + 1} has ${n} sentences; keep each to ${SUMMARY.maxSentencesEach} or fewer.`);
+  }
+  const words = paragraphs.join(" ").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  if (words < SUMMARY.minWords) problems.push(`The summary is ${words} words; write at least ${SUMMARY.minWords} on what the message teaches.`);
+  const takeaway = oneLine(answer.takeaway, 400);
+  if (sentenceCount(takeaway) !== 1) problems.push("The takeaway must be one sentence.");
+
+  const scripture = checkScripture(answer.scripture, req.sentences, problems);
+  const chapters = checkChapters(answer.chapters, req.sentences, problems);
+
+  if (problems.length) return { value: null, problems };
+  return { value: { title, description: describe({ summary: paragraphs, takeaway, scripture, chapters }, req.sermon), scripture, chapters }, problems };
+}
+
+/**
+ * The YouTube description: the summary paragraphs and takeaway, the scripture cited, the chapters, then the
+ * sermon's title, preacher, church and date.
+ */
+export function describe(
+  parts: { summary: string[]; takeaway: string; scripture: string[]; chapters: { seconds: number; label: string }[] },
+  sermon: CopySermon,
+): string {
+  const out = [...parts.summary, parts.takeaway];
+  if (parts.scripture.length) out.push(`Scripture: ${parts.scripture.join(", ")}`);
+  if (parts.chapters.length) out.push(`Chapters\n${parts.chapters.map((c) => `${timestamp(c.seconds)} ${c.label}`).join("\n")}`);
+  out.push([sermon.title, sermon.preacher, sermon.churchName, sermon.preachedOn ? longDate(sermon.preachedOn) : null].filter(Boolean).join(" · "));
+  // YouTube rejects < and > in a description.
+  return out.join("\n\n").replace(/[<>]/g, "");
+}
+
+// ── Clips ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+const ClipAnswer = z.strictObject({
   clips: z.array(
     z.strictObject({
       id: z.string(),
@@ -52,19 +149,13 @@ const CopyAnswer = z.strictObject({
  * What the model is given: every clip must answer `corrections` (an empty list is fine), so it looks at each
  * clip's words. Parsing stays lenient: an answer without the list is not worth a retry.
  */
-export const COPY_JSON_SCHEMA = (() => {
-  const schema = jsonSchemaOf(CopyAnswer) as { properties: { clips: { items: { required: string[] } } } };
+export const CLIP_COPY_JSON_SCHEMA = (() => {
+  const schema = jsonSchemaOf(ClipAnswer) as { properties: { clips: { items: { required: string[] } } } };
   schema.properties.clips.items.required.push("corrections");
   return schema as unknown as Record<string, unknown>;
 })();
 
-export const COPY_SYSTEM = `You write publishing copy for a church sermon: the YouTube post for the full sermon video, and a post for each short vertical clip. You get the sermon transcript as numbered sentences ([id] start-end seconds, then the text; from speech-to-text, so ignore small slips), the sermon's details, and the clips.
-
-YouTube:
-- title: at most ${YOUTUBE_TITLE_MAX} characters. Plain and true to the message; no clickbait, no ALL CAPS, no emoji, no hashtags. The passage can be in it (e.g. "Who Is Like the Lord? | Micah 1").
-- summary: 2 to 3 sentences on what the sermon teaches, written for someone deciding whether to watch.
-- scripture: every Bible reference the sermon cites, written like "Micah 6:8" or "Micah 1:1-7", in the order first cited. Only references actually said in the transcript.
-- chapters: ${MIN_CHAPTERS} to 8 chapters marking where the sermon moves to a new section. Each is the id of the sentence where it starts and a short label (2-6 words). The first chapter starts at sentence 0. Chapters are at least a minute apart.
+export const CLIP_COPY_SYSTEM = `You write the social post for each short vertical clip cut from a church sermon. You get the sermon transcript as numbered sentences ([id] start-end seconds, then the text; from speech-to-text, so ignore small slips), the sermon's details, and the clips.
 
 Each clip (by its id):
 - title: 3-8 words, true to what is said, no emoji, no hashtags.
@@ -74,79 +165,26 @@ Each clip (by its id):
 
 Write warmly and plainly, like the church's own media team. Never invent things the sermon does not say.`;
 
-export function copyPrompt(req: CopyRequest): string {
-  const lines = req.sentences.map((s, id) => `[${id}] ${s.startSeconds.toFixed(1)}-${s.endSeconds.toFixed(1)} ${s.text}`).join("\n");
-  const { title, preacher, preachedOn, churchName } = req.sermon;
+export function clipCopyPrompt(req: ClipCopyRequest, retry?: Retry): string {
   const clips = req.clips.map((c) => `<clip id="${c.id}" seconds="${Math.round(c.endSeconds - c.startSeconds)}">\n${c.text}\n</clip>`).join("\n");
-  let prompt = `<sermon church="${churchName}" title="${title}"${preacher ? ` preacher="${preacher}"` : ""}${preachedOn ? ` date="${preachedOn}"` : ""} />\n\n<transcript>\n${lines}\n</transcript>\n\n<clips>\n${clips}\n</clips>`;
-  if (req.retry) {
-    prompt += `\n\nYour previous answer was:\n${JSON.stringify(req.retry.previous)}\n\nIt had these problems:\n${req.retry.problems.map((p) => `- ${p}`).join("\n")}\n\nAnswer again with every problem fixed.`;
-  }
-  return prompt;
+  return withRetry(`${sermonTag(req.sermon)}\n\n${transcript(req.sentences)}\n\n<clips>\n${clips}\n</clips>`, retry);
 }
 
-export interface PublishingCopy {
-  youtube: { title: string; description: string; scripture: string[]; chapters: { seconds: number; label: string }[] };
+export interface ClipCopy {
   /** By clip id: a title, a ready-to-paste social caption with hashtags, and accepted caption corrections. */
   clips: Map<string, { title: string; socialCaption: string; corrections: Correction[] }>;
   /** Corrections the rules refused (for the log; they never cause a retry). */
   refusedCorrections: string[];
 }
 
-/** Checks an answer against the transcript; returns the copy, or the problems phrased for the retry. */
-export function validateCopy(raw: unknown, req: CopyRequest): { copy: PublishingCopy | null; problems: string[] } {
-  const parsed = CopyAnswer.safeParse(raw);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    return { copy: null, problems: [`The answer did not match the JSON schema (${issue?.path.join(".") || "root"}: ${issue?.message}).`] };
-  }
-  const { youtube, clips } = parsed.data;
+export function validateClipCopy(raw: unknown, req: ClipCopyRequest): Checked<ClipCopy> {
+  const parsed = ClipAnswer.safeParse(raw);
+  if (!parsed.success) return schemaProblem(parsed.error);
   const problems: string[] = [];
-
-  const title = oneLine(youtube.title, 200).replace(/^["'“”]+|["'“”]+$/g, "");
-  if (title.length > YOUTUBE_TITLE_MAX) problems.push(`The YouTube title is ${title.length} characters; it must be at most ${YOUTUBE_TITLE_MAX}.`);
-  const letters = title.replace(/[^A-Za-z]/g, "");
-  if (/#|!!|\?\?|you won'?t believe|shocking/i.test(title) || (letters.length > 8 && letters.replace(/[^A-Z]/g, "").length / letters.length > 0.6)) {
-    problems.push("The YouTube title reads as clickbait (hashtags, ALL CAPS, !! or hype words); make it plain.");
-  }
-
-  const summary = oneLine(youtube.summary, 1200);
-  const sentenceCount = summary.split(/(?<=[.!?])\s+(?=[A-Z"“])/).filter((s) => s.trim()).length;
-  if (sentenceCount < 2 || sentenceCount > 3) problems.push(`The summary has ${sentenceCount} sentences; write 2 to 3.`);
-
-  // A reference counts only when its book is said in the sermon: the model must not invent passages.
-  const spoken = req.sentences.map((s) => s.text).join(" ").toLowerCase();
-  const scripture = [...new Set(youtube.scripture.map((r) => oneLine(r, 60)))];
-  for (const ref of scripture) {
-    const book = ref.replace(/\s*\d+([:.]\d+)?([-–]\d+([:.]\d+)?)?\s*$/, "").trim();
-    if (!/^([1-3]\s?)?[A-Z][A-Za-z]+( [A-Za-z]+)*\s+\d+/.test(ref)) problems.push(`"${ref}" is not a Bible reference like "Micah 6:8".`);
-    else if (!spoken.includes(book.replace(/^[1-3]\s?/, "").toLowerCase())) problems.push(`"${ref}": the sermon never mentions ${book}; list only references it cites.`);
-  }
-
-  const chapters: { seconds: number; label: string }[] = [];
-  const sorted = [...youtube.chapters].sort((a, b) => a.startSentence - b.startSentence);
-  for (const [i, ch] of sorted.entries()) {
-    const s = req.sentences[ch.startSentence];
-    if (!s) {
-      problems.push(`Chapter "${ch.label}" starts at sentence ${ch.startSentence}, which does not exist.`);
-      continue;
-    }
-    // YouTube needs the first chapter at 0:00, whatever is said in the first second.
-    const seconds = i === 0 ? 0 : Math.floor(s.startSeconds);
-    const prev = chapters.at(-1);
-    if (prev && seconds - prev.seconds < MIN_CHAPTER_SECONDS) {
-      problems.push(`Chapter "${ch.label}" starts ${seconds - prev.seconds} s after "${prev.label}"; chapters must be at least 10 s apart (aim for a minute or more).`);
-      continue;
-    }
-    chapters.push({ seconds, label: oneLine(ch.label, 60) });
-  }
-  if (sorted.length && sorted[0]!.startSentence !== 0) problems.push("The first chapter must start at sentence 0.");
-  if (chapters.length < MIN_CHAPTERS) problems.push(`Write at least ${MIN_CHAPTERS} chapters (there are ${chapters.length} usable).`);
-
-  const byId = new Map<string, { title: string; socialCaption: string; corrections: Correction[] }>();
+  const byId: ClipCopy["clips"] = new Map();
   const refusedCorrections: string[] = [];
   const want = new Set(req.clips.map((c) => c.id));
-  for (const c of clips) {
+  for (const c of parsed.data.clips) {
     if (!want.has(c.id)) {
       problems.push(`There is no clip "${c.id}".`);
       continue;
@@ -163,49 +201,121 @@ export function validateCopy(raw: unknown, req: CopyRequest): { copy: Publishing
   }
   const missing = [...want].filter((id) => !byId.has(id));
   if (missing.length) problems.push(`Write copy for every clip; missing: ${missing.join(", ")}.`);
-
-  if (problems.length) return { copy: null, problems };
-  return { copy: { youtube: { title, description: describe(summary, scripture, chapters, req.sermon), scripture, chapters }, clips: byId, refusedCorrections }, problems };
+  if (problems.length) return { value: null, problems };
+  return { value: { clips: byId, refusedCorrections }, problems };
 }
 
-/** The YouTube description: summary, scripture, chapters, then who preached it where. */
-export function describe(summary: string, scripture: string[], chapters: { seconds: number; label: string }[], sermon: CopyRequest["sermon"]): string {
-  const parts = [summary];
-  if (scripture.length) parts.push(`Scripture: ${scripture.join(", ")}`);
-  if (chapters.length) parts.push(`Chapters\n${chapters.map((c) => `${timestamp(c.seconds)} ${c.label}`).join("\n")}`);
-  parts.push([sermon.preacher, sermon.churchName, sermon.preachedOn].filter(Boolean).join(" · "));
-  // YouTube rejects < and > in a description.
-  return parts.join("\n\n").replace(/[<>]/g, "");
-}
+// ── Asking ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface CopyResult {
-  copy: PublishingCopy | null;
-  /** For the job step: "written by Claude haiku (local CLI)" or "AI copy unavailable (…), so the usual titles stay". */
+export interface CopyResult<T> {
+  copy: T | null;
+  /** For the job step: "written by AI, Claude haiku (local CLI)" or "AI copy unavailable (…)". */
   note: string;
   attempts: number;
   problems: string[][];
 }
 
-/** Ask for copy; check it; on problems ask once more with them listed; otherwise give up (null copy). */
-export async function writeCopy(req: CopyRequest, model: AiModel, opts: { signal?: AbortSignal; onError?: (err: unknown) => void } = {}): Promise<CopyResult> {
+type AskOpts = { signal?: AbortSignal; onError?: (err: unknown) => void };
+
+/** Ask for the YouTube title and description; check them; on problems ask once more with them listed. */
+export function writeYouTubeCopy(req: YouTubeCopyRequest, model: AiModel, opts: AskOpts = {}): Promise<CopyResult<YouTubeCopy>> {
+  return ask(model, "youtube_copy", YOUTUBE_COPY_SYSTEM, YOUTUBE_COPY_JSON_SCHEMA, (retry) => youtubeCopyPrompt(req, retry), (raw) => validateYouTubeCopy(raw, req), opts);
+}
+
+/** Ask for each clip's title, caption and corrections; check them; on problems ask once more with them listed. */
+export function writeClipCopy(req: ClipCopyRequest, model: AiModel, opts: AskOpts = {}): Promise<CopyResult<ClipCopy>> {
+  return ask(model, "publishing_copy", CLIP_COPY_SYSTEM, CLIP_COPY_JSON_SCHEMA, (retry) => clipCopyPrompt(req, retry), (raw) => validateClipCopy(raw, req), opts);
+}
+
+interface Retry {
+  previous: unknown;
+  problems: string[];
+}
+type Checked<T> = { value: T | null; problems: string[] };
+
+async function ask<T>(
+  model: AiModel,
+  feature: AiFeature,
+  system: string,
+  schema: Record<string, unknown>,
+  prompt: (retry?: Retry) => string,
+  validate: (raw: unknown) => Checked<T>,
+  opts: AskOpts,
+): Promise<CopyResult<T>> {
   const problems: string[][] = [];
   let previous: unknown = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     let raw: unknown;
-    const ask = attempt === 1 ? req : { ...req, retry: { previous, problems: problems.at(-1)! } };
     try {
-      raw = await model.generate({ feature: "publishing_copy", system: COPY_SYSTEM, prompt: copyPrompt(ask), schema: COPY_JSON_SCHEMA }, { signal: opts.signal });
+      raw = await model.generate({ feature, system, prompt: prompt(attempt === 1 ? undefined : { previous, problems: problems.at(-1)! }), schema }, { signal: opts.signal });
     } catch (err) {
       opts.signal?.throwIfAborted();
       opts.onError?.(err);
-      return { copy: null, note: `AI copy unavailable (${failureReason(err)}), so the usual titles stay`, attempts: attempt, problems };
+      return { copy: null, note: `AI copy unavailable (${failureReason(err)})`, attempts: attempt, problems };
     }
-    const checked = validateCopy(raw, req);
-    if (checked.copy) return { copy: checked.copy, note: `written by AI, ${model.name}${attempt > 1 ? " on its second try" : ""}`, attempts: attempt, problems };
+    const checked = validate(raw);
+    if (checked.value) return { copy: checked.value, note: `written by AI, ${model.name}${attempt > 1 ? " on its second try" : ""}`, attempts: attempt, problems };
     problems.push(checked.problems);
     previous = raw;
   }
-  return { copy: null, note: `AI copy unavailable (${oneLine(problems.at(-1)![0]!, 120)}), so the usual titles stay`, attempts: 2, problems };
+  return { copy: null, note: `AI copy unavailable (${oneLine(problems.at(-1)![0]!, 120).replace(/\.$/, "")})`, attempts: 2, problems };
+}
+
+// ── Shared checks and formatting ────────────────────────────────────────────────────────────────────────────
+
+function sermonTag({ title, preacher, preachedOn, churchName }: CopySermon): string {
+  return `<sermon church="${churchName}" title="${title}"${preacher ? ` preacher="${preacher}"` : ""}${preachedOn ? ` date="${preachedOn}"` : ""} />`;
+}
+
+function transcript(sentences: Sentence[]): string {
+  return `<transcript>\n${sentences.map((s, id) => `[${id}] ${s.startSeconds.toFixed(1)}-${s.endSeconds.toFixed(1)} ${s.text}`).join("\n")}\n</transcript>`;
+}
+
+function withRetry(prompt: string, retry?: Retry): string {
+  if (!retry) return prompt;
+  return `${prompt}\n\nYour previous answer was:\n${JSON.stringify(retry.previous)}\n\nIt had these problems:\n${retry.problems.map((p) => `- ${p}`).join("\n")}\n\nAnswer again with every problem fixed.`;
+}
+
+function schemaProblem(error: z.ZodError): Checked<never> {
+  const issue = error.issues[0];
+  return { value: null, problems: [`The answer did not match the JSON schema (${issue?.path.join(".") || "root"}: ${issue?.message}).`] };
+}
+
+const sentenceCount = (text: string) => text.split(/(?<=[.!?])\s+(?=[A-Z"“])/).filter((s) => s.trim()).length;
+
+/** A reference counts only when its book is said in the sermon: the model must not invent passages. */
+function checkScripture(refs: string[], sentences: Sentence[], problems: string[]): string[] {
+  const spoken = sentences.map((s) => s.text).join(" ").toLowerCase();
+  const scripture = [...new Set(refs.map((r) => oneLine(r, 60)))];
+  for (const ref of scripture) {
+    const book = ref.replace(/\s*\d+([:.]\d+)?([-–]\d+([:.]\d+)?)?\s*$/, "").trim();
+    if (!/^([1-3]\s?)?[A-Z][A-Za-z]+( [A-Za-z]+)*\s+\d+/.test(ref)) problems.push(`"${ref}" is not a Bible reference like "Micah 6:8".`);
+    else if (!spoken.includes(book.replace(/^[1-3]\s?/, "").toLowerCase())) problems.push(`"${ref}": the sermon never mentions ${book}; list only references it cites.`);
+  }
+  return scripture;
+}
+
+function checkChapters(raw: { startSentence: number; label: string }[], sentences: Sentence[], problems: string[]) {
+  const chapters: { seconds: number; label: string }[] = [];
+  const sorted = [...raw].sort((a, b) => a.startSentence - b.startSentence);
+  for (const [i, ch] of sorted.entries()) {
+    const s = sentences[ch.startSentence];
+    if (!s) {
+      problems.push(`Chapter "${ch.label}" starts at sentence ${ch.startSentence}, which does not exist.`);
+      continue;
+    }
+    // YouTube needs the first chapter at 0:00, whatever is said in the first second.
+    const seconds = i === 0 ? 0 : Math.floor(s.startSeconds);
+    const prev = chapters.at(-1);
+    if (prev && seconds - prev.seconds < MIN_CHAPTER_SECONDS) {
+      problems.push(`Chapter "${ch.label}" starts ${seconds - prev.seconds} s after "${prev.label}"; chapters must be at least 10 s apart (aim for a minute or more).`);
+      continue;
+    }
+    chapters.push({ seconds, label: oneLine(ch.label, 60) });
+  }
+  if (sorted.length && sorted[0]!.startSentence !== 0) problems.push("The first chapter must start at sentence 0.");
+  if (chapters.length < MIN_CHAPTERS) problems.push(`Write at least ${MIN_CHAPTERS} chapters (there are ${chapters.length} usable).`);
+  return chapters;
 }
 
 const timestamp = (s: number) => {
@@ -213,4 +323,10 @@ const timestamp = (s: number) => {
   const m = Math.floor((s % 3600) / 60);
   const sec = String(Math.floor(s % 60)).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+};
+
+/** "2026-12-06" → "December 6, 2026" (the day it was preached; no time zone shift). */
+const longDate = (date: string) => {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d!)).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
 };

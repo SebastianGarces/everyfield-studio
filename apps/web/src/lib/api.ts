@@ -105,6 +105,7 @@ export function isBusy(s: SermonDetail): boolean {
     s.status === "processing" ||
     running(p.clips.job) ||
     running(p.youtube.job) ||
+    running(p.youtube.copyJob) ||
     running(p.podcast.job) ||
     p.clips.clips.some((c) => c.status === "pending" || c.status === "rendering" || running(c.youtubeJob))
   );
@@ -114,6 +115,10 @@ const JobResponse = z.object({ job: JobSummary });
 
 export function makeClips(sermonId: string, editRevision: number) {
   return request(`/api/sermons/${sermonId}/clips`, JobResponse, { method: "POST", body: JSON.stringify({ editRevision }) });
+}
+
+export function writeYouTubeCopy(sermonId: string, editRevision: number) {
+  return request(`/api/sermons/${sermonId}/youtube/copy`, JobResponse, { method: "POST", body: JSON.stringify({ editRevision }) });
 }
 
 export async function removeClip(clipId: string) {
