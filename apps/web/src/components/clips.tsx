@@ -15,7 +15,7 @@ export type ClipTab = "watch" | "captions" | "trim" | "post";
 export const CLIP_TABS: readonly ClipTab[] = ["watch", "captions", "trim", "post"];
 
 const isRendering = (c: ClipSummary) => c.status === "pending" || c.status === "rendering";
-const clipSeconds = (c: ClipSummary) => Math.round(c.endSeconds - c.startSeconds);
+const clipLength = (c: ClipSummary) => formatClipLength(c.endSeconds - c.startSeconds);
 
 /* --------------------------------------------------------------- rail */
 
@@ -171,7 +171,7 @@ function ClipRow({ clip, index, selected, onSelect }: { clip: ClipSummary; index
         <span className="min-w-0 flex-1">
           <span className="line-clamp-2 text-sm font-medium text-pretty">{clip.title}</span>
           <span className="mt-0.5 block font-mono text-xs text-faint">
-            {String(index + 1).padStart(2, "0")} · {clipSeconds(clip)}s
+            {String(index + 1).padStart(2, "0")} · {clipLength(clip)}
             {rendering && <span className="text-brand"> · rendering</span>}
             {clip.status === "failed" && <span className="text-danger"> · didn't render</span>}
           </span>
@@ -307,7 +307,7 @@ function ClipWatch({
       <div className="min-w-0 space-y-5">
         <div>
           <p className="font-mono text-xs text-faint">
-            Clip {String(index + 1).padStart(2, "0")} · {clipSeconds(clip)} s · {formatTimestamp(clip.startSeconds)} to {formatTimestamp(clip.endSeconds)} in the edit
+            Clip {String(index + 1).padStart(2, "0")} · {clipLength(clip)} · {formatTimestamp(clip.startSeconds)} to {formatTimestamp(clip.endSeconds)} in the edit
           </p>
           <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-balance">{clip.title}</h2>
           {clip.reason && <p className="mt-2 text-sm text-muted text-pretty">{clip.reason}</p>}

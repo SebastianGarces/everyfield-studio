@@ -231,7 +231,7 @@ export const makeClips: JobKindHandler = {
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const pickDetail = (lengths: number[], note: string | null) => {
-  const base = `${lengths.length} clips, ${lengths.map((l) => `${Math.round(l)} s`).join(", ")}`;
+  const base = `${lengths.length} clips, ${lengths.map(formatClipLength).join(", ")}`;
   return note ? `${base}. ${capitalize(note)}` : base;
 };
 
