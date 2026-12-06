@@ -236,7 +236,17 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
                   }}
                 />
               </div>
-              <CopyStatus s={s} />
+              <CopyStatus
+                s={s}
+                // A suggestion the form doesn't show (it arrived after the pastor typed): offer it instead of dropping it.
+                unused={suggestion != null && touched && (suggestion.title !== title || suggestion.description !== description)}
+                onUse={() => {
+                  if (!suggestion) return;
+                  setTitle(suggestion.title);
+                  setDescription(suggestion.description);
+                  setTouched(false);
+                }}
+              />
               <ThumbnailPicker s={s} disabled={publish.isPending} />
               <YouTubeChoiceFields state={choice} disabled={publish.isPending} />
               {confirm.showing ? (
@@ -265,14 +275,26 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
  * suggestion), being written (after every edit), failed (Try again), or never asked for (a sermon edited before
  * Studio wrote them on its own).
  */
-function CopyStatus({ s }: { s: SermonDetail }) {
+function CopyStatus({ s, unused, onUse }: { s: SermonDetail; unused: boolean; onUse: () => void }) {
   const { copyJob: job, suggestion } = s.publishing.youtube;
   const refresh = useRefresh(s.id);
   const write = useMutation({ mutationFn: () => writeYouTubeCopy(s.id, s.editRevision), onSettled: refresh });
   if (job && isRunning(job)) return <RunningJob job={job} />;
+  // A rewrite that failed or skipped says so; the earlier suggestion stays in the form.
+  const skipped = job?.status === "succeeded" ? job.steps.find((st) => st.status === "skipped" && st.detail !== "Already written for this edit")?.detail : null;
+  const problem = job?.status === "failed" ? (job.lastError ?? "AI couldn't write a description.") : skipped ? `No new AI description: ${skipped}.` : null;
   if (suggestion) {
     return (
       <div className="space-y-1">
+        {problem && <p className="text-xs text-muted">{problem}</p>}
+        {unused && (
+          <p className="text-xs" data-testid="youtube-suggestion-unused">
+            A new AI title and description are ready; the form still has your text.{" "}
+            <button type="button" className="font-medium underline underline-offset-2" onClick={onUse} data-testid="use-youtube-suggestion">
+              Use them
+            </button>
+          </p>
+        )}
         <p className="text-xs text-muted" data-testid="youtube-suggested">
           Title and description written by AI from the transcript. Check them, especially names, and change anything before you post.{" "}
           <button type="button" className="font-medium underline underline-offset-2" disabled={write.isPending} onClick={() => write.mutate()} data-testid="rewrite-youtube-copy">
@@ -283,12 +305,10 @@ function CopyStatus({ s }: { s: SermonDetail }) {
       </div>
     );
   }
-  const skipped = job?.status === "succeeded" ? job.steps.find((st) => st.status === "skipped")?.detail : null;
-  if (job && job.status !== "failed" && !skipped) return null;
+  if (job && !problem) return null;
   return (
     <div className="space-y-1 text-sm" data-testid="youtube-copy-status">
-      {skipped && <p className="text-muted">No AI description yet. {skipped}.</p>}
-      {job && !skipped && <p className="text-muted">{job.lastError ?? "AI couldn't write a description."}</p>}
+      {problem && <p className="text-muted">{problem}</p>}
       <button type="button" className="btn-secondary" disabled={write.isPending} onClick={() => write.mutate()} data-testid="write-youtube-copy">
         {job ? "Try again" : "Write title and description with AI"}
       </button>
