@@ -38,7 +38,7 @@ describe("INV-timecode: pause shortening", () => {
   });
 });
 
-describe("BUG-edit-ends-and-pauses: pauses on a real sermon (timings modelled on it)", () => {
+describe("BUG-#37: pauses on a real sermon (timings modelled on it)", () => {
   // "Go ahead and take a moment and pray.", 44 s of silence with two sips of water in it, then he prays aloud.
   const words = (from: number, text: string) =>
     text.split(" ").map((w, i) => ({ startSeconds: from + i * 0.3, endSeconds: from + (i + 1) * 0.3, text: w }));
@@ -309,7 +309,7 @@ describe("BUG-raw-service: sentences on a full service's handoffs (word timings 
     });
   });
 
-  test("BUG-edit-ends-and-pauses AC:EDIT-2 no worship at either end: past a sung prayer whisper wrote as words, and before the song", () => {
+  test("BUG-#37 AC:EDIT-2 no worship at either end: past a sung prayer whisper wrote as words, and before the song", () => {
     // Timings modelled on a real service. Before the sermon the band plays under a sung prayer: the audio hears
     // music, whisper writes plain words. After it, "Let's stand and respond." and the song, which whisper wraps in ♪.
     const music = [
