@@ -137,16 +137,18 @@ const endSentence = (title: string) => (/[.?!]$/.test(title.trim()) ? title : `$
  * as soon as the upload is done, so a scheduled post to the wrong channel is seen before it turns public.
  */
 export function PostedVideoNote({ video, testId }: { video: PostedVideo; testId: string }) {
+  // The channel is a link by its own name, so it never reads like the video's link next to it. Posts made before
+  // Studio kept the channel just say YouTube.
   const where = video.channel ? (
-    <span className="font-semibold" data-testid={`${testId}-channel`}>
+    <a href={video.channel.url} target="_blank" rel="noreferrer" className="font-semibold underline underline-offset-2" data-testid={`${testId}-channel`}>
       {video.channel.title}
-    </span>
+    </a>
   ) : (
-    "YouTube"
+    <span data-testid={`${testId}-channel`}>YouTube</span>
   );
   const view = (
     <a href={video.url} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2" data-testid={`${testId}-link`}>
-      View on YouTube
+      View video on YouTube
     </a>
   );
   return (
@@ -176,16 +178,16 @@ export function PostedVideoNote({ video, testId }: { video: PostedVideo; testId:
 const LINK = "font-medium text-ink underline decoration-white/30 underline-offset-[3px] hover:decoration-brand";
 
 /**
- * Where a post goes. Once a post has named the channel: its name and a link to it on YouTube. Until then Studio
+ * Where a post goes. Once a post has named the channel: its name, linked to the channel on YouTube. Until then Studio
  * can't see the channel (upload permission only), so it names the Google account whose channel it is.
  */
 export function PostsTo({ account, testId = "youtube-posts-to" }: { account: YouTubeAccount; testId?: string }) {
   if (account.channel) {
     return (
       <span data-testid={testId}>
-        Connected to <span className="font-medium text-ink">{account.channel.title}</span> ·{" "}
+        Connected to{" "}
         <a href={account.channel.url} target="_blank" rel="noreferrer" className={LINK} data-testid="youtube-channel-link">
-          View on YouTube
+          {account.channel.title}
         </a>
       </span>
     );
