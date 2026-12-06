@@ -4,10 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { aiUsageQuery, publishPodcast, publishYouTube, sermonQuery, youtubeConnectHref } from "../lib/api";
 import { formatPreachedOn } from "../lib/format";
-import { postsTo, problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
+import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
 import { JobLine } from "./ui";
 import { ThumbnailPicker, ThumbnailResult } from "./thumbnail";
-import { PostedVideoNote, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
+import { PostedVideoNote, PostsTo, PublicPostConfirm, usePublicPostConfirm, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
 
 export const isRunning = (j: JobSummary | null) => j != null && (j.status === "queued" || j.status === "running");
 
@@ -155,7 +155,14 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
   }
   const choice = useYouTubeChoice();
   const { visibility, publishAt } = choice.choice;
-  const publish = useMutation({ mutationFn: () => publishYouTube(s.id, { editRevision: s.editRevision, title, description, visibility, publishAt }), onSettled: refresh });
+  const confirm = usePublicPostConfirm(yt.account, choice.choice);
+  const publish = useMutation({
+    mutationFn: (confirmedPublic: boolean = false) => publishYouTube(s.id, { editRevision: s.editRevision, title, description, visibility, publishAt, confirmedPublic }),
+    onSuccess: confirm.cancel,
+    // The API asks for the confirm too (this page's account was out of date): ask here instead of showing an error.
+    onError: (err) => err.message === confirm.line && confirm.ask(),
+    onSettled: refresh,
+  });
   const running = isRunning(yt.job);
   const failed = yt.job?.status === "failed";
   const returnTo = `/sermons/${s.id}?tab=publish`;
@@ -168,7 +175,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
       ) : (
         <>
           <p className="text-sm text-muted">
-            Connected to <span className="font-medium text-ink">{postsTo(yt.account)}</span> ·{" "}
+            <PostsTo account={yt.account} /> ·{" "}
             <a className="underline" href={youtubeConnectHref(s.churchId, returnTo)} data-testid="youtube-reconnect">
               Reconnect
             </a>
@@ -184,14 +191,15 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
               </a>
             </div>
           ) : (
-            failed && yt.job && <Failure job={yt.job} retryLabel="Try again" busy={publish.isPending} onRetry={() => publish.mutate()} />
+            failed && yt.job && <Failure job={yt.job} retryLabel="Try again" busy={publish.isPending} onRetry={() => publish.mutate(false)} />
           )}
           {!running && !yt.video && (
             <form
               className="space-y-3"
               onSubmit={(e) => {
                 e.preventDefault();
-                publish.mutate();
+                if (confirm.shouldAsk()) confirm.ask();
+                else publish.mutate(false);
               }}
             >
               <div>
@@ -233,17 +241,21 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
               )}
               <ThumbnailPicker s={s} disabled={publish.isPending} />
               <YouTubeChoiceFields state={choice} disabled={publish.isPending} />
-              <button
-                type="submit"
-                className="btn-primary"
-                disabled={disabled || publish.isPending || !title.trim() || choice.choice.problem != null}
-                data-testid="publish-youtube"
-              >
-                Post to YouTube
-              </button>
+              {confirm.showing ? (
+                <PublicPostConfirm line={confirm.line} busy={publish.isPending} onPost={() => publish.mutate(true)} onCancel={confirm.cancel} />
+              ) : (
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={disabled || publish.isPending || !title.trim() || choice.choice.problem != null}
+                  data-testid="publish-youtube"
+                >
+                  Post to YouTube
+                </button>
+              )}
             </form>
           )}
-          <ErrorNote error={publish.error} />
+          <ErrorNote error={publish.error?.message === confirm.line ? null : publish.error} />
         </>
       )}
     </Card>

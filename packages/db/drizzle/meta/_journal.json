@@ -78,6 +78,13 @@
       "when": 1796507902720,
       "tag": "0010_sealed_token_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796532902658,
+      "tag": "0011_first_post_channel",
+      "breakpoints": true
     }
   ]
 }

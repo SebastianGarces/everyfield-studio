@@ -132,6 +132,9 @@ export const sermons = pgTable(
     /** What the video was posted as, and (Publish on) when YouTube makes it public. Saved with the upload session. */
     youtubeVisibility: youtubeVisibility("youtube_visibility"),
     youtubePublishAt: timestamp("youtube_publish_at", { withTimezone: true }),
+    /** The channel the video went to, from the upload's answer (kept per video: a later connection may be another channel). */
+    youtubeChannelId: text("youtube_channel_id"),
+    youtubeChannelTitle: text("youtube_channel_title"),
     /** The custom thumbnail chosen for the YouTube post (a picked frame or an uploaded JPG/PNG), and the frame's time. */
     youtubeThumbnailKey: text("youtube_thumbnail_key"),
     youtubeThumbnailFrameSeconds: doublePrecision("youtube_thumbnail_frame_seconds"),
@@ -195,6 +198,9 @@ export const clips = pgTable(
     youtubeTitle: text("youtube_title"),
     youtubeVisibility: youtubeVisibility("youtube_visibility"),
     youtubePublishAt: timestamp("youtube_publish_at", { withTimezone: true }),
+    /** The channel the clip went to, from the upload's answer. */
+    youtubeChannelId: text("youtube_channel_id"),
+    youtubeChannelTitle: text("youtube_channel_title"),
     /** The caption revision (render) that was posted, or is being posted. */
     youtubeCaptionRevision: integer("youtube_caption_revision"),
     /** The resumable upload session in flight, saved before any bytes go out so a retry resumes it. */
@@ -227,6 +233,11 @@ export const youtubeConnections = pgTable("youtube_connections", {
   accessToken: text("access_token_sealed"),
   accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
   scope: text("scope"),
+  /**
+   * When the pastor confirmed the first Public or Unlisted post while the channel was still unknown. Asked once per
+   * connection: connecting again clears it.
+   */
+  publicPostConfirmedAt: timestamp("public_post_confirmed_at", { withTimezone: true }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });

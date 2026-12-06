@@ -1,4 +1,4 @@
-import { type PostedVideo, YOUTUBE_VISIBILITIES, type YouTubeVisibility } from "@studio/shared";
+import { needsPublicPostConfirm, type PostedVideo, publicPostConfirmLine, type YouTubeAccount, YOUTUBE_VISIBILITIES, type YouTubeVisibility } from "@studio/shared";
 import { useEffect, useId, useState } from "react";
 
 const LABEL: Record<YouTubeVisibility, { name: string; who: string }> = {
@@ -129,28 +129,104 @@ function ChoiceNote({ choice }: { choice: YouTubeChoice }) {
   );
 }
 
-/** A finished post: where it is and who can see it, or when it goes public. */
+/** A title that ends a sentence, without a second mark after its own ("Who Is My Neighbor?"). */
+const endSentence = (title: string) => (/[.?!]$/.test(title.trim()) ? title : `${title}.`);
+
+/**
+ * A finished post: the channel it went to, who can see it or when it goes live, and a link to it on YouTube. Shown
+ * as soon as the upload is done, so a scheduled post to the wrong channel is seen before it turns public.
+ */
 export function PostedVideoNote({ video, testId }: { video: PostedVideo; testId: string }) {
-  const link = (
-    <a href={video.url} target="_blank" rel="noreferrer" className="font-medium underline">
-      {video.title}
+  const where = video.channel ? (
+    <span className="font-semibold" data-testid={`${testId}-channel`}>
+      {video.channel.title}
+    </span>
+  ) : (
+    "YouTube"
+  );
+  const view = (
+    <a href={video.url} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2" data-testid={`${testId}-link`}>
+      View on YouTube
     </a>
   );
   return (
-    <p className="note-ok" data-testid={testId}>
+    <div className="note-ok space-y-1" data-testid={testId}>
       {video.publishAt ? (
         <>
-          Scheduled on YouTube: {link}. Private until{" "}
-          <span className="font-medium" suppressHydrationWarning>
-            {formatPublishAt(video.publishAt)}
-          </span>
-          , then Public.
+          <p>
+            Scheduled on {where}: {endSentence(video.title)}
+          </p>
+          <p>
+            Goes live{" "}
+            <span className="font-semibold" data-testid={`${testId}-goes-live`} suppressHydrationWarning>
+              {formatPublishAt(video.publishAt)}
+            </span>
+            . Private until then. {view}
+          </p>
         </>
       ) : (
-        <>
-          On YouTube as <span className="font-medium">{LABEL[video.visibility].name}</span>: {link}
-        </>
+        <p>
+          On {where} as <span className="font-medium">{LABEL[video.visibility].name}</span>: {endSentence(video.title)} {view}
+        </p>
       )}
-    </p>
+    </div>
+  );
+}
+
+const LINK = "font-medium text-ink underline decoration-white/30 underline-offset-[3px] hover:decoration-brand";
+
+/**
+ * Where a post goes. Once a post has named the channel: its name and a link to it on YouTube. Until then Studio
+ * can't see the channel (upload permission only), so it names the Google account whose channel it is.
+ */
+export function PostsTo({ account, testId = "youtube-posts-to" }: { account: YouTubeAccount; testId?: string }) {
+  if (account.channel) {
+    return (
+      <span data-testid={testId}>
+        Connected to <span className="font-medium text-ink">{account.channel.title}</span> ·{" "}
+        <a href={account.channel.url} target="_blank" rel="noreferrer" className={LINK} data-testid="youtube-channel-link">
+          View on YouTube
+        </a>
+      </span>
+    );
+  }
+  return (
+    <span data-testid={testId}>
+      Posts to the YouTube channel of <span className="font-medium text-ink [overflow-wrap:anywhere]">{account.email ?? "the connected Google account"}</span>
+    </span>
+  );
+}
+
+/**
+ * The first Public or Unlisted post on a connection whose channel Studio can't see yet asks one line first, so a
+ * wrong Google account isn't found out after a public post. Post sends it; Cancel goes back to the form.
+ */
+export function usePublicPostConfirm(account: YouTubeAccount | null, choice: YouTubeChoice) {
+  const [asking, setAsking] = useState(false);
+  const needed = account != null && needsPublicPostConfirm(account, choice);
+  return {
+    /** Ask first instead of posting? (Also when the API says so: another tab may have been out of date.) */
+    shouldAsk: () => needed && !asking,
+    ask: () => setAsking(true),
+    cancel: () => setAsking(false),
+    /** The line is up, and the choice still needs it (switching to Private puts it away). */
+    showing: asking && needed,
+    line: publicPostConfirmLine(account?.email ?? null),
+  };
+}
+
+export function PublicPostConfirm({ line, onPost, onCancel, busy }: { line: string; onPost: () => void; onCancel: () => void; busy: boolean }) {
+  return (
+    <div role="alertdialog" aria-label="Confirm public post" className="note-warn space-y-3" data-testid="public-post-confirm">
+      <p>{line}</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-primary" onClick={onPost} disabled={busy} autoFocus data-testid="public-post-confirm-post">
+          Post
+        </button>
+        <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy} data-testid="public-post-confirm-cancel">
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }

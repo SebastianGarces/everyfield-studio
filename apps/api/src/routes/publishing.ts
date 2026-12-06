@@ -7,6 +7,9 @@ import {
   EditClipPostInput,
   type JobSummary,
   MakeClipsInput,
+  needsPublicPostConfirm,
+  publicPostConfirmLine,
+  youtubeChannelUrl,
   type PostedVideo,
   type YouTubeVisibility,
   PostClipYouTubeInput,
@@ -70,8 +73,19 @@ export function toClipSummary(c: Clip, youtubeJob: JobSummary | null = null): Cl
 }
 
 /** A posted video as the page shows it. Rows posted before visibility existed were Private. */
-function postedVideo(id: string, title: string, row: { youtubeVisibility: YouTubeVisibility | null; youtubePublishAt: Date | null }): PostedVideo {
-  return { id, url: watchUrl(id), title, visibility: row.youtubeVisibility ?? "private", publishAt: row.youtubePublishAt?.toISOString() ?? null };
+function postedVideo(
+  id: string,
+  title: string,
+  row: { youtubeVisibility: YouTubeVisibility | null; youtubePublishAt: Date | null; youtubeChannelId: string | null; youtubeChannelTitle: string | null },
+): PostedVideo {
+  return {
+    id,
+    url: watchUrl(id),
+    title,
+    visibility: row.youtubeVisibility ?? "private",
+    publishAt: row.youtubePublishAt?.toISOString() ?? null,
+    channel: row.youtubeChannelId ? { title: row.youtubeChannelTitle ?? row.youtubeChannelId, url: youtubeChannelUrl(row.youtubeChannelId) } : null,
+  };
 }
 
 /** Publish on must leave YouTube time to take the upload: at least this far ahead. */
@@ -347,6 +361,23 @@ export async function editClipPost(db: Db, clipId: string, req: Request): Promis
 
 // ── YouTube ──
 
+/**
+ * Studio can't see which channel a connection posts to until its first post (upload scope only), so the first Public
+ * or Unlisted post on it is confirmed once, naming the Google account. Without the answer: 409 with the line to ask.
+ * With it: recorded on the connection, so it isn't asked again until someone connects again.
+ */
+async function confirmFirstPublicPost(
+  db: Db,
+  conn: typeof youtubeConnections.$inferSelect,
+  post: { visibility: YouTubeVisibility; publishAt: string | null; confirmedPublic: boolean },
+): Promise<Response | null> {
+  const account = youtubeAccount(conn);
+  if (!needsPublicPostConfirm(account, post)) return null;
+  if (!post.confirmedPublic) return error(409, publicPostConfirmLine(account.email), { confirmPublicPost: true });
+  await db.update(youtubeConnections).set({ publicPostConfirmedAt: new Date() }).where(eq(youtubeConnections.churchId, conn.churchId));
+  return null;
+}
+
 /** `POST /api/sermons/:id/youtube`: the explicit Publish to YouTube click. Same edit twice → same upload. */
 export async function publishYouTube(deps: PublishingDeps, sermonId: string, req: Request): Promise<Response> {
   if (!deps.youtube) return error(409, "YouTube is not set up on this computer.");
@@ -354,10 +385,12 @@ export async function publishYouTube(deps: PublishingDeps, sermonId: string, req
   if (!input.ok) return input.response;
   const s = await readySermon(deps.db, sermonId, input.data.editRevision);
   if (s instanceof Response) return s;
-  const [conn] = await deps.db.select({ id: youtubeConnections.churchId }).from(youtubeConnections).where(eq(youtubeConnections.churchId, s.churchId));
+  const [conn] = await deps.db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, s.churchId));
   if (!conn) return error(409, "Connect the church's YouTube channel first.");
   const late = scheduleProblem(input.data.publishAt);
   if (late) return late;
+  const unconfirmed = await confirmFirstPublicPost(deps.db, conn, input.data);
+  if (unconfirmed) return unconfirmed;
   const { title, description, visibility, publishAt } = input.data;
   const payload: YouTubeUploadPayload = { editRevision: s.editRevision, title, description, visibility, publishAt, thumbnailKey: s.youtubeThumbnailKey };
   const { job, created } = await enqueueOrRetry(deps.db, {
@@ -386,10 +419,12 @@ export async function postClipYouTube(deps: PublishingDeps, clipId: string, req:
   const { clip } = row;
   if (clip.captionRevision !== input.data.captionRevision) return error(409, "The clip changed since this page loaded. Reload and try again.");
   if (clip.status !== "ready" || !clip.storageKey) return error(409, "Wait for the clip to finish rendering, then post it.");
-  const [conn] = await db.select({ id: youtubeConnections.churchId }).from(youtubeConnections).where(eq(youtubeConnections.churchId, row.churchId));
+  const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, row.churchId));
   if (!conn) return error(409, "Connect the church's YouTube channel first.");
   const late = scheduleProblem(input.data.publishAt);
   if (late) return late;
+  const unconfirmed = await confirmFirstPublicPost(db, conn, input.data);
+  if (unconfirmed) return unconfirmed;
   const { title, description, visibility, publishAt } = input.data;
   await db.update(clips).set({ title, socialCaption: description.trim() || null }).where(eq(clips.id, clip.id));
   const payload: ClipYouTubeUploadPayload = { clipId: clip.id, captionRevision: clip.captionRevision, title, description, visibility, publishAt };

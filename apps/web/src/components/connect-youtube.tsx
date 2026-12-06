@@ -21,11 +21,6 @@ export function problemFromNotice(notice: string | undefined): ConnectProblem | 
   return notice && notice in CONNECT_PROBLEM_TEXT ? (notice as ConnectProblem) : null;
 }
 
-/** Who posts go to, in one phrase: the channel once a post has named it, else the Google account's email. */
-export function postsTo(account: YouTubeAccount): string {
-  return account.channel?.title ?? account.email ?? "the connected YouTube account";
-}
-
 /**
  * Connect YouTube (or Try again): a full-page trip to Google's sign-in that comes back to `returnTo`. Shows
  * Connecting… from the click until the browser leaves, and resets if the pastor comes back with the Back button.

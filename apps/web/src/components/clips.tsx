@@ -6,9 +6,9 @@ import { clipTools } from "../lib/clip-tools";
 import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
 import { PlaybackClock } from "./playback-clock";
-import { postsTo, problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
+import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
 import { ErrorNote, Failure, isRunning, RunningJob, useRefresh } from "./publishing";
-import { PostedVideoNote, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
+import { PostedVideoNote, PostsTo, PublicPostConfirm, usePublicPostConfirm, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
 import { Cover, Icon, JobProgress, Tabs } from "./ui";
 
 export type ClipTab = "watch" | "captions" | "trim" | "post";
@@ -424,11 +424,15 @@ function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummar
     onSuccess: onSaved,
     onSettled: refresh,
   });
+  const choice = useYouTubeChoice();
+  const confirm = usePublicPostConfirm(yt.account, choice.choice);
   const post = useMutation({
-    mutationFn: () => postClipYouTube(clip.id, { captionRevision: clip.captionRevision, title, description: caption, ...pick(choice.choice) }),
+    mutationFn: (confirmedPublic: boolean = false) =>
+      postClipYouTube(clip.id, { captionRevision: clip.captionRevision, title, description: caption, ...pick(choice.choice), confirmedPublic }),
+    onSuccess: confirm.cancel,
+    onError: (err) => err.message === confirm.line && confirm.ask(),
     onSettled: refresh,
   });
-  const choice = useYouTubeChoice();
   const job = clip.youtubeJob;
   // The job for an earlier render (a caption fix or trim since) is history, not this render's state.
   const current = job && clip.youtube == null ? job : null;
@@ -485,27 +489,34 @@ function PostEditor({ clip, sermon, youtubeNotice, onSaved }: { clip: ClipSummar
           ) : (
             <>
               {isRunning(current) && current && <RunningJob job={current} />}
-              {current?.status === "failed" && <Failure job={current} retryLabel="Try again" busy={post.isPending} onRetry={() => post.mutate()} />}
+              {current?.status === "failed" && <Failure job={current} retryLabel="Try again" busy={post.isPending} onRetry={() => post.mutate(false)} />}
               {!isRunning(current) && current?.status !== "failed" && (
                 <>
                   <YouTubeChoiceFields state={choice} disabled={posting} />
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={!ready || posting || !title.trim() || choice.choice.problem != null}
-                    onClick={() => post.mutate()}
-                    data-testid="clip-post-youtube"
-                  >
-                    <Icon name="send" className="size-3.5" />
-                    Post to YouTube
-                  </button>
+                  {confirm.showing ? (
+                    <PublicPostConfirm line={confirm.line} busy={post.isPending} onPost={() => post.mutate(true)} onCancel={confirm.cancel} />
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={!ready || posting || !title.trim() || choice.choice.problem != null}
+                      onClick={() => (confirm.shouldAsk() ? confirm.ask() : post.mutate(false))}
+                      data-testid="clip-post-youtube"
+                    >
+                      <Icon name="send" className="size-3.5" />
+                      Post to YouTube
+                    </button>
+                  )}
                 </>
               )}
               {!ready && <p className="text-xs text-muted">The clip is still rendering. You can post it when it's done.</p>}
-              <p className="text-xs text-faint">To {postsTo(yt.account)}. YouTube picks the thumbnail for clips: it doesn't take a custom one for Shorts.</p>
+              <p className="text-xs text-muted">
+                <PostsTo account={yt.account} testId="clip-posts-to" />
+              </p>
+              <p className="text-xs text-faint">YouTube picks the thumbnail for clips: it doesn't take a custom one for Shorts.</p>
             </>
           )}
-          <ErrorNote error={post.error} />
+          <ErrorNote error={post.error?.message === confirm.line ? null : post.error} />
         </div>
 
         <div className="flex gap-2">

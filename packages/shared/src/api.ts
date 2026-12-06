@@ -229,7 +229,15 @@ export type CaptionLine = z.infer<typeof CaptionLine>;
  * A video Studio posted. `visibility` is what it was posted as; `publishAt` (ISO) is when YouTube makes a scheduled
  * post public (it is Private until then), or null.
  */
-export const PostedVideo = z.object({ id: z.string(), url: z.string(), title: z.string(), visibility: YouTubeVisibility, publishAt: z.string().nullable() });
+export const PostedVideo = z.object({
+  id: z.string(),
+  url: z.string(),
+  title: z.string(),
+  visibility: YouTubeVisibility,
+  publishAt: z.string().nullable(),
+  /** The channel it went to, with its page; null for posts made before Studio kept it. */
+  channel: z.object({ title: z.string(), url: z.string() }).nullable(),
+});
 export type PostedVideo = z.infer<typeof PostedVideo>;
 
 export const ClipSummary = z.object({
@@ -319,9 +327,29 @@ export type ClipsState = z.infer<typeof ClipsState>;
  */
 export const YouTubeAccount = z.object({
   email: z.string().nullable(),
-  channel: z.object({ id: z.string(), title: z.string() }).nullable(),
+  /** The channel the first post went to, with its page on YouTube. */
+  channel: z.object({ id: z.string(), title: z.string(), url: z.string() }).nullable(),
+  /**
+   * No post has named the channel yet, and no one has confirmed a public post on this connection: the first Public or
+   * Unlisted post asks once ("This will post publicly to the YouTube channel of <email>. Post now?").
+   */
+  confirmPublicPost: z.boolean(),
 });
 export type YouTubeAccount = z.infer<typeof YouTubeAccount>;
+
+export const youtubeChannelUrl = (channelId: string) => `https://www.youtube.com/channel/${encodeURIComponent(channelId)}`;
+
+/** The one line asked before the first public post on a connection whose channel Studio can't see yet. */
+export const publicPostConfirmLine = (email: string | null) =>
+  `This will post publicly to the YouTube channel of ${email ?? "the connected Google account"}. Post now?`;
+
+/**
+ * Whether this post must be confirmed first: Public or Unlisted (a scheduled post goes up Private, and its channel is
+ * named before it turns public) on a connection that hasn't posted or confirmed yet.
+ */
+export function needsPublicPostConfirm(account: Pick<YouTubeAccount, "confirmPublicPost">, post: { visibility: YouTubeVisibility; publishAt: string | null }): boolean {
+  return account.confirmPublicPost && post.publishAt == null && post.visibility !== "private";
+}
 
 export const YouTubeState = z.object({
   /** Client id and secret are set in the environment. */
@@ -362,8 +390,12 @@ export const PublishYouTubeInput = z.object({
   visibility: YouTubeVisibility.default("private"),
   /** Publish on: when YouTube makes it public (ISO with offset). Must be in the future; the API checks. */
   publishAt: z.iso.datetime({ offset: true }).nullable().default(null),
+  /** The pastor answered Post to the one-time line `publicPostConfirmLine` asks (see `needsPublicPostConfirm`). */
+  confirmedPublic: z.boolean().default(false),
 });
 export type PublishYouTubeInput = z.infer<typeof PublishYouTubeInput>;
+/** What the page sends: `confirmedPublic` may be left out. */
+export type PublishYouTubeRequest = z.input<typeof PublishYouTubeInput>;
 
 /** `POST /api/sermons/:id/thumbnail/frame`: use the edited sermon's frame at `atSeconds` as the YouTube thumbnail. */
 export const ThumbnailFrameInput = z.object({ editRevision: z.number().int().positive(), atSeconds: z.number().nonnegative() });
@@ -372,6 +404,7 @@ export type ThumbnailFrameInput = z.infer<typeof ThumbnailFrameInput>;
 /** `POST /api/clips/:id/youtube`: post this render of the clip (its `captionRevision`) with this title and description. */
 export const PostClipYouTubeInput = PublishYouTubeInput.omit({ editRevision: true }).extend({ captionRevision: z.number().int().nonnegative() });
 export type PostClipYouTubeInput = z.infer<typeof PostClipYouTubeInput>;
+export type PostClipYouTubeRequest = z.input<typeof PostClipYouTubeInput>;
 
 /**
  * YouTube's state on the Connections page. `not_set_up`: Studio has no Google sign-in credentials, so there is

@@ -1,8 +1,8 @@
 import { churches, churchSettings, type Db, youtubeConnections } from "@studio/db";
-import type { ConnectionsResponse, YouTubeAccount, YouTubeConnectProblem } from "@studio/shared";
+import { type ConnectionsResponse, type YouTubeAccount, type YouTubeConnectProblem, youtubeChannelUrl } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { error, json } from "../http.ts";
-import { setConnectProblem } from "../youtube/connect-problem.ts";
+import { forgetPostedChannels, setConnectProblem } from "../youtube/connect-problem.ts";
 import { authorizeUrl, exchangeCode, revokeToken, signState, verifyState, type YouTubeApi } from "../youtube/google.ts";
 import { feedUrl } from "./podcast.ts";
 
@@ -41,11 +41,15 @@ export async function getConnections(deps: ConnectionsDeps, churchId: string): P
   return json(body);
 }
 
-/** The connected account as the pages show it: the Google email, and the channel once a post has named it. */
+/**
+ * The connected account as the pages show it: the Google email, the channel once a post has named it, and whether
+ * the first public post still has to be confirmed.
+ */
 export function youtubeAccount(conn: typeof youtubeConnections.$inferSelect): YouTubeAccount {
   return {
     email: conn.googleEmail,
-    channel: conn.channelId ? { id: conn.channelId, title: conn.channelTitle ?? conn.channelId } : null,
+    channel: conn.channelId ? { id: conn.channelId, title: conn.channelTitle ?? conn.channelId, url: youtubeChannelUrl(conn.channelId) } : null,
+    confirmPublicPost: !conn.channelId && !conn.publicPostConfirmedAt,
   };
 }
 
@@ -65,6 +69,7 @@ export function isLocalAddress(baseUrl: string): boolean {
  */
 export async function disconnectYouTube(deps: ConnectionsDeps, churchId: string): Promise<Response> {
   const [gone] = await deps.db.delete(youtubeConnections).where(eq(youtubeConnections.churchId, churchId)).returning();
+  await forgetPostedChannels(deps.db, churchId);
   await setConnectProblem(deps.db, churchId, null);
   if (gone && deps.youtube) {
     let token: string | null = null;
@@ -123,6 +128,8 @@ export async function youtubeCallback(deps: ConnectionsDeps, url: URL): Promise<
       accessToken: deps.youtube.vault.seal(tokens.accessToken, state.churchId, "access_token"),
       accessTokenExpiresAt: tokens.expiresAt,
       scope: tokens.scope,
+      // A new connection, perhaps another account: its first public post is confirmed again.
+      publicPostConfirmedAt: null,
     };
     await deps.db.insert(youtubeConnections).values({ churchId: state.churchId, ...values }).onConflictDoUpdate({ target: youtubeConnections.churchId, set: values });
     await setConnectProblem(deps.db, state.churchId, null);

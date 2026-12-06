@@ -141,7 +141,17 @@ function YouTubeRow({ data, notice }: { data: ConnectionsResponse; notice?: stri
             )}
             {yt.channel ? (
               <span className="block">
-                Posting to <span className="font-medium text-ink" data-testid="youtube-channel">{yt.channel.title}</span>. You choose who can see each post.
+                Posting to <span className="font-medium text-ink" data-testid="youtube-channel">{yt.channel.title}</span> ·{" "}
+                <a
+                  href={yt.channel.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-ink underline decoration-white/30 underline-offset-[3px] hover:decoration-brand"
+                  data-testid="youtube-channel-link"
+                >
+                  View on YouTube
+                </a>
+                . You choose who can see each post.
               </span>
             ) : (
               <span className="block" data-testid="youtube-channel-pending">
