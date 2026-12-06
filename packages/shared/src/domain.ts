@@ -167,6 +167,16 @@ export const EDIT_RULES = {
   minPauseSeconds: 1.5,
   /** Silence kept on each side of a shortened pause, so it lands on a natural beat (0.7 s total). */
   pausePaddingSeconds: 0.35,
+  /**
+   * Speech between two shortened pauses is never shorter than this: two jump cuts a second apart look like a
+   * glitch, so the shorter of the two pauses is left as it was.
+   */
+  minKeepSeconds: 2,
+  /**
+   * A sound this short between two pauses with no word in it (a sip of water, a cough, a page) is not speech:
+   * the pauses either side are one pause.
+   */
+  maxNoiseSeconds: 1,
   /** Integrated loudness target (podcast/YouTube friendly). */
   loudnessLufs: -16,
 } as const;
