@@ -46,7 +46,7 @@ describe("clip picking", () => {
     for (const c of clips) expect(c.openingLine).not.toMatch(/^and /i);
   });
 
-  test("BUG-#40 never ends or starts a clip mid-sentence, even where whisper broke a sentence at a breath", () => {
+  test("BUG-#41 never ends or starts a clip mid-sentence, even where whisper broke a sentence at a breath", () => {
     // Every sentence has a 1 s breath in the middle, so the transcript has a "sentence" ending "…the church I love".
     const words: Word[] = [];
     let t = 0;

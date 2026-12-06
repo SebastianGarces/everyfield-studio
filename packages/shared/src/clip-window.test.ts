@@ -19,7 +19,7 @@ describe("INV-clip-trim: a trimmed window stays inside the sermon and inside the
   });
 });
 
-test("BUG-#40 AC:CLIPS-TRIM a clip can be trimmed past 1:00 up to 3:00, and no further", () => {
+test("BUG-#41 AC:CLIPS-TRIM a clip can be trimmed past 1:00 up to 3:00, and no further", () => {
   const sermon = { minSeconds: 0, maxSeconds: 2000 };
   expect(clampWindow({ startSeconds: 1075.5, endSeconds: 1183.9 }, "end", sermon)).toEqual({ startSeconds: 1075.5, endSeconds: 1183.9 });
   expect(clampWindow({ startSeconds: 1000, endSeconds: 1400 }, "end", sermon)).toEqual({ startSeconds: 1000, endSeconds: 1180 });

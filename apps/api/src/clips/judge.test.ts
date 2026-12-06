@@ -106,7 +106,7 @@ describe("AI clip judge", () => {
     }
   });
 
-  test("BUG-#40 AC:CLIPS-7 a long idea is kept whole, and a clip the judge ends mid-sentence is carried on to the full stop", async () => {
+  test("BUG-#41 AC:CLIPS-7 a long idea is kept whole, and a clip the judge ends mid-sentence is carried on to the full stop", async () => {
     // "A Pastor Confesses His Idols" (Take God Seriously, Dec 6) stopped at 57 s, before its point. Here each
     // thought is a sentence whisper broke at a 1 s breath: [k] "…the church I love" and [k+1] "is not my savior."
     const words: Word[] = [];
