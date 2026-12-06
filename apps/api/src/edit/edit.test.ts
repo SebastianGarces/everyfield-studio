@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type AudioAnalysis, analyzeLevels, sermonSilences } from "./analysis.ts";
 import { type Boundaries, detectSermon, narrowToVoice, refineWithTranscript, sentencesFromWords, snapToSentences } from "./boundaries.ts";
-import { planEdit } from "./plan.ts";
+import { planEdit, readPauses } from "./plan.ts";
 import { parseWhisperCppJson } from "./transcriber.ts";
 
 describe("INV-timecode: pause shortening", () => {
@@ -35,6 +35,44 @@ describe("INV-timecode: pause shortening", () => {
     );
     expect(plan.keeps).toEqual([{ startSeconds: 1.65, endSeconds: 38.35 }]);
     expect(plan.pausesShortened).toBe(2);
+  });
+});
+
+describe("BUG-edit-ends-and-pauses: pauses on a real sermon (timings modelled on it)", () => {
+  // "Go ahead and take a moment and pray.", 44 s of silence with two sips of water in it, then he prays aloud.
+  const words = (from: number, text: string) =>
+    text.split(" ").map((w, i) => ({ startSeconds: from + i * 0.3, endSeconds: from + (i + 1) * 0.3, text: w }));
+  const silences = [
+    { startSeconds: 102.4, endSeconds: 107 },
+    { startSeconds: 107.1, endSeconds: 122 }, // a sip at 107–107.1
+    { startSeconds: 122.3, endSeconds: 144 }, // another at 122–122.3
+  ];
+  const plan = (lastSentence: string, extra: { startSeconds: number; endSeconds: number; text: string }[] = []) =>
+    planEdit(readPauses(silences, [...words(100, lastSentence), ...extra, ...words(144, "Father, forgive us.")]).pauses, 90, 160);
+  const slivers = (keeps: { startSeconds: number; endSeconds: number }[]) =>
+    keeps.slice(1, -1).filter((k) => k.endSeconds - k.startSeconds < 2);
+
+  test("AC:EDIT-3 the pause he asks for is kept whole: no cut, so he never jumps position while the room prays", () => {
+    const p = plan("Go ahead and take a moment and pray.");
+    expect(p.keeps).toEqual([{ startSeconds: 0, endSeconds: 70 }]);
+    expect(p.pausesKept.map((k) => [k.startSeconds, k.endSeconds, k.heldFor])).toEqual([[102.4, 144, "Go ahead and take a moment and pray."]]);
+  });
+
+  test("AC:EDIT-3 a sound with no word in it is not speech: a long pause with sips of water in it is one cut", () => {
+    const p = plan("And that is the hope we have.");
+    expect(p.keeps).toEqual([
+      { startSeconds: 0, endSeconds: 12.75 },
+      { startSeconds: 53.65, endSeconds: 70 },
+    ]);
+  });
+
+  test("AC:EDIT-3 a word between two pauses is kept, and never as a sliver between two jump cuts", () => {
+    const p = plan("And that is the hope we have.", [{ startSeconds: 106.95, endSeconds: 107.3, text: "Yes." }]);
+    expect(slivers(p.keeps)).toEqual([]);
+    expect(p.keeps.some((k) => k.startSeconds <= 16.95 && k.endSeconds >= 17.3)).toBe(true);
+    expect(p.pausesShortened).toBe(1);
+    // Without a transcript every sound counts as speech, and still no sliver is left.
+    expect(slivers(planEdit(readPauses(silences, null).pauses, 90, 160).keeps)).toEqual([]);
   });
 });
 
@@ -269,6 +307,35 @@ describe("BUG-raw-service: sentences on a full service's handoffs (word timings 
     ])("AC:EDIT-2 not carried when the words don't reach the song without a break: %s", (_, transcript) => {
       expect(endWith(transcript)).toBeCloseTo(whereTheVoiceEnded, 1);
     });
+  });
+
+  test("BUG-edit-ends-and-pauses AC:EDIT-2 no worship at either end: past a sung prayer whisper wrote as words, and before the song", () => {
+    // Timings modelled on a real service. Before the sermon the band plays under a sung prayer: the audio hears
+    // music, whisper writes plain words. After it, "Let's stand and respond." and the song, which whisper wraps in ♪.
+    const music = [
+      { startSeconds: 1213, endSeconds: 1283.4 },
+      { startSeconds: 1285.1, endSeconds: 1314.1 },
+    ];
+    const transcript = [
+      ...words(1274.6, "As an exalted king who came here with you, born as a baby."),
+      ...words(1284.8, "So he loves you in your humility."),
+      ...words(1311.5, "We are here to give it to you."),
+      ...words(1314.5, "Amen."),
+      ...words(1321.5, "Good morning."),
+      ...words(1322.5, "My name is Brian."),
+      ...words(1324.8, "I am the church planting pastor here."),
+      ...words(4450.5, "We never lose our wonder at your grace."),
+      ...words(4453.1, "Amen."),
+      ...words(4454.4, "Let's stand and respond."),
+      ...words(4473, "♪ When you dwell ♪"),
+      ...words(4476.5, "♪ Here without you dwell ♪"),
+      ...words(4491.8, "♪ I've seen them you dwell ♪"),
+      ...words(4497, "♪ Here without you dwell ♪"),
+    ];
+    // The audio pass started inside the sung prayer and the voice print followed the singer into the song.
+    const snapped = snapToSentences({ startSeconds: 1278.6, endSeconds: 4499, method: "audio" }, transcript, { music });
+    expect(snapped.startSeconds).toBeCloseTo(1322.2, 1); // "My name is Brian.", past the greeting
+    expect(snapped.endSeconds).toBeCloseTo(4454.4 + 4 * 0.3 + 0.5, 1); // after "respond."
   });
 
   test("non-speech tokens and whisper's stretched last word do not make sentences", () => {

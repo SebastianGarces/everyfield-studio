@@ -63,7 +63,7 @@ export async function findSermon({ analysis, wavPath, workDir, transcriber, sign
     ]) {
       words.push(...(await transcriber.transcribe(wavPath, r, workDir, { ...opts, granularity: "word" })));
     }
-    boundaries = snapToSentences(boundaries, words);
+    boundaries = snapToSentences(boundaries, words, { music: analysis.timeline.filter((r) => r.kind === "music") });
     return { boundaries, transcriberName: transcriber.name, transcript: `checked against the transcript (${transcriber.name})` };
   } catch (err) {
     if (signal?.aborted) throw err;

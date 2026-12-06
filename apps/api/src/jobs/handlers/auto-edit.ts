@@ -4,8 +4,8 @@ import { and, eq, inArray } from "drizzle-orm";
 import { type AudioAnalysis, analyzeLevels, decodeLevels, encodeLevels, readWavLevels, sermonSilences } from "../../edit/analysis.ts";
 import type { Boundaries } from "../../edit/boundaries.ts";
 import { findSermon } from "../../edit/find-sermon.ts";
-import { planEdit } from "../../edit/plan.ts";
-import { localTranscriber } from "../../edit/transcriber.ts";
+import { planEdit, readPauses } from "../../edit/plan.ts";
+import { localTranscriber, type TranscriptSegment } from "../../edit/transcriber.ts";
 import {
   extractAudioArgs,
   measureLoudnessArgs,
@@ -127,14 +127,32 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
     );
   }
 
-  // 4: pauses, measured against the sermon's own levels (not the band's).
+  // 4: pauses, measured against the sermon's own levels (not the band's), and read against its words so a sip of
+  // water is not speech and a pause for prayer is kept.
   await step("trim_pauses", "running");
   const levelsFile = storage.file(levelsKey);
   const silences = (await levelsFile.exists())
     ? sermonSilences(decodeLevels(await levelsFile.arrayBuffer()), boundaries.startSeconds, boundaries.endSeconds).silences
     : analysis.silences; // analysed before frame levels were kept
-  const plan = planEdit(silences, boundaries.startSeconds, boundaries.endSeconds);
-  await step("trim_pauses", "done", `${plan.pausesShortened} pauses shortened, ${plan.removedSeconds.toFixed(1)} s removed`);
+  const words = await sermonWords(ctx, {
+    wavKey,
+    cacheKey: key("work/sermon-words.json"),
+    workDir,
+    range: boundaries,
+    progress: (detail) => step("trim_pauses", "running", detail),
+  });
+  const { pauses, noisesJoined } = readPauses(silences, words);
+  const plan = planEdit(pauses, boundaries.startSeconds, boundaries.endSeconds);
+  await step(
+    "trim_pauses",
+    "done",
+    [
+      `${plan.pausesShortened} pauses shortened, ${plan.removedSeconds.toFixed(1)} s removed`,
+      ...plan.pausesKept.map((p) => `kept the ${Math.round(p.endSeconds - p.startSeconds)} s pause at ${fmt(p.startSeconds)} after "${p.heldFor!.slice(0, 60)}"`),
+      ...(noisesJoined ? [`${noisesJoined} short ${noisesJoined === 1 ? "sound" : "sounds"} with no words in ${noisesJoined === 1 ? "it" : "them"} cut with the pause around ${noisesJoined === 1 ? "it" : "them"}`] : []),
+      ...(words ? [] : ["no transcript, so every sound counts as speech"]),
+    ].join("; "),
+  );
 
   // 5: loudness, measured on the trimmed sermon audio.
   await step("measure_loudness", "running");
@@ -226,6 +244,37 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
     }
     if (sermon.masterStorageKey && sermon.masterStorageKey !== masterKey) await storage.remove(sermon.masterStorageKey);
     return { ...report, masterKey };
+  }
+}
+
+/**
+ * A word-level transcript of [range] for reading its pauses, or null without a transcriber (the plan then treats
+ * every sound as speech). Kept in `cacheKey`, so a re-render after a nudge inside the transcribed range does not
+ * listen again.
+ */
+async function sermonWords(
+  { storage, signal, log }: JobContext,
+  opts: { wavKey: string; cacheKey: string; workDir: string; range: { startSeconds: number; endSeconds: number }; progress: (detail: string) => Promise<void> },
+): Promise<TranscriptSegment[] | null> {
+  const transcriber = await localTranscriber();
+  if (!transcriber || !(await storage.exists(opts.wavKey))) return null;
+  const { startSeconds, endSeconds } = opts.range;
+  type Cached = { transcriber: string; startSeconds: number; endSeconds: number; words: TranscriptSegment[] };
+  const cached = (await storage.exists(opts.cacheKey)) ? ((await storage.file(opts.cacheKey).json()) as Cached) : null;
+  if (cached && cached.transcriber === transcriber.name && cached.startSeconds <= startSeconds && cached.endSeconds >= endSeconds) return cached.words;
+  await opts.progress(`Listening to the pauses with ${transcriber.name}`);
+  try {
+    const words = await transcriber.transcribe(storage.pathFor(opts.wavKey), { startSeconds, endSeconds }, opts.workDir, {
+      signal,
+      granularity: "word",
+      carryContext: false,
+    });
+    await storage.write(opts.cacheKey, JSON.stringify({ transcriber: transcriber.name, startSeconds, endSeconds, words } satisfies Cached));
+    return words;
+  } catch (err) {
+    if (signal.aborted) throw err;
+    log("transcriber failed; pauses read from the audio alone", { error: err instanceof Error ? err.message : String(err) });
+    return null;
   }
 }
 

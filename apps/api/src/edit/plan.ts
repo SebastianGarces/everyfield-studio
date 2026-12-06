@@ -1,10 +1,13 @@
 import { EDIT_RULES } from "@studio/shared";
 import type { AudioAnalysis } from "./analysis.ts";
+import { sentencesFromWords } from "./boundaries.ts";
+import type { TranscriptSegment } from "./transcriber.ts";
 
 /**
  * Which parts of [start, end] of the raw recording to keep. Every pause of at least `minPauseSeconds` is cut
- * down to `2 × paddingSeconds` (the PoC `cut_pauses.py` rule: 0.35 s either side, a natural beat).
- * Keep segments are relative to `start`, ready for `-ss start` input seeking.
+ * down to `2 × paddingSeconds` (the PoC `cut_pauses.py` rule: 0.35 s either side, a natural beat), except a
+ * pause the preacher asked for (see `readPauses`). Keep segments are relative to `start`, ready for `-ss start`
+ * input seeking.
  */
 export interface EditPlan {
   startSeconds: number;
@@ -12,36 +15,122 @@ export interface EditPlan {
   keeps: { startSeconds: number; endSeconds: number }[];
   pausesShortened: number;
   removedSeconds: number;
+  /** Pauses left whole because the preacher asked the room to pray or reflect, in seconds of the raw recording. */
+  pausesKept: Pause[];
 }
 
-export function planEdit(
-  silences: AudioAnalysis["silences"],
-  startSeconds: number,
-  endSeconds: number,
-  rules: { minPauseSeconds: number; pausePaddingSeconds: number } = EDIT_RULES,
-): EditPlan {
+type Silence = AudioAnalysis["silences"][number];
+
+export interface Pause extends Silence {
+  /** Set when the pause is kept whole: the sentence just before it, which invites the room to pray or reflect. */
+  heldFor?: string;
+}
+
+interface EditRules {
+  minPauseSeconds: number;
+  pausePaddingSeconds: number;
+  minKeepSeconds: number;
+  maxNoiseSeconds: number;
+}
+
+/**
+ * A sentence that gives the room time to pray or reflect: the silence after it is part of the service. Only an
+ * invitation counts ("take a moment and pray", "let's pray", "bow your heads"): a sermon says "praying" and
+ * "reflect" in passing, and the pause after that is an ordinary one.
+ */
+const PRAYER_CUE = new RegExp(
+  [
+    String.raw`\b(let'?s|let us|go ahead and|take (a|some) (moment|minute|second|time)s? (and|to)|opportunity to|invite you to|i want (you|us) to|i'd like (you|us) to|would you|join me( and| to| in)?)( \w+){0,3} (pray|reflect|confess|bow)\b`,
+    String.raw`\b(bow|bowing) (your|our) heads?\b`,
+    String.raw`\bclose (your|our) eyes\b`,
+    String.raw`\b(moment|minute) of silence\b`,
+  ].join("|"),
+  "i",
+);
+
+/**
+ * The pauses to plan with, read against a word-level transcript of the sermon (null when no transcriber runs).
+ *
+ * - A short sound between two pauses with no word in it is noise, not speech: the two are one pause. Otherwise a
+ *   sip of water inside a long silence was kept as a 1 s fragment between two cuts, and the preacher jumped
+ *   position three times without saying anything (seen on a real sermon).
+ * - A pause right after a sentence inviting the room to pray or reflect ("Go ahead and take a moment and pray.")
+ *   is held: it is part of the service, not dead air.
+ */
+export function readPauses(silences: Silence[], words: TranscriptSegment[] | null, rules: EditRules = EDIT_RULES): { pauses: Pause[]; noisesJoined: number } {
+  const sorted = [...silences].sort((a, b) => a.startSeconds - b.startSeconds);
+  if (!words) return { pauses: sorted, noisesJoined: 0 };
+  const sentences = sentencesFromWords(words);
+  const spoken = sentences.flatMap((s) => s.wordTimes);
+  const speechIn = (a: number, b: number) => spoken.some((w) => w.startSeconds < b && w.endSeconds > a);
+
+  const pauses: Pause[] = [];
+  let noisesJoined = 0;
+  for (const s of sorted) {
+    const prev = pauses.at(-1);
+    if (prev && s.startSeconds - prev.endSeconds <= rules.maxNoiseSeconds && !speechIn(prev.endSeconds, s.startSeconds)) {
+      prev.endSeconds = Math.max(prev.endSeconds, s.endSeconds);
+      noisesJoined++;
+    } else pauses.push({ ...s });
+  }
+
+  for (const p of pauses) {
+    if (p.endSeconds - p.startSeconds < rules.minPauseSeconds) continue;
+    const before = sentences.findLast((s) => s.startSeconds < p.startSeconds);
+    if (before && p.startSeconds - before.endSeconds <= 1.5 && PRAYER_CUE.test(before.text)) p.heldFor = before.text;
+  }
+  return { pauses, noisesJoined };
+}
+
+export function planEdit(silences: Pause[], startSeconds: number, endSeconds: number, rules: EditRules = EDIT_RULES): EditPlan {
   if (!(endSeconds > startSeconds)) throw new Error(`planEdit: end ${endSeconds} is not after start ${startSeconds}`);
   const pad = rules.pausePaddingSeconds;
-  const keeps: EditPlan["keeps"] = [];
-  let cursor = 0;
-  let pausesShortened = 0;
-  let removed = 0;
   const span = endSeconds - startSeconds;
+  const cuts: { from: number; to: number }[] = [];
+  const pausesKept: Pause[] = [];
   for (const s of silences) {
     const a = Math.max(s.startSeconds, startSeconds) - startSeconds;
     const b = Math.min(s.endSeconds, endSeconds) - startSeconds;
     if (b - a < rules.minPauseSeconds) continue;
+    if (s.heldFor) {
+      pausesKept.push(s);
+      continue;
+    }
     // A pause touching the very start or end is trimmed to the padding on its inner side only.
-    const cutFrom = a <= 0 ? 0 : a + pad;
-    const cutTo = b >= span ? span : b - pad;
-    if (cutTo - cutFrom <= 0.05) continue;
-    if (cutFrom > cursor) keeps.push({ startSeconds: r3(cursor), endSeconds: r3(cutFrom) });
-    removed += cutTo - cutFrom;
-    pausesShortened++;
-    cursor = cutTo;
+    const from = a <= 0 ? 0 : a + pad;
+    const to = b >= span ? span : b - pad;
+    if (to - from > 0.05) cuts.push({ from, to });
+  }
+
+  // Never leave a sliver of speech between two cuts (or between a cut and either end): drop the cut that removes
+  // less next to the shortest sliver until none is left. The pause it would have shortened stays as it was.
+  for (;;) {
+    let worst = -1;
+    let worstLength = rules.minKeepSeconds;
+    for (let k = 0; k <= cuts.length; k++) {
+      const from = k === 0 ? 0 : cuts[k - 1]!.to;
+      const to = k === cuts.length ? span : cuts[k]!.from;
+      if (to - from > 0.05 && to - from < worstLength && cuts.length > 0) {
+        worst = k;
+        worstLength = to - from;
+      }
+    }
+    if (worst < 0) break;
+    const neighbours = [worst - 1, worst].filter((c) => c >= 0 && c < cuts.length);
+    const drop = neighbours.reduce((x, y) => (cuts[y]!.to - cuts[y]!.from < cuts[x]!.to - cuts[x]!.from ? y : x));
+    cuts.splice(drop, 1);
+  }
+
+  const keeps: EditPlan["keeps"] = [];
+  let cursor = 0;
+  let removed = 0;
+  for (const c of cuts) {
+    if (c.from > cursor) keeps.push({ startSeconds: r3(cursor), endSeconds: r3(c.from) });
+    removed += c.to - c.from;
+    cursor = c.to;
   }
   if (span - cursor > 0.05) keeps.push({ startSeconds: r3(cursor), endSeconds: r3(span) });
-  return { startSeconds, endSeconds, keeps, pausesShortened, removedSeconds: r3(removed) };
+  return { startSeconds, endSeconds, keeps, pausesShortened: cuts.length, removedSeconds: r3(removed), pausesKept };
 }
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
