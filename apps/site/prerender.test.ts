@@ -50,7 +50,9 @@ describe("AC:PUB-1 the three public pages are static and need no sign-in", () =>
     expect(hrefs(html).some((h) => /^https?:\/\/www\.google\.com\/policies\/privacy\/?$/.test(h!))).toBe(true);
     expect(hrefs(html)).toContain("https://security.google.com/settings/security/permissions");
     // Removing access in Google: Studio deletes what it holds from YouTube when it finds out.
-    expect(t).toMatch(/Google refuses the connection, and Studio then deletes the YouTube tokens and the channel name and ID it holds/);
+    expect(t).toMatch(/Google refuses the connection, and Studio then deletes the YouTube tokens, the connected email address, and the channel name and ID it holds/);
+    // Disconnect and a revoke both delete the whole connection row, the Google email included (connections.ts, connect-problem.ts).
+    expect(t).toMatch(/If you click Disconnect, Studio deletes the YouTube tokens, the connected email address, and the channel name and ID it holds, right away/);
     // As the code does it (#17, #23): the next use of Studio notices removed access; Delete church removes the rows
     // first and only then asks Google.
     expect(t).toMatch(/finds out the next time it is used on that computer/);
