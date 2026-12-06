@@ -1,4 +1,4 @@
-import type { SermonDetail, TimelineRegion } from "@studio/shared";
+import type { SermonDetail, StartChoice, StartPick, TimelineRegion } from "@studio/shared";
 import { useRef, useState } from "react";
 import { formatTimestamp, parseTimestamp } from "../lib/format";
 import { Icon } from "./ui";
@@ -89,10 +89,29 @@ export function SermonReview({
         </div>
       </div>
 
-      {s.boundaryMethod === "audio" && (
+      {s.startPick?.confidence === "low" ? (
         <p className="note-warn" data-testid="check-start">
-          Check the start: no transcript was used, so announcements spoken right before the sermon may still be in. Listen to the first few seconds.
+          Check the start: Studio isn't sure where the message begins. Listen to the first few seconds, or pick one of the places below.
         </p>
+      ) : (
+        s.boundaryMethod === "audio" && (
+          <p className="note-warn" data-testid="check-start">
+            Check the start: no transcript was used, so announcements spoken right before the sermon may still be in. Listen to the first few seconds.
+          </p>
+        )
+      )}
+
+      {s.startPick && (
+        <StartChoices
+          pick={s.startPick}
+          start={start}
+          disabled={disabled}
+          onPick={(t) => {
+            setStart(t);
+            listen(t);
+          }}
+          onListen={(t) => listen(t)}
+        />
       )}
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -149,6 +168,7 @@ export function SermonReview({
             min={0}
             max={end - MIN_SERMON}
             onChange={setStart}
+            onStep={(t) => listen(t)}
             onListen={() => listen(start - 3)}
             listenLabel="Listen from 3 s before"
             disabled={disabled}
@@ -160,6 +180,7 @@ export function SermonReview({
             min={start + MIN_SERMON}
             max={max}
             onChange={setEnd}
+            onStep={(t) => listen(t - 6)}
             onListen={() => listen(end - 6)}
             listenLabel="Listen to the last 6 s"
             disabled={disabled}
@@ -393,6 +414,8 @@ function TimeControl(props: {
   min: number;
   max: number;
   onChange: (v: number) => void;
+  /** After a step button moved the time: replay from there. */
+  onStep: (v: number) => void;
   onListen: () => void;
   listenLabel: string;
   disabled: boolean;
@@ -402,10 +425,13 @@ function TimeControl(props: {
   const [invalid, setInvalid] = useState(false);
   const id = `time-${label.toLowerCase()}`;
   const set = (v: number) => {
-    onChange(round1(Math.min(Math.max(v, Math.max(0, min)), max)));
+    const next = round1(Math.min(Math.max(v, Math.max(0, min)), max));
+    onChange(next);
     setText(null);
     setInvalid(false);
+    return next;
   };
+  const step = (d: number) => props.onStep(set(value + d));
   const commit = () => {
     if (text == null) return;
     const v = parseTimestamp(text);
@@ -420,8 +446,8 @@ function TimeControl(props: {
         {label}
       </label>
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-        {[-5, -1].map((d) => (
-          <button key={d} type="button" className="btn-secondary px-2.5 font-mono text-xs" disabled={disabled} onClick={() => set(value + d)} aria-label={`${label} ${-d} seconds earlier`}>
+        {[-10, -1].map((d) => (
+          <button key={d} type="button" className="btn-secondary px-2.5 font-mono text-xs" disabled={disabled} onClick={() => step(d)} aria-label={`${label} ${-d} seconds earlier`}>
             {d}s
           </button>
         ))}
@@ -437,8 +463,8 @@ function TimeControl(props: {
           aria-invalid={invalid}
           aria-describedby={`${id}-hint`}
         />
-        {[1, 5].map((d) => (
-          <button key={d} type="button" className="btn-secondary px-2.5 font-mono text-xs" disabled={disabled} onClick={() => set(value + d)} aria-label={`${label} ${d} seconds later`}>
+        {[1, 10].map((d) => (
+          <button key={d} type="button" className="btn-secondary px-2.5 font-mono text-xs" disabled={disabled} onClick={() => step(d)} aria-label={`${label} ${d} seconds later`}>
             +{d}s
           </button>
         ))}
@@ -454,6 +480,85 @@ function TimeControl(props: {
             ? `Detected at ${formatTimestamp(detected)}`
             : `Detected at ${formatTimestamp(detected)}, moved ${moved > 0 ? "+" : "−"}${Math.abs(moved).toFixed(1)} s`}
       </p>
+    </div>
+  );
+}
+
+/** The current start counts as a choice when it sits within this of it. */
+const ON_CHOICE = 0.25;
+
+/**
+ * Where the edit starts, with the transcript line it opens on, and the other likely starts (the welcome, an
+ * interview, the scripture reading), each one click away. Choosing one cues the original there and plays it, so the
+ * pastor hears the new opening at once; "Render with these times" makes it the edit.
+ */
+function StartChoices({
+  pick,
+  start,
+  disabled,
+  onPick,
+  onListen,
+}: {
+  pick: StartPick;
+  start: number;
+  disabled: boolean;
+  onPick: (t: number) => void;
+  onListen: (t: number) => void;
+}) {
+  // Studio's pick first, then the others in the order they happen in the service.
+  const choices: (StartChoice & { found: boolean })[] = [
+    { ...pick.chosen, found: true },
+    ...[...pick.alternates].sort((a, b) => a.startSeconds - b.startSeconds).map((c) => ({ ...c, found: false })),
+  ];
+  const current = choices.find((c) => Math.abs(c.startSeconds - start) < ON_CHOICE);
+  return (
+    <div className="panel space-y-3 p-4 sm:p-5" data-testid="start-choices">
+      <div>
+        <h3 className="text-sm font-semibold">Where the edit starts</h3>
+        <p className="mt-0.5 text-sm text-muted text-pretty" data-testid="start-summary">
+          {current ? (
+            <>
+              At <span className="font-mono tabular-nums text-ink">{formatTimestamp(start)}</span>
+              {current.line ? <>, on “{current.line}”</> : null}
+            </>
+          ) : (
+            <>
+              At <span className="font-mono tabular-nums text-ink">{formatTimestamp(start)}</span>, moved by hand
+            </>
+          )}
+          {pick.reason && current?.found ? <span className="text-faint"> · {pick.reason}</span> : null}
+        </p>
+      </div>
+      <ul className="divide-y divide-line rounded-xl ring-1 ring-line ring-inset">
+        {choices.map((c) => {
+          const here = c === current;
+          return (
+            <li key={`${c.startSeconds}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5" data-testid="start-choice">
+              <span className="w-16 shrink-0 font-mono text-sm tabular-nums">{formatTimestamp(c.startSeconds)}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium">
+                  {c.label}
+                  {c.found && <span className="ml-2 text-xs font-normal text-faint">Studio's pick</span>}
+                </span>
+                {c.line && <span className="block truncate text-xs text-muted">“{c.line}”</span>}
+              </span>
+              <button type="button" className="btn-ghost px-2.5 text-xs" onClick={() => onListen(c.startSeconds)} aria-label={`Play the original from ${formatTimestamp(c.startSeconds)}`}>
+                <Icon name="play" className="size-3" />
+                Play
+              </button>
+              {here ? (
+                <span className="w-36 text-center text-xs text-faint" data-testid="start-current">
+                  Current start
+                </span>
+              ) : (
+                <button type="button" className="btn-secondary w-36 text-xs" disabled={disabled} onClick={() => onPick(c.startSeconds)} data-testid="start-here">
+                  Start here instead
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }

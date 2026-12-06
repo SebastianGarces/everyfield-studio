@@ -164,6 +164,7 @@ export async function getSermon(deps: PublishingDeps, sermonId: string): Promise
     detectedStartSeconds: s.detectedStartSeconds,
     detectedEndSeconds: s.detectedEndSeconds,
     boundaryMethod: s.boundaryMethod,
+    startPick: s.startPick,
     timeline: s.timeline ?? [],
     report: s.editReport,
     editJob: job ? toJobSummary(job) : null,

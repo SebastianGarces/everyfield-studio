@@ -411,16 +411,12 @@ export function snapToSentences(b: Boundaries, words: TranscriptSegment[], opts:
     let skippedSinging = false;
     for (; i + 1 < sentences.length; i++) {
       const s = sentences[i]!;
-      if (s.startSeconds < b.startSeconds + maxIn && sung(s)) skippedSinging = true;
-      else if (s.startSeconds < b.startSeconds + courtesyFor && s.words <= 12 && COURTESY.test(s.text)) skipped.push(s.text);
+      // A greeting first: one said over the band's last chords is a greeting, not singing (seen on a real service).
+      if (s.startSeconds < b.startSeconds + courtesyFor && s.words <= 12 && COURTESY.test(s.text)) skipped.push(s.text);
+      else if (s.startSeconds < b.startSeconds + maxIn && sung(s)) skippedSinging = true;
       else break;
     }
-    const first = sentences[i]!;
-    const before = sentences[i - 1];
-    // Not into the sentence before, but its last word's end is not trusted: a stretched "seated." ended where
-    // the next word began and clipped 0.2 s of it on a real service.
-    const floor = before ? Math.min(before.endSeconds, before.lastWordStartSeconds + 0.5) : -Infinity;
-    const proposed = Math.max(first.startSeconds - lead, floor);
+    const proposed = sentenceStart(sentences, i, lead);
     if (b.startSeconds - proposed <= maxOut && proposed - b.startSeconds <= maxIn) {
       start = proposed;
       if (skippedSinging) notes.push("Starts after the singing");
@@ -446,6 +442,23 @@ export function snapToSentences(b: Boundaries, words: TranscriptSegment[], opts:
   }
   if (!(end - start > 60)) return b;
   return { ...b, startSeconds: round(start), endSeconds: round(end), notes };
+}
+
+/**
+ * Where an edit that opens on `sentences[i]` starts: `lead` before its first word, but never inside the sentence
+ * before. That sentence's last word end is not trusted: a stretched "seated." ended where the next word began and
+ * clipped 0.2 s of it on a real service, so the floor is half a second after that word starts.
+ */
+export function sentenceStart(sentences: Sentence[], i: number, lead = 0.3): number {
+  const s = sentences[i]!;
+  const before = sentences[i - 1];
+  const floor = before ? Math.min(before.endSeconds, before.lastWordStartSeconds + 0.5) : -Infinity;
+  // Over applause whisper squeezes the first words into no time at all ("All right, grab" all at 2055.46 on a real
+  // service), so where they start is a guess. Open just after the sentence before instead (up to 8 s back), so no
+  // word is clipped.
+  const first = s.wordTimes[0];
+  if (first && first.endSeconds - first.startSeconds < 0.05 && Number.isFinite(floor) && s.startSeconds - floor <= 8) return round(floor);
+  return round(Math.max(s.startSeconds - lead, floor));
 }
 
 /** Where whisper heard music: a ♪, or an aside such as "[music]" or "(upbeat music)". */
