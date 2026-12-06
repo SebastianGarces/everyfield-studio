@@ -129,8 +129,8 @@ export async function reviewPauses(
   model: AiModel | null,
   opts: { timeline?: AudioAnalysis["timeline"]; cached?: CachedDecision[]; signal?: AbortSignal; timeoutMs?: number; onError?: (err: unknown) => void } = {},
 ): Promise<PauseReview & { decided: CachedDecision[] }> {
-  if (!model) return { pauses, by: "rules", note: "AI is off, so the rules decided the pauses", decided: [] };
   if (!words) return { pauses, by: "rules", note: "no transcript, so the rules decided the pauses", decided: [] };
+  if (!model) return { pauses, by: "rules", note: "AI is off, so the rules decided the pauses", decided: [] };
   const candidates = pauseCandidates(pauses, words, range, opts.timeline);
   if (candidates.length === 0) return { pauses, by: "rules", note: "no pauses to decide", decided: [] };
 
