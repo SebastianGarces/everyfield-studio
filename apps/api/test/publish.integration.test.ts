@@ -391,7 +391,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       // post fails with Claire's exact sentence, at once (no retries, no token refresh), leaving the edit as it was.
       const noChannelState = encodeURIComponent((await connectAt(`/sermons/${id}`)).searchParams.get("state")!);
       expect((await call(`/api/youtube/callback?code=no-channel-code&state=${noChannelState}`)).headers.get("location")).toBe(`/sermons/${id}?youtube=connected`);
-      expect((await detail(id)).publishing.youtube.account).toEqual({ email: "no-channel@example.test", channel: null });
+      expect((await detail(id)).publishing.youtube.account).toEqual({ email: "no-channel@example.test", channel: null, confirmPublicPost: true });
       const [sermonBefore] = await db.select().from(sermons).where(eq(sermons.id, id));
       const refreshesBefore = google.calls.filter((c) => c.path === "/token" && (c.body as Record<string, string>).grant_type === "refresh_token").length;
       const firstTry = { editRevision: d.editRevision, title: "First try", description: "" };
@@ -408,7 +408,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(editOf(sermonAfter)).toEqual(editOf(sermonBefore));
       expect(sermonAfter!.status).toBe("ready");
       expect(await Bun.file(storage.pathFor(sermonAfter!.masterStorageKey!)).exists()).toBe(true);
-      expect(d.publishing.youtube.account).toEqual({ email: "no-channel@example.test", channel: null }); // no channel to name
+      expect(d.publishing.youtube.account).toEqual({ email: "no-channel@example.test", channel: null, confirmPublicPost: true }); // no channel to name
 
       // A changed link records nothing (it can't be trusted to name the church) and lands on Connections.
       const tampered = await call(`/api/youtube/callback?code=good-code&state=${encodeURIComponent(state)}x`);
@@ -417,7 +417,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const cb = await call(`/api/youtube/callback?code=good-code&state=${encodeURIComponent(state)}`);
       expect(cb.headers.get("location")).toBe(`/sermons/${id}?youtube=connected`);
       d = await detail(id);
-      expect(d.publishing.youtube.account).toEqual({ email: "media@vertical.example", channel: null });
+      expect(d.publishing.youtube.account).toEqual({ email: "media@vertical.example", channel: null, confirmPublicPost: true });
       // Connecting uploads nothing and reads nothing from YouTube.
       expect(google.calls.filter((c) => c.path.startsWith("/upload/youtube/v3/videos"))).toHaveLength(0);
       expect(google.calls.filter((c) => c.path.startsWith("/youtube/v3/"))).toHaveLength(0);
@@ -458,7 +458,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const starts = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos"));
       expect(starts).toHaveLength(1); // one video, though the upload was interrupted and resumed
       // AC:SCOPE-3 The first post named the channel, from YouTube's answer to the upload.
-      expect(d.publishing.youtube.account).toEqual({ email: "media@vertical.example", channel: { id: "UC-vertical-test", title: "Vertical Church (test)" } });
+      expect(d.publishing.youtube.account).toEqual({ email: "media@vertical.example", channel: { id: "UC-vertical-test", title: "Vertical Church (test)", url: "https://www.youtube.com/channel/UC-vertical-test" }, confirmPublicPost: false });
       // No visibility picked: Private.
       expect(starts[0]!.body).toMatchObject({ snippet: { title: "Who is Like the Lord? Micah 7", description: "Micah 7" }, status: { privacyStatus: "private" } });
       expect((starts[0]!.body as { status: object }).status).not.toHaveProperty("publishAt");
@@ -742,7 +742,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
     // and the old failure is gone.
     back = await call(`/api/youtube/callback?code=good-code&state=${await consent("/settings/connections")}`);
     expect(back.headers.get("location")).toBe("/settings/connections?youtube=connected");
-    expect(await connections()).toEqual({ churchId, youtube: { status: "connected", email: "media@vertical.example", channel: null }, podcast });
+    expect(await connections()).toEqual({ churchId, youtube: { status: "connected", email: "media@vertical.example", channel: null, confirmPublicPost: true }, podcast });
     const [stored] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
     expect(stored).toMatchObject({ googleEmail: "media@vertical.example", channelId: null, channelTitle: null });
     // AC:TOKENS-1 Stored encrypted, not as the token itself; the vault opens it back.
@@ -772,6 +772,56 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
     const d = (await (await plain(new Request(`${BASE}/api/sermons/${s!.id}`))).json()) as SermonDetail;
     expect(d.publishing.clips.transcriber).toBeNull();
     expect(d.publishing.youtube).toMatchObject({ configured: false, redirectUri: null });
+  });
+
+  test("AC:YT-CONFIRM-1 AC:YT-CONFIRM-2 AC:YT-CHANNEL-LINK (#24) the first Public or Unlisted post on a connection whose channel is unknown asks once; the posted channel is shown with a link", async () => {
+    const [church] = await db.insert(churches).values({ name: "Confirm Church", slug: "confirm-church" }).returning();
+    const churchId = church!.id;
+    const connect = async () => {
+      const res = await call(`/api/youtube/connect?churchId=${churchId}&returnTo=/settings/connections`);
+      const state = encodeURIComponent(new URL(res.headers.get("location")!).searchParams.get("state")!);
+      expect((await call(`/api/youtube/callback?code=good-code&state=${state}`)).headers.get("location")).toBe("/settings/connections?youtube=connected");
+    };
+    const account = async () => (await (await call(`/api/churches/${churchId}/connections`)).json()) as ConnectionsResponse;
+    // A ready sermon row is enough: the route answers (or queues) before any media is touched; nothing runs the worker after this test.
+    const sermon = async () => (await db.insert(sermons).values({ churchId, title: "x", status: "ready", editRevision: 1, masterStorageKey: "m.mp4" }).returning())[0]!.id;
+    const post = (id: string, body: object) => send("POST", `/api/sermons/${id}/youtube`, { editRevision: 1, title: "Sunday", ...body });
+    const LINE = "This will post publicly to the YouTube channel of media@vertical.example. Post now?";
+
+    await connect();
+    expect((await account()).youtube).toMatchObject({ status: "connected", email: "media@vertical.example", channel: null, confirmPublicPost: true });
+
+    // Public or Unlisted, unanswered: refused with the one line to ask. Nothing is queued.
+    for (const visibility of ["public", "unlisted"]) {
+      const res = await post(await sermon(), { visibility });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: LINE, details: { confirmPublicPost: true } });
+    }
+    expect(await db.select().from(processingJobs).innerJoin(sermons, eq(sermons.id, processingJobs.sermonId)).where(eq(sermons.churchId, churchId))).toEqual([]);
+    // Private, or scheduled (it goes up Private and the channel is named before it turns public), doesn't ask.
+    expect((await post(await sermon(), { visibility: "private" })).status).toBe(202);
+    expect((await post(await sermon(), { visibility: "public", publishAt: new Date(Date.now() + 3_600_000).toISOString() })).status).toBe(202);
+    expect((await account()).youtube).toMatchObject({ confirmPublicPost: true });
+
+    // Answered Post: queued, and the connection remembers. The next public post doesn't ask again.
+    expect((await post(await sermon(), { visibility: "public", confirmedPublic: true })).status).toBe(202);
+    expect((await account()).youtube).toMatchObject({ confirmPublicPost: false });
+    expect((await post(await sermon(), { visibility: "unlisted" })).status).toBe(202);
+
+    // Connecting again (maybe another account) asks again.
+    await connect();
+    expect((await account()).youtube).toMatchObject({ confirmPublicPost: true });
+    expect((await post(await sermon(), { visibility: "public" })).status).toBe(409);
+
+    // Once a post has named the channel, there's nothing to ask, and the channel comes with its page on YouTube.
+    await db.update(youtubeConnections).set({ channelId: "UC-vertical-test", channelTitle: "Vertical Church (test)" }).where(eq(youtubeConnections.churchId, churchId));
+    expect((await account()).youtube).toEqual({
+      status: "connected",
+      email: "media@vertical.example",
+      channel: { id: "UC-vertical-test", title: "Vertical Church (test)", url: "https://www.youtube.com/channel/UC-vertical-test" },
+      confirmPublicPost: false,
+    });
+    expect((await post(await sermon(), { visibility: "public" })).status).toBe(202);
   });
 });
 

@@ -1,4 +1,4 @@
-import { type PostedVideo, YOUTUBE_VISIBILITIES, type YouTubeVisibility } from "@studio/shared";
+import { needsPublicPostConfirm, type PostedVideo, publicPostConfirmLine, type YouTubeAccount, YOUTUBE_VISIBILITIES, type YouTubeVisibility } from "@studio/shared";
 import { useId, useState } from "react";
 
 const LABEL: Record<YouTubeVisibility, { name: string; who: string }> = {
@@ -128,5 +128,63 @@ export function PostedVideoNote({ video, testId }: { video: PostedVideo; testId:
         </>
       )}
     </p>
+  );
+}
+
+const LINK = "font-medium text-ink underline decoration-white/30 underline-offset-[3px] hover:decoration-brand";
+
+/**
+ * Where a post goes. Once a post has named the channel: its name and a link to it on YouTube. Until then Studio
+ * can't see the channel (upload permission only), so it names the Google account whose channel it is.
+ */
+export function PostsTo({ account, testId = "youtube-posts-to" }: { account: YouTubeAccount; testId?: string }) {
+  if (account.channel) {
+    return (
+      <span data-testid={testId}>
+        Connected to <span className="font-medium text-ink">{account.channel.title}</span> ·{" "}
+        <a href={account.channel.url} target="_blank" rel="noreferrer" className={LINK} data-testid="youtube-channel-link">
+          View on YouTube
+        </a>
+      </span>
+    );
+  }
+  return (
+    <span data-testid={testId}>
+      Posts to the YouTube channel of <span className="font-medium text-ink [overflow-wrap:anywhere]">{account.email ?? "the connected Google account"}</span>
+    </span>
+  );
+}
+
+/**
+ * The first Public or Unlisted post on a connection whose channel Studio can't see yet asks one line first, so a
+ * wrong Google account isn't found out after a public post. Post sends it; Cancel goes back to the form.
+ */
+export function usePublicPostConfirm(account: YouTubeAccount | null, choice: YouTubeChoice) {
+  const [asking, setAsking] = useState(false);
+  const needed = account != null && needsPublicPostConfirm(account, choice);
+  return {
+    /** Ask first instead of posting? (Also when the API says so: another tab may have been out of date.) */
+    shouldAsk: () => needed && !asking,
+    ask: () => setAsking(true),
+    cancel: () => setAsking(false),
+    /** The line is up, and the choice still needs it (switching to Private puts it away). */
+    showing: asking && needed,
+    line: publicPostConfirmLine(account?.email ?? null),
+  };
+}
+
+export function PublicPostConfirm({ line, onPost, onCancel, busy }: { line: string; onPost: () => void; onCancel: () => void; busy: boolean }) {
+  return (
+    <div role="alertdialog" aria-label="Confirm public post" className="note-warn space-y-3" data-testid="public-post-confirm">
+      <p>{line}</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-primary" onClick={onPost} disabled={busy} autoFocus data-testid="public-post-confirm-post">
+          Post
+        </button>
+        <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy} data-testid="public-post-confirm-cancel">
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }

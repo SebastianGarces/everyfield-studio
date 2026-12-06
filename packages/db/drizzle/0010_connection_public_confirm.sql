@@ -1,0 +1,1 @@
+ALTER TABLE "youtube_connections" ADD COLUMN "public_post_confirmed_at" timestamp with time zone;

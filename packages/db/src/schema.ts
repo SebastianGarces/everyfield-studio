@@ -223,6 +223,11 @@ export const youtubeConnections = pgTable("youtube_connections", {
   accessToken: text("access_token"),
   accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
   scope: text("scope"),
+  /**
+   * When the pastor confirmed the first Public or Unlisted post while the channel was still unknown. Asked once per
+   * connection: connecting again clears it.
+   */
+  publicPostConfirmedAt: timestamp("public_post_confirmed_at", { withTimezone: true }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
