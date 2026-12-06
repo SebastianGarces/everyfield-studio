@@ -1,6 +1,6 @@
 /**
- * Compare the AI judge's clip picks with the rule picker's on one transcript, then show the AI publishing copy
- * (YouTube title and description, each clip's title and social caption) for the clips it would make.
+ * Compare the AI judge's clip picks with the rule picker's on one transcript, then show the AI copy: the YouTube
+ * title and description, and each clip's title and social caption for the clips it would make.
  *
  *   bun apps/api/scripts/clip-judge-eval.ts <words.json> [--within=START,END] [--model=opus] [--effort=medium] [--markdown=out.md]
  *     [--church="Grace Church"] [--title="Sermon title"] [--preacher="Name"] [--date=2026-11-29] [--no-copy]
@@ -14,7 +14,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createDb, type NewAiUsage } from "@studio/db";
-import { writeCopy } from "../src/ai/copy.ts";
+import { writeClipCopy, writeYouTubeCopy } from "../src/ai/copy.ts";
 import { dbUsageSink, metered } from "../src/ai/metered.ts";
 import { aiEffort, claudeCli, DEFAULT_AI_MODEL, defaultTimeoutSeconds } from "../src/ai/model.ts";
 import { chooseClips, type ClipPick, clipJudge, rulePicks } from "../src/clips/judge.ts";
@@ -57,21 +57,27 @@ let copyMd = "";
 if (!args.includes("--no-copy")) {
   const picks = judged.picks;
   const c0 = performance.now();
-  const copy = await writeCopy(
-    {
-      sentences: toSentences(usableWords(words, range)),
-      sermon: { title: flag("title") ?? "Sermon", preacher: flag("preacher") ?? null, preachedOn: flag("date") ?? null, churchName: flag("church") ?? "Our Church" },
-      clips: picks.map((p, i) => ({ id: `clip${i + 1}`, startSeconds: p.startSeconds, endSeconds: p.endSeconds, text: p.words.map((w) => w.text).join(" ") })),
-    },
-    ai,
-    { onError: (e) => console.error("copy error:", e) },
-  );
-  console.log(`\n── AI publishing copy: ${copy.note} · ${copy.attempts} call(s) · ${((performance.now() - c0) / 1000).toFixed(1)} s ──`);
-  for (const [i, p] of copy.problems.entries()) console.log(`  problems with answer ${i + 1}:\n    ${p.join("\n    ")}`);
-  if (copy.copy) {
-    const { youtube, clips } = copy.copy;
+  const sentences = toSentences(usableWords(words, range));
+  const sermon = { title: flag("title") ?? "Sermon", preacher: flag("preacher") ?? null, preachedOn: flag("date") ?? null, churchName: flag("church") ?? "Our Church" };
+  const onError = (e: unknown) => console.error("copy error:", e);
+  const [yt, copy] = await Promise.all([
+    writeYouTubeCopy({ sentences, sermon }, ai, { onError }),
+    writeClipCopy(
+      { sentences, sermon, clips: picks.map((p, i) => ({ id: `clip${i + 1}`, startSeconds: p.startSeconds, endSeconds: p.endSeconds, text: p.words.map((w) => w.text).join(" ") })) },
+      ai,
+      { onError },
+    ),
+  ]);
+  console.log(`\n── AI copy: YouTube ${yt.note} · clips ${copy.note} · ${yt.attempts + copy.attempts} call(s) · ${((performance.now() - c0) / 1000).toFixed(1)} s ──`);
+  for (const [i, p] of [...yt.problems, ...copy.problems].entries()) console.log(`  problems with answer ${i + 1}:\n    ${p.join("\n    ")}`);
+  if (yt.copy) {
+    const youtube = yt.copy;
     console.log(`\nYouTube title (${youtube.title.length} chars): ${youtube.title}\n\nYouTube description:\n${youtube.description}`);
-    copyMd += `**YouTube title** (${youtube.title.length} chars): ${youtube.title}\n\n**YouTube description**\n\n\`\`\`text\n${youtube.description}\n\`\`\`\n\n| Clip | Title | Social caption |\n|---|---|---|\n`;
+    copyMd += `**YouTube title** (${youtube.title.length} chars): ${youtube.title}\n\n**YouTube description**\n\n\`\`\`text\n${youtube.description}\n\`\`\`\n\n`;
+  }
+  if (copy.copy) {
+    const { clips } = copy.copy;
+    copyMd += `| Clip | Title | Social caption |\n|---|---|---|\n`;
     for (const [i, p] of picks.entries()) {
       const c = clips.get(`clip${i + 1}`)!;
       console.log(`\nClip ${i + 1} (${fmt(p.startSeconds)}): ${c.title}\n${c.socialCaption}`);

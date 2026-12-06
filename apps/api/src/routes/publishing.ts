@@ -18,12 +18,14 @@ import {
   TrimClipInput,
   trimBounds,
   type Word,
+  WriteYouTubeCopyInput,
 } from "@studio/shared";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { displayText } from "../clips/captions.ts";
 import type { TranscriberSource } from "../edit/transcriber.ts";
 import { error, json, readJson } from "../http.ts";
 import { enqueueReel, type MakeClipsPayload, wordsKey } from "../jobs/handlers/make-clips.ts";
+import { requestYouTubeCopy, youtubeCopyJobKey } from "../jobs/handlers/youtube-copy.ts";
 import type { ClipYouTubeUploadPayload, YouTubeUploadPayload } from "../jobs/handlers/youtube-upload.ts";
 import { enqueueOrRetry } from "../jobs/queue.ts";
 import { pendingSteps } from "../jobs/steps.ts";
@@ -148,6 +150,7 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
         s.youtubeSuggestion && s.youtubeSuggestion.editRevision === rev
           ? { title: s.youtubeSuggestion.title, description: s.youtubeSuggestion.description, by: s.youtubeSuggestion.by }
           : null,
+      copyJob: rev ? await jobByKey(db, youtubeCopyJobKey(s.id, rev)) : null,
       needsReconnect: ytJob?.status === "failed" && (ytJob.lastError ?? "").includes(YOUTUBE_RECONNECT_MESSAGE),
       problem: deps.youtube && !conn ? (settings?.youtubeConnectProblem ?? null) : null,
       thumbnail: s.youtubeThumbnailKey ? { url: mediaPath(s.youtubeThumbnailKey), frameSeconds: s.youtubeThumbnailFrameSeconds } : null,
@@ -204,6 +207,20 @@ export async function makeClipsRoute(deps: PublishingDeps, sermonId: string, req
     maxAttempts: 2,
     steps: pendingSteps("make_clips"),
   });
+  return json({ job: toJobSummary(job) }, { status: created ? 202 : 200 });
+}
+
+/**
+ * `POST /api/sermons/:id/youtube/copy`: the Write with AI click on the publish page. Queues the youtube_copy job for
+ * this edit (the same job an edit queues on its own), or runs a failed one again. Only the suggestion changes: the
+ * pastor's typed title and description stay in the form.
+ */
+export async function writeYouTubeCopyRoute(db: Db, sermonId: string, req: Request): Promise<Response> {
+  const input = await readJson(req, WriteYouTubeCopyInput);
+  if (!input.ok) return input.response;
+  const s = await readySermon(db, sermonId, input.data.editRevision);
+  if (s instanceof Response) return s;
+  const { job, created } = await requestYouTubeCopy(db, sermonId, s.editRevision);
   return json({ job: toJobSummary(job) }, { status: created ? 202 : 200 });
 }
 

@@ -1,5 +1,5 @@
 {
-  "id": "8d2e3cee-389d-4f90-9457-8eceb95dbbfb",
+  "id": "b17321c3-fec7-4a2e-8b1b-4462cf75e0bc",
   "prevId": "58608d9f-3ad9-49c0-8e4d-1f563787c983",
   "version": "7",
   "dialect": "postgresql",
@@ -1015,12 +1015,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "start_pick": {
-          "name": "start_pick",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
         "timeline": {
           "name": "timeline",
           "type": "jsonb",
@@ -1357,7 +1351,7 @@
       "values": [
         "clip_judge",
         "publishing_copy",
-        "sermon_start"
+        "youtube_copy"
       ]
     },
     "public.bumper_position": {
@@ -1395,7 +1389,8 @@
         "podcast_publish",
         "reel_render",
         "make_clips",
-        "clip_youtube_upload"
+        "clip_youtube_upload",
+        "youtube_copy"
       ]
     },
     "public.job_status": {

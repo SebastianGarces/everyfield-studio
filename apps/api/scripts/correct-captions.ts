@@ -12,7 +12,7 @@
 import { churches, createDb, sermons } from "@studio/db";
 import { captionLines } from "@studio/shared";
 import { eq } from "drizzle-orm";
-import { writeCopy } from "../src/ai/copy.ts";
+import { writeClipCopy } from "../src/ai/copy.ts";
 import { dbUsageSink, metered } from "../src/ai/metered.ts";
 import { localAiBackend } from "../src/ai/model.ts";
 import { toSentences, usableWords } from "../src/clips/pick.ts";
@@ -43,7 +43,7 @@ try {
     (c) => c.editRevision === s.editRevision,
   );
   const inClip = (c: { startSeconds: number; endSeconds: number }) => cached.words.filter((w) => w.startSeconds >= c.startSeconds - 0.25 && w.startSeconds < c.endSeconds);
-  const copy = await writeCopy(
+  const copy = await writeClipCopy(
     {
       sentences: toSentences(usableWords(cached.words)),
       sermon: { title: s.title, preacher: s.preacher, preachedOn: s.preachedOn, churchName: church?.name ?? "" },
