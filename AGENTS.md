@@ -30,6 +30,9 @@ The short version: `bun install`, `bun run db:up`, `bun run db:migrate`, `bun ru
   Work on a branch.
 - Schema changes go through `packages/db/src/schema.ts`, then `bun run db:generate` (commit the SQL in
   `packages/db/drizzle/`), then `bun run db:migrate`. `db:push` is only for local prototyping.
+- Don't start another checkout against the shared development database; give it its own (`verify` skill). YouTube
+  tokens there are encrypted with `~/.config/everyfield-studio/token.key`: back that file up with every database
+  backup (README, "YouTube tokens are encrypted"), and never copy it into the repository.
 - Domain enums are defined once in `packages/shared/src/domain.ts`. The DB enums are built from them; never
   duplicate them.
 - Jobs must be idempotent: enqueue with a meaningful `idempotencyKey`, and make a handler safe to run twice.
