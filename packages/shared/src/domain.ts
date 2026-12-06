@@ -115,10 +115,11 @@ export const YouTubeVisibility = z.enum(YOUTUBE_VISIBILITIES);
 export type YouTubeVisibility = z.infer<typeof YouTubeVisibility>;
 
 /**
- * Why the last Connect YouTube attempt did not connect. Kept on the church until a connect succeeds or the pastor
+ * Why the church isn't connected to YouTube. Kept on the church until a connect succeeds or the pastor
  * disconnects, so Connections and the inline prompts can say what happened and offer Try again.
  * `cancelled`: he backed out of Google's sign-in (Google answers `access_denied`). `failed`: anything else (Google
- * refused the code, the network dropped). An account with no YouTube channel connects fine: connecting doesn't read
+ * refused the code, the network dropped). `revoked`: Google stopped accepting a connection that worked (access
+ * removed in the Google account, or 7 days old in Testing mode); Studio deleted it. An account with no YouTube channel connects fine: connecting doesn't read
  * the channel, so that shows on the first post instead.
  */
 /**
@@ -127,7 +128,7 @@ export type YouTubeVisibility = z.infer<typeof YouTubeVisibility>;
  */
 export const YOUTUBE_NO_CHANNEL_MESSAGE = "This Google account doesn't have a YouTube channel. Disconnect and connect the church's channel account.";
 
-export const YOUTUBE_CONNECT_PROBLEMS = ["cancelled", "failed"] as const;
+export const YOUTUBE_CONNECT_PROBLEMS = ["cancelled", "failed", "revoked"] as const;
 export const YouTubeConnectProblem = z.enum(YOUTUBE_CONNECT_PROBLEMS);
 export type YouTubeConnectProblem = z.infer<typeof YouTubeConnectProblem>;
 

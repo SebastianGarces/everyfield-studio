@@ -1,6 +1,8 @@
 import { bumpers, churches, churchSettings, clips, type Db, sermons, youtubeConnections } from "@studio/db";
 import { type ChurchDetail, DeleteChurchInput, type DeleteChurchResult } from "@studio/shared";
 import { count, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { error, json, readJson } from "../http.ts";
 import { churchDir, type MediaStorage, sermonDir, uploadDirOf } from "../media/storage.ts";
 import { revokeToken, type YouTubeApi } from "../youtube/google.ts";
@@ -108,12 +110,43 @@ export async function deleteSermon(deps: DeleteDeps, sermonId: string): Promise<
   return new Response(null, { status: 204 });
 }
 
+/** A staged upload this new may still be on its way to becoming a sermon for another church. */
+export const STAGED_UPLOAD_GRACE_MS = 60 * 60_000;
+
+/**
+ * Remove upload folders no sermon or opening/closing clip points at: files uploaded but never made into a sermon,
+ * like an abandoned upload or the parts of a cancelled join. An upload isn't tied to a church until its sermon is
+ * made, so with no church left every one goes; with others left, only those older than an hour.
+ */
+async function sweepStagedUploads(db: Db, storage: MediaStorage): Promise<void> {
+  const root = storage.pathFor("uploads");
+  const names = await readdir(root).catch(() => [] as string[]);
+  if (names.length === 0) return;
+  const [{ n } = { n: 0 }] = await db.select({ n: count() }).from(churches);
+  const cutoff = n === 0 ? Infinity : Date.now() - STAGED_UPLOAD_GRACE_MS;
+  const stale: string[] = [];
+  for (const name of names) {
+    const dir = uploadDirOf(`uploads/${name}/x`);
+    if (!dir) continue;
+    if ((await lastWrite(join(root, name))) < cutoff) stale.push(dir);
+  }
+  for (const dir of await withoutStillUsed(db, storage, new Set(stale))) await storage.removeTree(dir);
+}
+
+/** When anything in an upload folder was last written: a file still streaming in keeps it fresh. */
+async function lastWrite(path: string): Promise<number> {
+  const entries = await readdir(path, { recursive: true }).catch(() => [] as string[]);
+  const times = await Promise.all([path, ...entries.map((e) => join(path, e))].map((p) => stat(p).then((st) => st.mtimeMs, () => 0)));
+  return Math.max(...times);
+}
+
 const sameName = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
 
 /**
  * `DELETE /api/churches/:id` with `{ confirmName }`: delete the church and everything Studio holds for it: every
  * sermon with its recording, transcript, clips and files, the opening and closing clips, settings, the podcast feed,
- * and the YouTube connection, whose access Google is asked to take back first. Videos already on YouTube stay.
+ * the YouTube connection, whose access Google is asked to take back once the rows are gone, and uploads never
+ * made into a sermon. Videos already on YouTube stay.
  */
 export async function deleteChurch(deps: DeleteDeps, churchId: string, req: Request): Promise<Response> {
   const input = await readJson(req, DeleteChurchInput);
@@ -123,20 +156,19 @@ export async function deleteChurch(deps: DeleteDeps, churchId: string, req: Requ
   if (!church) return error(404, "church not found");
   if (!sameName(input.data.confirmName, church.name)) return error(422, `Type the church's name, ${church.name}, to delete it.`);
 
-  // Ask Google first, while the token is still here. If Google can't be reached the tokens are deleted anyway.
+  // Delete first, then ask Google to forget the token, read here before its row goes. The other way round, a
+  // failed delete would leave a connection Google had already cut off.
   const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
-  let youtube: DeleteChurchResult["youtube"] = "not_connected";
-  if (conn) {
+  let token: string | null = null;
+  if (conn && deps.youtube) {
     // The stored token is ciphertext (token-vault.ts): Google must get the token itself, or it answers
     // invalid_token, which revokeToken counts as already revoked. One that can't be opened is reported as not
     // revoked, so the page tells the pastor to remove access by hand.
-    let token: string | null = null;
     try {
-      token = deps.youtube ? deps.youtube.vault.open(conn.refreshToken, churchId, "refresh_token") : null;
+      token = deps.youtube.vault.open(conn.refreshToken, churchId, "refresh_token");
     } catch (err) {
       console.error("delete church: the stored YouTube token can't be opened, so Google isn't asked to forget it", err);
     }
-    youtube = deps.youtube && token && (await revokeToken(deps.youtube, token)) ? "revoked" : "unreachable";
   }
 
   const files = await db.transaction(async (tx) => {
@@ -146,8 +178,13 @@ export async function deleteChurch(deps: DeleteDeps, churchId: string, req: Requ
     await tx.delete(churches).where(eq(churches.id, churchId));
     return [...rows.map((r) => r.key), ...clipFiles.map((r) => r.key)];
   });
+
+  let youtube: DeleteChurchResult["youtube"] = "not_connected";
+  if (conn) youtube = deps.youtube && token && (await revokeToken(deps.youtube, token)) ? "revoked" : "unreachable";
+
   await storage.removeTree(churchDir(churchId));
   for (const dir of await withoutStillUsed(db, storage, await uploadDirs(storage, files))) await storage.removeTree(dir);
+  await sweepStagedUploads(db, storage);
   const body: DeleteChurchResult = { youtube };
   return json(body);
 }

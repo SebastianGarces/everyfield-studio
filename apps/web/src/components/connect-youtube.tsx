@@ -13,6 +13,7 @@ export const CONNECT_PROBLEM_TEXT: Record<ConnectProblem, string> = {
   cancelled: "The Google sign-in was cancelled, so YouTube isn't connected.",
   failed: "Google didn't finish connecting YouTube. Wait a minute, then try again.",
   expired: "The Google sign-in took too long and expired.",
+  revoked: "Google no longer lets Studio post to this YouTube account, so Studio removed the connection. Reconnect to post again.",
 };
 
 /** The `?youtube=` value Google's return leaves in the URL, when it names a failure. */
@@ -89,7 +90,7 @@ export function YouTubeConnectPrompt({ youtube, churchId, returnTo, what }: { yo
         </>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <ConnectYouTubeButton churchId={churchId} returnTo={returnTo} label={problem ? "Try again" : "Connect YouTube"} />
+        <ConnectYouTubeButton churchId={churchId} returnTo={returnTo} label={problem === "revoked" ? "Reconnect YouTube" : problem ? "Try again" : "Connect YouTube"} />
         <Link to="/settings/connections" className="text-sm text-muted underline-offset-2 hover:text-ink hover:underline">
           All connections
         </Link>
