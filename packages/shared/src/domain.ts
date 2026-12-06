@@ -190,6 +190,6 @@ export type OrderConfidence = z.infer<typeof OrderConfidence>;
 export const RECORDING_PARTS = { max: 40 } as const;
 
 /** What a language-model call was for. Every call is recorded in `ai_usage` under one of these. */
-export const AI_FEATURES = ["clip_judge", "publishing_copy", "youtube_copy", "sermon_start"] as const;
+export const AI_FEATURES = ["clip_judge", "publishing_copy", "youtube_copy", "sermon_start", "pause_review"] as const;
 export const AiFeature = z.enum(AI_FEATURES);
 export type AiFeature = z.infer<typeof AiFeature>;

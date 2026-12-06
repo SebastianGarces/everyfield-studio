@@ -6,8 +6,8 @@ import type { TranscriptSegment } from "./transcriber.ts";
 /**
  * Which parts of [start, end] of the raw recording to keep. Every pause of at least `minPauseSeconds` is cut
  * down to `2 × paddingSeconds` (the PoC `cut_pauses.py` rule: 0.35 s either side, a natural beat), except a
- * pause the preacher asked for (see `readPauses`). Keep segments are relative to `start`, ready for `-ss start`
- * input seeking.
+ * pause the preacher asked for (see `readPauses`) or one a decision keeps or shortens (`pause-review.ts`). Keep
+ * segments are relative to `start`, ready for `-ss start` input seeking.
  */
 export interface EditPlan {
   startSeconds: number;
@@ -15,7 +15,7 @@ export interface EditPlan {
   keeps: { startSeconds: number; endSeconds: number }[];
   pausesShortened: number;
   removedSeconds: number;
-  /** Pauses left whole because the preacher asked the room to pray or reflect, in seconds of the raw recording. */
+  /** Pauses left whole (a decision, or the preacher asked the room to pray or reflect), in seconds of the raw recording. */
   pausesKept: Pause[];
 }
 
@@ -24,6 +24,21 @@ type Silence = AudioAnalysis["silences"][number];
 export interface Pause extends Silence {
   /** Set when the pause is kept whole: the sentence just before it, which invites the room to pray or reflect. */
   heldFor?: string;
+  /** Short sounds with no words inside the pause (a sip of water, a cough, a page), joined into it by `readPauses`. */
+  noises?: Silence[];
+  /** What to do with the pause, when something decided it (`pause-review.ts`); without one the rules above decide. */
+  decision?: PauseDecision;
+}
+
+/**
+ * keep: leave the pause whole. shorten: leave `keepSeconds` of it. cut: down to the natural beat, as the rules do.
+ * Only the length is decided here: where the cut goes is always the planner's, inside the silence.
+ */
+export interface PauseDecision {
+  action: "keep" | "shorten" | "cut";
+  keepSeconds?: number;
+  reason: string;
+  by: "ai" | "rules";
 }
 
 interface EditRules {
@@ -69,6 +84,7 @@ export function readPauses(silences: Silence[], words: TranscriptSegment[] | nul
   for (const s of sorted) {
     const prev = pauses.at(-1);
     if (prev && s.startSeconds - prev.endSeconds <= rules.maxNoiseSeconds && !speechIn(prev.endSeconds, s.startSeconds)) {
+      prev.noises = [...(prev.noises ?? []), { startSeconds: prev.endSeconds, endSeconds: s.startSeconds }];
       prev.endSeconds = Math.max(prev.endSeconds, s.endSeconds);
       noisesJoined++;
     } else pauses.push({ ...s });
@@ -92,13 +108,23 @@ export function planEdit(silences: Pause[], startSeconds: number, endSeconds: nu
     const a = Math.max(s.startSeconds, startSeconds) - startSeconds;
     const b = Math.min(s.endSeconds, endSeconds) - startSeconds;
     if (b - a < rules.minPauseSeconds) continue;
-    if (s.heldFor) {
+    const action = s.decision?.action ?? (s.heldFor ? "keep" : "cut");
+    if (action === "keep") {
       pausesKept.push(s);
       continue;
     }
-    // A pause touching the very start or end is trimmed to the padding on its inner side only.
-    const from = a <= 0 ? 0 : a + pad;
-    const to = b >= span ? span : b - pad;
+    // The cut leaves `pad` before the next word, as the rules always do; a shortened pause keeps the rest of its beat
+    // after the line it lets land. A pause touching the very start or end is trimmed on its inner side only.
+    const left = action === "shorten" ? Math.min(b - a, Math.max(2 * pad, s.decision!.keepSeconds ?? 0)) : 2 * pad;
+    let from = a <= 0 ? 0 : a + left - pad;
+    let to = b >= span ? span : b - pad;
+    // A seam never lands on a sound inside the pause (half a sip of water): the cut takes the whole sound instead.
+    for (const n of s.noises ?? []) {
+      const na = n.startSeconds - startSeconds;
+      const nb = n.endSeconds - startSeconds;
+      if (from > na && from < nb) from = na;
+      if (to > na && to < nb) to = nb;
+    }
     if (to - from > 0.05) cuts.push({ from, to });
   }
 
