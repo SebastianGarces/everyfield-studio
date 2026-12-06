@@ -105,29 +105,47 @@ function ChoiceNote({ choice }: { choice: YouTubeChoice }) {
   );
 }
 
-/** A finished post: where it is and who can see it, or when it goes public. */
+/** A title that ends a sentence, without a second mark after its own ("Who Is My Neighbor?"). */
+const endSentence = (title: string) => (/[.?!]$/.test(title.trim()) ? title : `${title}.`);
+
+/**
+ * A finished post: the channel it went to, who can see it or when it goes live, and a link to it on YouTube. Shown
+ * as soon as the upload is done, so a scheduled post to the wrong channel is seen before it turns public.
+ */
 export function PostedVideoNote({ video, testId }: { video: PostedVideo; testId: string }) {
-  const link = (
-    <a href={video.url} target="_blank" rel="noreferrer" className="font-medium underline">
-      {video.title}
+  const where = video.channel ? (
+    <span className="font-semibold" data-testid={`${testId}-channel`}>
+      {video.channel.title}
+    </span>
+  ) : (
+    "YouTube"
+  );
+  const view = (
+    <a href={video.url} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2" data-testid={`${testId}-link`}>
+      View on YouTube
     </a>
   );
   return (
-    <p className="note-ok" data-testid={testId}>
+    <div className="note-ok space-y-1" data-testid={testId}>
       {video.publishAt ? (
         <>
-          Scheduled on YouTube: {link}. Private until{" "}
-          <span className="font-medium" suppressHydrationWarning>
-            {formatPublishAt(video.publishAt)}
-          </span>
-          , then Public.
+          <p>
+            Scheduled on {where}: {endSentence(video.title)}
+          </p>
+          <p>
+            Goes live{" "}
+            <span className="font-semibold" data-testid={`${testId}-goes-live`} suppressHydrationWarning>
+              {formatPublishAt(video.publishAt)}
+            </span>
+            . Private until then. {view}
+          </p>
         </>
       ) : (
-        <>
-          On YouTube as <span className="font-medium">{LABEL[video.visibility].name}</span>: {link}
-        </>
+        <p>
+          On {where} as <span className="font-medium">{LABEL[video.visibility].name}</span>: {endSentence(video.title)} {view}
+        </p>
       )}
-    </p>
+    </div>
   );
 }
 

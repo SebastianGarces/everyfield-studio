@@ -229,7 +229,15 @@ export type CaptionLine = z.infer<typeof CaptionLine>;
  * A video Studio posted. `visibility` is what it was posted as; `publishAt` (ISO) is when YouTube makes a scheduled
  * post public (it is Private until then), or null.
  */
-export const PostedVideo = z.object({ id: z.string(), url: z.string(), title: z.string(), visibility: YouTubeVisibility, publishAt: z.string().nullable() });
+export const PostedVideo = z.object({
+  id: z.string(),
+  url: z.string(),
+  title: z.string(),
+  visibility: YouTubeVisibility,
+  publishAt: z.string().nullable(),
+  /** The channel it went to, with its page; null for posts made before Studio kept it. */
+  channel: z.object({ title: z.string(), url: z.string() }).nullable(),
+});
 export type PostedVideo = z.infer<typeof PostedVideo>;
 
 export const ClipSummary = z.object({

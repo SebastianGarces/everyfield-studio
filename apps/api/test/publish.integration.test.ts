@@ -454,7 +454,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect((await send("POST", `/api/sermons/${id}/youtube`, pub)).status).toBe(200); // double click: same job
       await work();
       d = await detail(id);
-      expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord? Micah 7", visibility: "private", publishAt: null });
+      expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord? Micah 7", visibility: "private", publishAt: null, channel: { title: "Vertical Church (test)", url: "https://www.youtube.com/channel/UC-vertical-test" } });
       const starts = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos"));
       expect(starts).toHaveLength(1); // one video, though the upload was interrupted and resumed
       // AC:SCOPE-3 The first post named the channel, from YouTube's answer to the upload.
@@ -497,7 +497,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(posted).toMatchObject({
         title: "Not alone short", // saved as the clip's post text too
         socialCaption: clipPost.description,
-        youtube: { id: "vid-s2", url: "https://www.youtube.com/watch?v=vid-s2", title: "Not alone short", visibility: "unlisted", publishAt: null },
+        youtube: { id: "vid-s2", url: "https://www.youtube.com/watch?v=vid-s2", title: "Not alone short", visibility: "unlisted", publishAt: null, channel: { title: "Vertical Church (test)", url: "https://www.youtube.com/channel/UC-vertical-test" } },
         youtubeJob: { kind: "clip_youtube_upload", status: "succeeded" },
       });
       const clipStart = google.calls.filter((c) => c.method === "POST" && c.path.startsWith("/upload/youtube/v3/videos")).at(-1)!;
@@ -772,6 +772,32 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
     const d = (await (await plain(new Request(`${BASE}/api/sermons/${s!.id}`))).json()) as SermonDetail;
     expect(d.publishing.clips.transcriber).toBeNull();
     expect(d.publishing.youtube).toMatchObject({ configured: false, redirectUri: null });
+  });
+
+  test("AC:YT-SCHEDULED-FIRST (#24) a scheduled first post asks nothing, and once it is uploaded the page names the channel, the go-live time and the link", async () => {
+    const [church] = await db.insert(churches).values({ name: "Scheduled Church", slug: "scheduled-church" }).returning();
+    const churchId = church!.id;
+    const res = await call(`/api/youtube/connect?churchId=${churchId}&returnTo=/settings/connections`);
+    const state = encodeURIComponent(new URL(res.headers.get("location")!).searchParams.get("state")!);
+    await call(`/api/youtube/callback?code=good-code&state=${state}`);
+    // A ready sermon with an edited file (any bytes: the fake Google only counts them).
+    const masterStorageKey = sermonKey(churchId, crypto.randomUUID(), "master.mp4");
+    await storage.write(masterStorageKey, new Uint8Array(300_000));
+    const [s] = await db.insert(sermons).values({ churchId, title: "Advent 1", status: "ready", editRevision: 1, masterStorageKey }).returning();
+    const goesLive = new Date(Date.now() + 2 * 86_400_000);
+    goesLive.setUTCMilliseconds(0);
+    // Scheduled: no confirm line (Claire, #32), though the channel is still unknown.
+    const posted = await send("POST", `/api/sermons/${s!.id}/youtube`, { editRevision: 1, title: "Advent 1", visibility: "public", publishAt: goesLive.toISOString() });
+    expect(posted.status).toBe(202);
+    await work();
+    const d = (await (await call(`/api/sermons/${s!.id}`)).json()) as SermonDetail;
+    expect(d.publishing.youtube.job?.status).toBe("succeeded");
+    expect(d.publishing.youtube.video).toMatchObject({
+      visibility: "private",
+      publishAt: goesLive.toISOString(),
+      channel: { title: "Vertical Church (test)", url: "https://www.youtube.com/channel/UC-vertical-test" },
+    });
+    expect(d.publishing.youtube.video!.url).toStartWith("https://www.youtube.com/watch?v=vid-");
   });
 
   test("AC:YT-CONFIRM-1 AC:YT-CONFIRM-2 AC:YT-CHANNEL-LINK (#24) the first Public or Unlisted post on a connection whose channel is unknown asks once; the posted channel is shown with a link", async () => {

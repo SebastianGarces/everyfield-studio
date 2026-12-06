@@ -9,6 +9,7 @@ import {
   MakeClipsInput,
   needsPublicPostConfirm,
   publicPostConfirmLine,
+  youtubeChannelUrl,
   type PostedVideo,
   type YouTubeVisibility,
   PostClipYouTubeInput,
@@ -72,8 +73,19 @@ export function toClipSummary(c: Clip, youtubeJob: JobSummary | null = null): Cl
 }
 
 /** A posted video as the page shows it. Rows posted before visibility existed were Private. */
-function postedVideo(id: string, title: string, row: { youtubeVisibility: YouTubeVisibility | null; youtubePublishAt: Date | null }): PostedVideo {
-  return { id, url: watchUrl(id), title, visibility: row.youtubeVisibility ?? "private", publishAt: row.youtubePublishAt?.toISOString() ?? null };
+function postedVideo(
+  id: string,
+  title: string,
+  row: { youtubeVisibility: YouTubeVisibility | null; youtubePublishAt: Date | null; youtubeChannelId: string | null; youtubeChannelTitle: string | null },
+): PostedVideo {
+  return {
+    id,
+    url: watchUrl(id),
+    title,
+    visibility: row.youtubeVisibility ?? "private",
+    publishAt: row.youtubePublishAt?.toISOString() ?? null,
+    channel: row.youtubeChannelId ? { title: row.youtubeChannelTitle ?? row.youtubeChannelId, url: youtubeChannelUrl(row.youtubeChannelId) } : null,
+  };
 }
 
 /** Publish on must leave YouTube time to take the upload: at least this far ahead. */

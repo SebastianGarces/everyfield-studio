@@ -132,6 +132,9 @@ export const sermons = pgTable(
     /** What the video was posted as, and (Publish on) when YouTube makes it public. Saved with the upload session. */
     youtubeVisibility: youtubeVisibility("youtube_visibility"),
     youtubePublishAt: timestamp("youtube_publish_at", { withTimezone: true }),
+    /** The channel the video went to, from the upload's answer (kept per video: a later connection may be another channel). */
+    youtubeChannelId: text("youtube_channel_id"),
+    youtubeChannelTitle: text("youtube_channel_title"),
     /** The custom thumbnail chosen for the YouTube post (a picked frame or an uploaded JPG/PNG), and the frame's time. */
     youtubeThumbnailKey: text("youtube_thumbnail_key"),
     youtubeThumbnailFrameSeconds: doublePrecision("youtube_thumbnail_frame_seconds"),
@@ -195,6 +198,9 @@ export const clips = pgTable(
     youtubeTitle: text("youtube_title"),
     youtubeVisibility: youtubeVisibility("youtube_visibility"),
     youtubePublishAt: timestamp("youtube_publish_at", { withTimezone: true }),
+    /** The channel the clip went to, from the upload's answer. */
+    youtubeChannelId: text("youtube_channel_id"),
+    youtubeChannelTitle: text("youtube_channel_title"),
     /** The caption revision (render) that was posted, or is being posted. */
     youtubeCaptionRevision: integer("youtube_caption_revision"),
     /** The resumable upload session in flight, saved before any bytes go out so a retry resumes it. */

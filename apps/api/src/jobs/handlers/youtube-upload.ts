@@ -143,7 +143,7 @@ const upload: JobKindHandler["run"] = async (job, ctx) => {
   }
   const file = storage.file(sermon.masterStorageKey);
   const { meta, saved } = chosen(payload);
-  const videoId = await resumableUpload(ctx, youtube, {
+  const { videoId, channel } = await resumableUpload(ctx, youtube, {
     churchId: sermon.churchId,
     file,
     meta,
@@ -155,7 +155,7 @@ const upload: JobKindHandler["run"] = async (job, ctx) => {
   });
   await db
     .update(sermons)
-    .set({ youtubeVideoId: videoId, youtubeEditRevision: payload.editRevision, ...saved, youtubeUploadUri: null })
+    .set({ youtubeVideoId: videoId, youtubeEditRevision: payload.editRevision, ...saved, ...postedTo(channel), youtubeUploadUri: null })
     .where(eq(sermons.id, sermon.id));
   await ctx.step("upload", "done", doneDetail(meta));
   const thumbnail = payload.thumbnailKey ? await applyThumbnail(ctx, youtube, sermon.churchId, sermon.id, videoId, payload.thumbnailKey) : null;
@@ -242,7 +242,7 @@ const uploadClip: JobKindHandler["run"] = async (job, ctx) => {
   }
   const file = storage.file(clip.storageKey);
   const { meta, saved } = chosen(payload);
-  const videoId = await resumableUpload(ctx, youtube, {
+  const { videoId, channel } = await resumableUpload(ctx, youtube, {
     churchId,
     file,
     meta,
@@ -253,7 +253,7 @@ const uploadClip: JobKindHandler["run"] = async (job, ctx) => {
   });
   await db
     .update(clips)
-    .set({ youtubeVideoId: videoId, youtubeCaptionRevision: payload.captionRevision, ...saved, youtubeUploadUri: null })
+    .set({ youtubeVideoId: videoId, youtubeCaptionRevision: payload.captionRevision, ...saved, ...postedTo(channel), youtubeUploadUri: null })
     .where(eq(clips.id, clip.id));
   await ctx.step("upload", "done", doneDetail(meta));
   return { videoId, bytes: file.size };
@@ -269,12 +269,15 @@ interface UploadTarget {
   saveSession: (uri: string) => Promise<void>;
 }
 
-/** Upload `file`, then remember the channel it went to. Returns the new video's id. */
-async function resumableUpload(ctx: JobContext, youtube: YouTubeApi, target: UploadTarget): Promise<string> {
+/** Upload `file`, then remember the channel it went to. Returns the new video's id and that channel. */
+async function resumableUpload(ctx: JobContext, youtube: YouTubeApi, target: UploadTarget): Promise<{ videoId: string; channel: UploadedChannel | null }> {
   const done = await sendResumable(ctx, youtube, target);
   await rememberChannel(ctx.db, target.churchId, done.channel);
-  return done.videoId;
+  return done;
 }
+
+/** The channel a video went to, kept on the sermon or clip so the page names it as soon as the upload is done. */
+const postedTo = (channel: UploadedChannel | null) => (channel ? { youtubeChannelId: channel.id, youtubeChannelTitle: channel.title } : {});
 
 /**
  * Upload `file` with a resumable session sent in chunks, so the page shows progress and a dropped connection costs
