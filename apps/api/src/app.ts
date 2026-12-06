@@ -11,6 +11,7 @@ import { deleteClip, editCaptions, editClipPost, makeClipsRoute, postClipYouTube
 import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
 import { localTranscriber, type TranscriberSource } from "./edit/transcriber.ts";
 import type { YouTubeApi } from "./youtube/google.ts";
+import { youtubeWatch } from "./youtube/watch.ts";
 import { aiUsageRoute } from "./routes/ai-usage.ts";
 import { deleteChurch, deleteSermon, getChurch } from "./routes/delete.ts";
 import { joinUploads, orderUploads, putUpload } from "./routes/uploads.ts";
@@ -41,6 +42,7 @@ const CORS = {
 export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
   const deps = { ...input, transcriber: input.transcriber ?? (() => localTranscriber()) };
   const ping: DbPing = deps.ping ?? (async () => void (await deps.db.execute(sql`select 1`)));
+  const watch = youtubeWatch(deps.db, deps.youtube);
 
   async function route(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -49,6 +51,14 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
 
     if (m === "OPTIONS") return new Response(null, { status: 204 });
     if (m === "GET" && (url.pathname === "/health" || url.pathname === "/api/health")) return health(ping, deps.version);
+
+    // Any use of the app notices a YouTube connection Google stopped accepting (issue #17). The pages that show the
+    // connection wait for the check, briefly; the rest don't.
+    const showsConnection = m === "GET" && ((parts[1] === "churches" && parts[3] === "connections") || (parts[1] === "sermons" && parts.length === 3));
+    if (parts[0] === "api" && m === "GET") {
+      if (showsConnection) await watch.checkBriefly();
+      else void watch.check();
+    }
 
     if (parts[0] === "api" && parts[1] === "churches" && parts.length === 2 && m === "GET") return listChurches(deps.db);
     if (parts[0] === "api" && parts[1] === "churches" && parts.length === 3 && parts[2] && UUID_RE.test(parts[2])) {
