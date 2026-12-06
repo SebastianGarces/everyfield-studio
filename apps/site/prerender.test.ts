@@ -44,7 +44,12 @@ describe("AC:PUB-1 the three public pages are static and need no sign-in", () =>
     expect(t).toContain("YouTube API Services");
     expect(hrefs(html).some((h) => /^https?:\/\/www\.google\.com\/policies\/privacy\/?$/.test(h!))).toBe(true);
     expect(hrefs(html)).toContain("https://security.google.com/settings/security/permissions");
-    expect(t).toMatch(/we delete the YouTube and Google information/i);
+    // Removing access in Google: Studio deletes what it holds from YouTube when it finds out.
+    expect(t).toMatch(/Google refuses the connection, and Studio then deletes the YouTube tokens and the channel name and ID it holds/);
+    // As the code does it (#17, #23): the next use of Studio notices removed access; Delete church removes the rows
+    // first and only then asks Google.
+    expect(t).toMatch(/finds out the next time it is used on that computer/);
+    expect(t).toMatch(/removes the church's recordings[^.]*and then asks Google to end the YouTube connection/);
     expect(t).toMatch(/what we read/i);
     expect(t).toMatch(/what we keep/i);
     expect(t).toMatch(/who we share it with/i);
@@ -57,8 +62,15 @@ describe("AC:PUB-1 the three public pages are static and need no sign-in", () =>
     expect(text(html)).toContain("you agree to be bound by the YouTube Terms of Service");
   });
 
-  test("while the copy has open questions, the pages say it is a draft", () => {
-    for (const file of ["index.html", "privacy.html", "terms.html"]) expect(site[file]).toContain("Draft wording.");
+  test("AC:PUB-COPY-FINAL the approved copy: no draft note, open questions, sign-in button or notes for the builder", () => {
+    for (const file of ["index.html", "privacy.html", "terms.html"]) {
+      const html = site[file]!;
+      expect(html).not.toContain("Draft wording.");
+      expect(html).not.toContain("data-placeholder");
+      expect(html).not.toMatch(/CONFIRM|Sign in\]|Layout notes|for Caleb|Approved by Sebastian|<!--/);
+    }
+    // The footer note in home.md is a layout note: the real footer is the shell's.
+    expect(text(site["index.html"]!)).not.toContain("Footer (every page)");
   });
 });
 
