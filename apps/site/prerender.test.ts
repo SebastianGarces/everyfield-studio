@@ -46,6 +46,10 @@ describe("AC:PUB-1 the three public pages are static and need no sign-in", () =>
     expect(hrefs(html)).toContain("https://security.google.com/settings/security/permissions");
     // Removing access in Google: Studio deletes what it holds from YouTube when it finds out.
     expect(t).toMatch(/Google refuses the connection, and Studio then deletes the YouTube tokens and the channel name and ID it holds/);
+    // As the code does it (#17, #23): the next use of Studio notices removed access; Delete church removes the rows
+    // first and only then asks Google.
+    expect(t).toMatch(/finds out the next time it is used on that computer/);
+    expect(t).toMatch(/removes the church's recordings[^.]*and then asks Google to end the YouTube connection/);
     expect(t).toMatch(/what we read/i);
     expect(t).toMatch(/what we keep/i);
     expect(t).toMatch(/who we share it with/i);
