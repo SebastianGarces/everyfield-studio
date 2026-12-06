@@ -164,6 +164,8 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
     onSettled: refresh,
   });
   const running = isRunning(yt.job);
+  // Posting while the description is being written would post the placeholder (title · date): wait for it.
+  const writing = isRunning(yt.copyJob) && !suggestion;
   const failed = yt.job?.status === "failed";
   const returnTo = `/sermons/${s.id}?tab=publish`;
 
@@ -249,7 +251,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
                 <button
                   type="submit"
                   className="btn-primary"
-                  disabled={disabled || publish.isPending || !title.trim() || choice.choice.problem != null}
+                  disabled={disabled || writing || publish.isPending || !title.trim() || choice.choice.problem != null}
                   data-testid="publish-youtube"
                 >
                   Post to YouTube
@@ -274,11 +276,11 @@ function CopyStatus({ s }: { s: SermonDetail }) {
   const write = useMutation({ mutationFn: () => writeYouTubeCopy(s.id, s.editRevision), onSettled: refresh });
   if (job && isRunning(job)) return <RunningJob job={job} />;
   const skipped = job?.status === "succeeded" ? job.steps.find((st) => st.status === "skipped")?.detail : null;
-  if (skipped) return <p className="text-xs text-muted">No AI description: {skipped.charAt(0).toLowerCase() + skipped.slice(1)}.</p>;
-  if (job && job.status !== "failed") return null;
+  if (job && job.status !== "failed" && !skipped) return null;
   return (
     <div className="space-y-1 text-sm" data-testid="youtube-copy-status">
-      {job && <p className="text-muted">{job.lastError ?? "AI couldn't write a description."}</p>}
+      {skipped && <p className="text-muted">No AI description yet. {skipped}.</p>}
+      {job && !skipped && <p className="text-muted">{job.lastError ?? "AI couldn't write a description."}</p>}
       <button type="button" className="btn-secondary" disabled={write.isPending} onClick={() => write.mutate()} data-testid="write-youtube-copy">
         {job ? "Try again" : "Write title and description with AI"}
       </button>

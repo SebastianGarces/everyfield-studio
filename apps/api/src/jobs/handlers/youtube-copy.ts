@@ -1,4 +1,4 @@
-import { churches, type Db, type DbTx, sermons } from "@studio/db";
+import { churches, type Db, type DbTx, processingJobs, sermons } from "@studio/db";
 import { and, eq } from "drizzle-orm";
 import { writeYouTubeCopy } from "../../ai/copy.ts";
 import { dbUsageSink, metered } from "../../ai/metered.ts";
@@ -27,8 +27,20 @@ const input = (sermonId: string, editRevision: number) => ({
 /** Queue the YouTube copy for one edit revision. The auto-edit commit calls it; the same revision twice is one job. */
 export const enqueueYouTubeCopy = (db: Db | DbTx, sermonId: string, editRevision: number) => enqueueJob(db, input(sermonId, editRevision));
 
-/** The publish page's Write with AI click: queue it, or run a failed one again. */
-export const requestYouTubeCopy = (db: Db | DbTx, sermonId: string, editRevision: number) => enqueueOrRetry(db, input(sermonId, editRevision));
+/**
+ * The publish page's Write with AI click: queue it, run a failed one again, or run again one that skipped (AI or
+ * speech-to-text was off then and may be on now). One that wrote its suggestion is left alone.
+ */
+export async function requestYouTubeCopy(db: Db, sermonId: string, editRevision: number) {
+  const out = await enqueueOrRetry(db, input(sermonId, editRevision));
+  if (out.created || out.job.status !== "succeeded" || !out.job.steps.some((s) => s.status === "skipped")) return out;
+  const [again] = await db
+    .update(processingJobs)
+    .set({ status: "queued", attempts: 0, lastError: null, finishedAt: null, lockedBy: null, lockedAt: null, runAfter: new Date(), steps: pendingSteps("youtube_copy") })
+    .where(and(eq(processingJobs.id, out.job.id), eq(processingJobs.status, "succeeded")))
+    .returning();
+  return { job: again ?? out.job, created: Boolean(again) };
+}
 
 /**
  * The suggested YouTube title and description for one edit revision: transcribe the edit (cached per revision,
@@ -78,7 +90,8 @@ export const youtubeCopy: JobKindHandler = {
       { signal, onError: (err) => log("AI YouTube copy failed", { error: err instanceof Error ? err.message : String(err) }) },
     );
     if (result.problems.length) log("AI YouTube copy answers had problems", { problems: result.problems });
-    if (!result.copy) throw new NonRetryableError(`${result.note.charAt(0).toUpperCase()}${result.note.slice(1)}. The description keeps the sermon's details.`);
+    // The pastor sees this line: the details stay in the log above.
+    if (!result.copy) throw new NonRetryableError("AI couldn't write a good description this time. Try again, or write your own.");
 
     const { title, description } = result.copy;
     const saved = await db

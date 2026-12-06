@@ -129,6 +129,15 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
       const d = await detail(id);
       expect(d.status).toBe("ready");
       expect(d.editJob!.steps.every((s) => s.status === "done")).toBe(true);
+      // AI is off here: the YouTube copy job skips and says why, and Write with AI can run it again later (once
+      // AI is on) instead of leaving the revision stuck on the placeholder description.
+      expect(d.publishing.youtube.suggestion).toBeNull();
+      expect(d.publishing.youtube.copyJob!.steps.map((s) => [s.status, s.detail])).toEqual([
+        ["skipped", "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)"],
+        ["skipped", "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)"],
+      ]);
+      expect((await post(`/api/sermons/${id}/youtube/copy`, { editRevision: d.editRevision })).status).toBe(202);
+      expect(await work()).toBe(1);
 
       // AC:EDIT-2: the songs and announcements are gone; the first and last sermon words are kept.
       expect(d.boundaryMethod).toBe("audio");

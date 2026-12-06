@@ -44,6 +44,8 @@ export interface ClipCopyRequest {
 }
 
 export const YOUTUBE_TITLE_MAX = 60;
+/** YouTube counts the description limit in bytes. */
+const YOUTUBE_DESCRIPTION_MAX_BYTES = 5000;
 /** YouTube shows chapters only when there are 3+, the first at 0:00, each at least 10 s long. */
 const MIN_CHAPTERS = 3;
 const MIN_CHAPTER_SECONDS = 10;
@@ -69,7 +71,9 @@ export const YOUTUBE_COPY_SYSTEM = `You write the YouTube post for a church's se
 - scripture: every Bible reference the sermon cites, written like "Micah 6:8" or "Micah 1:1-7", in the order first cited. Only references actually said in the transcript.
 - chapters: ${MIN_CHAPTERS} to 8 chapters marking where the sermon moves to a new section. Each is the id of the sentence where it starts and a short label (2-6 words). The first chapter starts at sentence 0. Chapters are at least a minute apart.
 
-Never invent anything the transcript does not say: no names, numbers, stories, quotes or passages that are not in it. When a part is unclear, say less rather than guess.`;
+Never invent anything the transcript does not say: no names, numbers, stories, quotes or passages that are not in it. When a part is unclear, say less rather than guess.
+
+Names: this is public. Name the preacher only as the sermon details give it (preacher="…"); without it, say "our pastor" or "Pastor" without a name, since speech-to-text misspells names. Never name anyone else from the service (people in the announcements, families, children, people prayed for), in the summary or in a chapter label; Bible figures and well-known authors quoted are fine.`;
 
 export function youtubeCopyPrompt(req: YouTubeCopyRequest, retry?: Retry): string {
   return withRetry(`${sermonTag(req.sermon)}\n\n${transcript(req.sentences)}`, retry);
@@ -113,7 +117,10 @@ export function validateYouTubeCopy(raw: unknown, req: YouTubeCopyRequest): Chec
   const chapters = checkChapters(answer.chapters, req.sentences, problems);
 
   if (problems.length) return { value: null, problems };
-  return { value: { title, description: describe({ summary: paragraphs, takeaway, scripture, chapters }, req.sermon), scripture, chapters }, problems };
+  const description = describe({ summary: paragraphs, takeaway, scripture, chapters }, req.sermon);
+  const bytes = new TextEncoder().encode(description).length;
+  if (bytes > YOUTUBE_DESCRIPTION_MAX_BYTES) return { value: null, problems: [`The description is ${bytes} bytes; YouTube allows ${YOUTUBE_DESCRIPTION_MAX_BYTES}. Write it shorter.`] };
+  return { value: { title, description, scripture, chapters }, problems };
 }
 
 /**
