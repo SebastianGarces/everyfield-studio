@@ -1,12 +1,25 @@
-import { CLIP_RULES } from "@studio/shared";
+import { CLIP_RULES, formatClipLength } from "@studio/shared";
 import { z } from "zod";
 import { type AiModel, failureReason, jsonSchemaOf, oneLine } from "../ai/model.ts";
-import { type Candidate, clipTitle, hasProfanity, type PickOptions, pickClips, type Sentence, toSentences, usableWords, windowBounds, type Word } from "./pick.ts";
+import {
+  type Candidate,
+  clipTitle,
+  hasProfanity,
+  type PickOptions,
+  pickClips,
+  type Sentence,
+  snapToSentences,
+  toSentences,
+  usableWords,
+  windowBounds,
+  type Word,
+} from "./pick.ts";
 
 /**
  * AI judge for clip picking. The judge reads the sermon's transcript as numbered, timed sentences and chooses the
- * 3–5 clips itself: first and last sentence, five rubric scores, a reason and a title. Code then checks every
- * clip (30–60 s, sentence edges, no overlap, no swear words), asks the judge once more with the exact problems,
+ * 3–5 clips itself: first and last sentence, five rubric scores, a reason and a title. It chooses by complete idea
+ * (setup and payoff), not by length. Code then puts every clip on whole sentences (`snapToSentences`: a clip never
+ * ends mid-sentence), checks it (30 s–3:00, no overlap, no swear words), asks the judge once more with the exact problems,
  * and falls back to the rule-based picker when the judge still fails ("AI judge unavailable").
  *
  * `ClipJudge` is the seam: `clipJudge(model)` builds one on any `AiModel` (today the local Claude Code CLI, see
@@ -56,8 +69,13 @@ export interface ClipJudge {
 
 export const JUDGE_RUBRIC = `You choose short vertical clips (Reels/Shorts) from a church sermon. A pastor will post them for people scrolling past who never heard the sermon.
 
-You get the sermon transcript as numbered sentences: [id] start-end seconds, then the text. It comes from speech-to-text, so ignore small transcription slips. Choose the ${CLIP_RULES.minCount} to ${CLIP_RULES.maxCount} best clips. Each clip is a run of whole sentences, from firstSentence to lastSentence (inclusive ids), and must:
-- last ${CLIP_RULES.minSeconds} to ${CLIP_RULES.maxSeconds} seconds: (end of lastSentence) minus (start of firstSentence). Aim for about ${CLIP_RULES.idealSeconds}.
+You get the sermon transcript as numbered sentences: [id] start-end seconds, then the text. It comes from speech-to-text, so ignore small transcription slips. Choose the ${CLIP_RULES.minCount} to ${CLIP_RULES.maxCount} best clips. Each clip is a run of whole sentences, from firstSentence to lastSentence (inclusive ids).
+
+Choose each clip by its idea, not its length. A clip is one complete idea: a clear setup (what the listener needs to follow it) and its payoff (the point, the turn, the line that lands). Find the moment where the idea is finished and end there, on a finished sentence. Never stop a clip early because it is getting long, and never leave out a strong moment because it takes longer to tell: a clip that is cut off before its point is worse than a long one.
+
+Each clip must:
+- last ${CLIP_RULES.minSeconds} seconds to ${formatClipLength(CLIP_RULES.maxSeconds)} (${CLIP_RULES.maxSeconds} seconds): (end of lastSentence) minus (start of firstSentence). Most strong clips run ${CLIP_RULES.typicalMinSeconds} to ${CLIP_RULES.typicalMaxSeconds} seconds; go longer whenever the idea needs it.
+- start where a sentence starts and end where one ends: lastSentence ends in a full stop, question mark or exclamation mark. A transcript line with none is the middle of a sentence; continue to the line that finishes it.
 - not overlap any other clip.
 - contain no profanity (a misheard name can come out as a swear word; skip those sentences).
 
@@ -65,7 +83,7 @@ Score each chosen clip with an integer from 1 (poor) to 5 (excellent):
 - standalone: a stranger understands it with no other context.
 - punch: emotional or spiritual weight; it moves, convicts, comforts or challenges. Logistics and announcements score 1.
 - hook: the first sentence (about 3 seconds) makes someone stop scrolling: a striking question, claim or image. Starting mid-thought ("and so", "that's why") scores 1.
-- ending: it lands on a finished, satisfying line instead of trailing off mid-argument.
+- ending: it lands on the payoff, a finished, satisfying line, instead of trailing off mid-argument or stopping before the point is made.
 - noDanglingReferences: no lines that lean on what came before or after ("as I said earlier", "this guy", "those three things"). 5 = none.
 
 For each clip also write:
@@ -123,14 +141,21 @@ export function validateAnswer(raw: unknown, sentences: Sentence[], opts: PickOp
       problems.push(`${label} ends before it starts.`);
       continue;
     }
-    // Ids are sentence edges, so the cut is on a boundary by construction; windowBounds adds the breath padding.
-    const { startSeconds, endSeconds } = windowBounds(sentences, i, j, lo, hi);
-    const length = endSeconds - startSeconds;
-    if (length < min || length > max) {
-      problems.push(`${label} is ${Math.round(length)} s long; it must be ${min}-${max} s.`);
+    const chosen = windowBounds(sentences, i, j, lo, hi);
+    const chosenLength = chosen.endSeconds - chosen.startSeconds;
+    if (chosenLength < min || chosenLength > max) {
+      problems.push(`${label} is ${Math.round(chosenLength)} s long; it must be ${min}-${max} s.`);
       continue;
     }
-    const run = sentences.slice(i, j + 1);
+    // Lines are cut at pauses too, so a chosen edge can be mid-sentence: move it to where the sentence starts or
+    // finishes. windowBounds adds the breath padding.
+    const snapped = snapToSentences(sentences, i, j, { minSeconds: min, maxSeconds: max, lo, hi });
+    if (!snapped) {
+      problems.push(`${label} starts or ends mid-sentence and no whole-sentence clip of ${min}-${max} s fits there; end it on a line that finishes a sentence.`);
+      continue;
+    }
+    const { startSeconds, endSeconds } = windowBounds(sentences, snapped.i, snapped.j, lo, hi);
+    const run = sentences.slice(snapped.i, snapped.j + 1);
     const words = run.flatMap((s) => s.words);
     if (hasProfanity(words)) {
       problems.push(`${label} contains a word that would show as profanity in the captions; choose other sentences.`);

@@ -1,5 +1,5 @@
 import { churches, clips, type Db, type DbTx, sermons } from "@studio/db";
-import { CLIP_RULES } from "@studio/shared";
+import { CLIP_RULES, formatClipLength } from "@studio/shared";
 import { and, eq } from "drizzle-orm";
 import { captionLines } from "../../clips/captions.ts";
 import { applyCorrections, type Correction } from "../../ai/corrections.ts";
@@ -105,7 +105,7 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
 }
 
 /**
- * Make clips (spec criterion 7): transcribe the edited sermon word by word, pick 3–5 moments of 30–60 s on
+ * Make clips (spec criterion 7): transcribe the edited sermon word by word, pick 3–5 moments of 30 s to 3:00 on
  * sentence edges, save them with their captions and queue one render each. The AI judge (when on) chooses the
  * moments and writes each one's title and reason; when it is off or fails, the rule-based picker does. Then AI
  * writes each clip's title and social caption, which only prefill fields the pastor edits; when it fails, the
@@ -156,7 +156,7 @@ export const makeClips: JobKindHandler = {
     if (chosen.problems.length) log("clip judge answers had problems", { problems: chosen.problems, by: chosen.by });
     const picked = chosen.picks;
     if (picked.length === 0 && !saved.length) {
-      throw new NonRetryableError(`No ${CLIP_RULES.minSeconds}–${CLIP_RULES.maxSeconds} second stretch of speech that starts and ends on a full sentence was found.`);
+      throw new NonRetryableError(`No stretch of ${formatClipLength(CLIP_RULES.minSeconds)} to ${formatClipLength(CLIP_RULES.maxSeconds)} of speech that starts and ends on a full sentence was found.`);
     }
 
     // Clip copy, before saving, so each clip row is written once with its final title and caption.
@@ -231,7 +231,7 @@ export const makeClips: JobKindHandler = {
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const pickDetail = (lengths: number[], note: string | null) => {
-  const base = `${lengths.length} clips, ${lengths.map((l) => `${Math.round(l)} s`).join(", ")}`;
+  const base = `${lengths.length} clips, ${lengths.map(formatClipLength).join(", ")}`;
   return note ? `${base}. ${capitalize(note)}` : base;
 };
 

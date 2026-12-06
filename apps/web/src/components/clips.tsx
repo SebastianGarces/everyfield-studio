@@ -1,4 +1,4 @@
-import { CLIP_RULES, CLIP_STEPS, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
+import { CLIP_RULES, CLIP_STEPS, formatClipLength, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { editCaptions, editClipPost, makeClips, postClipYouTube, removeClip } from "../lib/api";
@@ -15,7 +15,7 @@ export type ClipTab = "watch" | "captions" | "trim" | "post";
 export const CLIP_TABS: readonly ClipTab[] = ["watch", "captions", "trim", "post"];
 
 const isRendering = (c: ClipSummary) => c.status === "pending" || c.status === "rendering";
-const clipSeconds = (c: ClipSummary) => Math.round(c.endSeconds - c.startSeconds);
+const clipLength = (c: ClipSummary) => formatClipLength(c.endSeconds - c.startSeconds);
 
 /* --------------------------------------------------------------- rail */
 
@@ -66,8 +66,8 @@ export function ClipsRail({
           <div className="grain grain-soft relative overflow-hidden rounded-2xl bg-surface p-4 ring-1 ring-line ring-inset">
             <div className="aurora opacity-50" />
             <p className="text-sm text-ink/85 text-pretty">
-              Studio picks {CLIP_RULES.minCount} to {CLIP_RULES.maxCount} moments of {CLIP_RULES.minSeconds} to {CLIP_RULES.maxSeconds} seconds that start on a strong line and end on a
-              full sentence, framed on the pastor in 9:16 with captions from {c.transcriber}.
+              Studio picks {CLIP_RULES.minCount} to {CLIP_RULES.maxCount} moments that start on a strong line and end on a full sentence, each as long as its idea needs (up to{" "}
+              {formatClipLength(CLIP_RULES.maxSeconds)}), framed on the pastor in 9:16 with captions from {c.transcriber}.
             </p>
             <button type="button" className="btn-create mt-3 w-full" disabled={disabled || make.isPending} onClick={() => make.mutate()} data-testid="make-clips">
               <Icon name="sparkle" />
@@ -171,7 +171,7 @@ function ClipRow({ clip, index, selected, onSelect }: { clip: ClipSummary; index
         <span className="min-w-0 flex-1">
           <span className="line-clamp-2 text-sm font-medium text-pretty">{clip.title}</span>
           <span className="mt-0.5 block font-mono text-xs text-faint">
-            {String(index + 1).padStart(2, "0")} · {clipSeconds(clip)}s
+            {String(index + 1).padStart(2, "0")} · {clipLength(clip)}
             {rendering && <span className="text-brand"> · rendering</span>}
             {clip.status === "failed" && <span className="text-danger"> · didn't render</span>}
           </span>
@@ -293,7 +293,7 @@ function ClipWatch({
             <div className="text-center">
               {rendering && <span className="mx-auto block size-8 rounded-full border-2 border-white/30 border-t-white motion-safe:animate-spin" />}
               <p className="mt-3 text-sm font-medium">{clip.status === "failed" ? "Didn't render" : "Rendering the clip…"}</p>
-              {rendering && <p className="mt-1 text-xs text-white/70">Usually under a minute</p>}
+              {rendering && <p className="mt-1 text-xs text-white/70">{clip.endSeconds - clip.startSeconds > 75 ? "Usually a few minutes" : "Usually under a minute"}</p>}
             </div>
           </Cover>
         )}
@@ -307,7 +307,7 @@ function ClipWatch({
       <div className="min-w-0 space-y-5">
         <div>
           <p className="font-mono text-xs text-faint">
-            Clip {String(index + 1).padStart(2, "0")} · {clipSeconds(clip)} s · {formatTimestamp(clip.startSeconds)} to {formatTimestamp(clip.endSeconds)} in the edit
+            Clip {String(index + 1).padStart(2, "0")} · {clipLength(clip)} · {formatTimestamp(clip.startSeconds)} to {formatTimestamp(clip.endSeconds)} in the edit
           </p>
           <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-balance">{clip.title}</h2>
           {clip.reason && <p className="mt-2 text-sm text-muted text-pretty">{clip.reason}</p>}

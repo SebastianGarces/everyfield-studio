@@ -64,8 +64,9 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   signed-in subscription; `ANTHROPIC_API_KEY` is never passed to it) twice. `STUDIO_AI=off` turns it off; without the
   CLI, the rule picker chooses and titles come from the sermon. `bun test` never runs the real CLI unless
   `STUDIO_AI=claude`.
-  - **Clip judge:** reads the transcript and chooses the 3–5 clips, with a one-line reason each. Code checks every clip
-    (30–60 s, whole sentences, no overlap, no swear words) and asks once more with the problems; if it still fails,
+  - **Clip judge:** reads the transcript and chooses the 3–5 clips by complete idea (setup and payoff), not by length,
+    with a one-line reason each. Code moves each clip's ends onto whole sentences, checks it (30 s to 3:00, the most
+    YouTube Shorts and Instagram Reels take; no overlap, no swear words) and asks once more with the problems; if it still fails,
     times out or the CLI is missing, the rule picker chooses and the step says "AI judge unavailable".
   - **Publishing copy:** a YouTube title (60 characters or fewer) and description (summary, scripture cited, chapters,
     church name) that prefill the YouTube form, and a title and social caption with hashtags for each clip. All of it

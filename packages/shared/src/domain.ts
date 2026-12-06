@@ -147,15 +147,26 @@ export type YouTubeConnectProblem = z.infer<typeof YouTubeConnectProblem>;
 export const CLIP_FRAMINGS = ["crop", "fit"] as const;
 export type ClipFraming = (typeof CLIP_FRAMINGS)[number];
 
-/** Clip rules (spec criterion 7). */
+/**
+ * Clip rules (spec criterion 7). The hard cap is the platforms' own: YouTube counts a square or vertical video of
+ * up to 3 minutes as a Short (uploads after Oct 15, 2024, API uploads included), and Instagram recommends Reels
+ * of up to 3 minutes to people who don't follow the church. Within that, a clip is as long as its idea:
+ * `typicalMinSeconds`–`typicalMaxSeconds` is a soft target for ranking, never a reason to cut a thought short.
+ */
 export const CLIP_RULES = {
   minSeconds: 30,
-  maxSeconds: 60,
-  /** The length a clip aims for when several would fit. */
-  idealSeconds: 45,
+  maxSeconds: 180,
+  typicalMinSeconds: 30,
+  typicalMaxSeconds: 90,
   minCount: 3,
   maxCount: 5,
 } as const;
+
+/** "45 s", "1:12", "3:00": a clip length as the pastor reads it. */
+export function formatClipLength(seconds: number): string {
+  const s = Math.round(seconds);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
 
 export const STEP_STATUSES = ["pending", "running", "done", "skipped", "failed"] as const;
 export const StepStatus = z.enum(STEP_STATUSES);

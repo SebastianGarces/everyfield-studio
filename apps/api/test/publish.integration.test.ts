@@ -337,7 +337,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
         expect(file.video).toMatchObject({ width: 1080, height: 1920 });
         expect(file.hasAudio).toBe(true);
         expect(file.durationSeconds).toBeGreaterThanOrEqual(29.5);
-        expect(file.durationSeconds).toBeLessThanOrEqual(60.5);
+        expect(file.durationSeconds).toBeLessThanOrEqual(180.5);
       }
       // Captions are burned in: mid-caption, the caption strip has white letter pixels (testsrc has none there).
       const first = clips[0]!;
