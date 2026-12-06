@@ -4,7 +4,12 @@
  * (spec: google-oauth-production.md, "What the public pages must contain"), whatever the final wording is.
  */
 import { describe, expect, test } from "bun:test";
-import { renderSite } from "./prerender.tsx";
+import { copy } from "@studio/public-pages/copy";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { buildSite, renderSite } from "./prerender.tsx";
 
 const site = renderSite({ cssHref: "/assets/site.css" });
 const text = (html: string) =>
@@ -45,7 +50,9 @@ describe("AC:PUB-1 the three public pages are static and need no sign-in", () =>
     expect(hrefs(html).some((h) => /^https?:\/\/www\.google\.com\/policies\/privacy\/?$/.test(h!))).toBe(true);
     expect(hrefs(html)).toContain("https://security.google.com/settings/security/permissions");
     // Removing access in Google: Studio deletes what it holds from YouTube when it finds out.
-    expect(t).toMatch(/Google refuses the connection, and Studio then deletes the YouTube tokens and the channel name and ID it holds/);
+    expect(t).toMatch(/Google refuses the connection, and Studio then deletes the YouTube tokens, the connected email address, and the channel name and ID it holds/);
+    // Disconnect and a revoke both delete the whole connection row, the Google email included (connections.ts, connect-problem.ts).
+    expect(t).toMatch(/If you click Disconnect, Studio deletes the YouTube tokens, the connected email address, and the channel name and ID it holds, right away/);
     // As the code does it (#17, #23): the next use of Studio notices removed access; Delete church removes the rows
     // first and only then asks Google.
     expect(t).toMatch(/finds out the next time it is used on that computer/);
@@ -78,4 +85,43 @@ test("AC:PUB-5 Google's return page hands the code and state to the editor on th
   const html = renderSite({ cssHref: "/a.css", editorOrigin: "http://localhost:3000" })["youtube/callback.html"]!;
   expect(html).toContain('location.replace("http://localhost:3000/api/youtube/callback" + location.search)');
   expect(html).toContain('name="referrer" content="no-referrer"');
+});
+
+describe("AC:PUB-DRAFT-GUARD (#18) the site build refuses draft copy", () => {
+  /** A dist/ as `vite build` leaves it: just the manifest naming the stylesheet. */
+  const viteOutput = async () => {
+    const dir = await mkdtemp(join(tmpdir(), "site-dist-"));
+    await Bun.write(join(dir, ".vite/manifest.json"), JSON.stringify({ "src/styles.css": { file: "assets/site.css" } }));
+    return { dir, url: pathToFileURL(`${dir}/`) };
+  };
+
+  test("an open question or a DRAFT header fails the build, names the pages, and writes no page", async () => {
+    const { dir, url } = await viteOutput();
+    try {
+      const draft = {
+        ...copy,
+        privacy: copy.privacy.replace("## Contact", "## Contact\n\n[CONFIRM: which inbox answers privacy questions?]"),
+        terms: `<!-- DRAFT for review -->\n${copy.terms}`,
+      };
+      const built = buildSite(url, { copy: draft });
+      await expect(built).rejects.toThrow("The public pages still have draft copy");
+      const message = await built.catch((e: Error) => e.message);
+      expect(message).toContain("privacy.html: an open question ([CONFIRM: …]) is still in the copy");
+      expect(message).toContain('terms.html: the copy is marked DRAFT (the "Draft wording" note shows)');
+      expect(message).not.toContain("index.html");
+      expect((await readdir(dir)).filter((f) => f.endsWith(".html"))).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the final copy builds", async () => {
+    const { dir, url } = await viteOutput();
+    try {
+      expect(await buildSite(url)).toEqual(["index.html", "privacy.html", "terms.html", "404.html", "youtube/callback.html"]);
+      expect((await readdir(dir)).sort()).toEqual(["404.html", "index.html", "privacy.html", "terms.html", "youtube"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

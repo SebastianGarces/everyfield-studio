@@ -86,14 +86,38 @@ export function renderSite({ cssHref, editorOrigin = "http://localhost:3000", co
   };
 }
 
-if (import.meta.main) {
-  const dist = new URL("./dist/", import.meta.url);
+/**
+ * Why these pages can't go live: copy that is still a draft (#18). Checked on the rendered pages, so it catches what a
+ * visitor would see: an open question (`[CONFIRM: …]`, or any other highlighted `[placeholder]`) or the "Draft
+ * wording" note a `<!-- DRAFT` header turns on. Empty when the copy is final.
+ */
+export function draftProblems(files: Record<string, string>): string[] {
+  const problems: string[] = [];
+  for (const [path, html] of Object.entries(files)) {
+    if (html.includes("[CONFIRM:")) problems.push(`${path}: an open question ([CONFIRM: …]) is still in the copy`);
+    else if (html.includes("data-placeholder")) problems.push(`${path}: a [placeholder] is still in the copy`);
+    if (html.includes('data-testid="draft-note"')) problems.push(`${path}: the copy is marked DRAFT (the "Draft wording" note shows)`);
+  }
+  return problems;
+}
+
+/** Render the site into `dist` (after `vite build`). Refuses, writing nothing, while any copy is a draft. */
+export async function buildSite(dist: URL, options: { editorOrigin?: string; copy?: Copy } = {}): Promise<string[]> {
   const manifest = (await Bun.file(new URL(".vite/manifest.json", dist)).json()) as Record<string, { file: string }>;
   const css = manifest["src/styles.css"]?.file;
   if (!css) throw new Error("dist/.vite/manifest.json has no src/styles.css: run `vite build` first");
-  const files = renderSite({ cssHref: `/${css}`, editorOrigin: process.env.STUDIO_EDITOR_ORIGIN || undefined });
+  const files = renderSite({ cssHref: `/${css}`, ...options });
+  const problems = draftProblems(files);
+  if (problems.length) {
+    throw new Error(`The public pages still have draft copy; finish packages/public-pages/copy/*.md before building the site:\n- ${problems.join("\n- ")}`);
+  }
   for (const [path, html] of Object.entries(files)) await Bun.write(new URL(path, dist), html);
   // Vite's manifest is a build detail, not part of the site.
   await rm(new URL(".vite", dist), { recursive: true, force: true });
-  console.log(`site: wrote ${Object.keys(files).join(", ")} to dist/`);
+  return Object.keys(files);
+}
+
+if (import.meta.main) {
+  const written = await buildSite(new URL("./dist/", import.meta.url), { editorOrigin: process.env.STUDIO_EDITOR_ORIGIN || undefined });
+  console.log(`site: wrote ${written.join(", ")} to dist/`);
 }
