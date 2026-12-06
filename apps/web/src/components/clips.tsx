@@ -293,7 +293,7 @@ function ClipWatch({
             <div className="text-center">
               {rendering && <span className="mx-auto block size-8 rounded-full border-2 border-white/30 border-t-white motion-safe:animate-spin" />}
               <p className="mt-3 text-sm font-medium">{clip.status === "failed" ? "Didn't render" : "Rendering the clip…"}</p>
-              {rendering && <p className="mt-1 text-xs text-white/70">Usually under a minute</p>}
+              {rendering && <p className="mt-1 text-xs text-white/70">{clip.endSeconds - clip.startSeconds > 75 ? "Usually a few minutes" : "Usually under a minute"}</p>}
             </div>
           </Cover>
         )}
