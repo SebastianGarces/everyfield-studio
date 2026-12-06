@@ -5,7 +5,8 @@ import { type AudioAnalysis, analyzeLevels, decodeLevels, encodeLevels, readWavL
 import type { Boundaries } from "../../edit/boundaries.ts";
 import { dbUsageSink, metered } from "../../ai/metered.ts";
 import { findSermon } from "../../edit/find-sermon.ts";
-import { planEdit, readPauses } from "../../edit/plan.ts";
+import { type CachedDecision, reviewPauses } from "../../edit/pause-review.ts";
+import { type Pause, planEdit, readPauses } from "../../edit/plan.ts";
 import { pickStart } from "../../edit/start-pick.ts";
 import { localTranscriber, type TranscriptSegment } from "../../edit/transcriber.ts";
 import {
@@ -155,8 +156,8 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
     );
   }
 
-  // 4: pauses, measured against the sermon's own levels (not the band's), and read against its words so a sip of
-  // water is not speech and a pause for prayer is kept.
+  // 4: pauses, measured against the sermon's own levels (not the band's), read against its words so a sip of water
+  // is not speech, then decided one by one by the model (keep, shorten or cut) with the words around each.
   await step("trim_pauses", "running");
   const levelsFile = storage.file(levelsKey);
   const silences = (await levelsFile.exists())
@@ -169,14 +170,35 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
     range: boundaries,
     progress: (detail) => step("trim_pauses", "running", detail),
   });
-  const { pauses, noisesJoined } = readPauses(silences, words);
-  const plan = planEdit(pauses, boundaries.startSeconds, boundaries.endSeconds);
+  const read = readPauses(silences, words);
+  const noisesJoined = read.noisesJoined;
+  // Which of them to keep, shorten or cut, read by the model with the words around each; the rules decide without it.
+  const decisionsKey = key("work/pause-decisions.json");
+  const cached = (await storage.exists(decisionsKey)) ? ((await storage.file(decisionsKey).json()) as CachedDecision[]) : [];
+  const backend = words ? await ctx.ai() : null;
+  const model = backend ? metered(backend, dbUsageSink(db), { sermonId: sermon.id }) : null;
+  if (model) await step("trim_pauses", "running", `Reading the pauses with ${model.name}`);
+  const review = await reviewPauses(read.pauses, words, boundaries, model, {
+    timeline: analysis.timeline,
+    cached,
+    signal,
+    onError: (err) => log("pause review failed; the rules decide those pauses", { error: err instanceof Error ? err.message : String(err) }),
+  });
+  if (review.decided.length) await storage.write(decisionsKey, JSON.stringify(review.decided));
+  const plan = planEdit(review.pauses, boundaries.startSeconds, boundaries.endSeconds);
+  const ai = review.pauses.filter((p) => p.decision?.by === "ai");
+  const count = (a: string) => ai.filter((p) => p.decision!.action === a).length;
+  const why = (p: Pause) => p.decision!.reason.replace(/\.$/, "");
   await step(
     "trim_pauses",
     "done",
     [
       `${plan.pausesShortened} pauses shortened, ${plan.removedSeconds.toFixed(1)} s removed`,
-      ...plan.pausesKept.map((p) => `kept the ${Math.round(p.endSeconds - p.startSeconds)} s pause at ${fmt(p.startSeconds)} after "${p.heldFor!.slice(0, 60)}"`),
+      review.by === "ai" ? `${review.note}: ${count("keep")} kept, ${count("shorten")} shortened, ${count("cut")} cut` : review.note,
+      ...plan.pausesKept.map((p) => `kept the ${Math.round(p.endSeconds - p.startSeconds)} s pause at ${fmt(p.startSeconds)}: ${p.decision ? why(p) : `after "${p.heldFor?.slice(0, 60)}"`}`),
+      ...ai
+        .filter((p) => p.decision!.action === "shorten")
+        .map((p) => `left ${p.decision!.keepSeconds!.toFixed(1)} s of the ${Math.round(p.endSeconds - p.startSeconds)} s pause at ${fmt(p.startSeconds)}: ${why(p)}`),
       ...(noisesJoined ? [`${noisesJoined} short ${noisesJoined === 1 ? "sound" : "sounds"} with no words in ${noisesJoined === 1 ? "it" : "them"} cut with the pause around ${noisesJoined === 1 ? "it" : "them"}`] : []),
       ...(words ? [] : ["no transcript, so every sound counts as speech"]),
     ].join("; "),
