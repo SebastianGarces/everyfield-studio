@@ -1,6 +1,6 @@
 {
-  "id": "959d75c8-5648-466c-bfd7-3e60dc784942",
-  "prevId": "4611f5ba-a307-4011-b33c-3eed4b8c342f",
+  "id": "58608d9f-3ad9-49c0-8e4d-1f563787c983",
+  "prevId": "e108b766-49cb-4979-ae9f-463c148349b5",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1276,14 +1276,14 @@
           "primaryKey": false,
           "notNull": false
         },
-        "refresh_token": {
-          "name": "refresh_token",
+        "refresh_token_sealed": {
+          "name": "refresh_token_sealed",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "access_token": {
-          "name": "access_token",
+        "access_token_sealed": {
+          "name": "access_token_sealed",
           "type": "text",
           "primaryKey": false,
           "notNull": false

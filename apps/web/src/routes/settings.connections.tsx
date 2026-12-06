@@ -184,7 +184,7 @@ function YouTubeRow({ data, notice }: { data: ConnectionsResponse; notice?: stri
       detail="Post sermons and clips to the church's channel. Sign in with the church's YouTube account once."
       state={
         <>
-          <Pill tone="muted" testId="youtube-state">Not connected</Pill>
+          <Pill tone="muted" testId="youtube-state">{problem === "revoked" ? "Needs reconnecting" : "Not connected"}</Pill>
           {!problem && <ConnectYouTubeButton churchId={data.churchId} returnTo={PATH} />}
         </>
       }
@@ -192,7 +192,7 @@ function YouTubeRow({ data, notice }: { data: ConnectionsResponse; notice?: stri
       {problem && (
         <div role="alert" className="note-danger flex flex-wrap items-center justify-between gap-3" data-testid="youtube-problem">
           <p className="min-w-0 flex-1 basis-60">{CONNECT_PROBLEM_TEXT[problem]}</p>
-          <ConnectYouTubeButton churchId={data.churchId} returnTo={PATH} label="Try again" />
+          <ConnectYouTubeButton churchId={data.churchId} returnTo={PATH} label={problem === "revoked" ? "Reconnect YouTube" : "Try again"} />
         </div>
       )}
     </Row>

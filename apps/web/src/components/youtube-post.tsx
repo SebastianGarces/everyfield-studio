@@ -1,5 +1,5 @@
 import { needsPublicPostConfirm, type PostedVideo, publicPostConfirmLine, type YouTubeAccount, YOUTUBE_VISIBILITIES, type YouTubeVisibility } from "@studio/shared";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 const LABEL: Record<YouTubeVisibility, { name: string; who: string }> = {
   private: { name: "Private", who: "Only you" },
@@ -26,14 +26,38 @@ export interface YouTubeChoice {
   problem: string | null;
 }
 
+/** The choice as of `now`: a Publish on time that was fine when picked becomes a problem once it is too soon. */
+export function youTubeChoice(f: { visibility: YouTubeVisibility; scheduled: boolean; when: string }, now: number): YouTubeChoice {
+  const at = f.scheduled && f.when ? new Date(f.when) : null;
+  const problem = !f.scheduled
+    ? null
+    : !at || Number.isNaN(at.getTime())
+      ? "Pick a date and time to publish on."
+      : at.getTime() - now < MIN_LEAD_MS
+        ? "Pick a time at least 5 minutes from now."
+        : null;
+  return { visibility: f.visibility, publishAt: f.scheduled && at && !problem ? at.toISOString() : null, problem };
+}
+
+/** When a fine Publish on time becomes too soon (epoch ms), or null when waiting changes nothing. */
+export function turnsTooSoonAt(choice: YouTubeChoice): number | null {
+  return choice.publishAt ? new Date(choice.publishAt).getTime() - MIN_LEAD_MS : null;
+}
+
 /** Who can see the post (Private by default) and an optional Publish on time. */
 export function useYouTubeChoice() {
   const [visibility, setVisibility] = useState<YouTubeVisibility>("private");
   const [scheduled, setScheduled] = useState(false);
   const [when, setWhen] = useState("");
-  const at = scheduled && when ? new Date(when) : null;
-  const problem = !scheduled ? null : !at || Number.isNaN(at.getTime()) ? "Pick a date and time to publish on." : at.getTime() - Date.now() < MIN_LEAD_MS ? "Pick a time at least 5 minutes from now." : null;
-  const choice: YouTubeChoice = { visibility, publishAt: scheduled && at && !problem ? at.toISOString() : null, problem };
+  const [, recheck] = useState(0);
+  const choice = youTubeChoice({ visibility, scheduled, when }, Date.now());
+  // A page left open: look again the moment the time gets too soon, so Post turns off before the API would refuse.
+  const deadline = turnsTooSoonAt(choice);
+  useEffect(() => {
+    if (deadline == null) return;
+    const t = setTimeout(() => recheck((n) => n + 1), Math.min(Math.max(0, deadline - Date.now()) + 50, 2 ** 31 - 1));
+    return () => clearTimeout(t);
+  }, [deadline]);
   return { choice, visibility, setVisibility, scheduled, setScheduled, when, setWhen };
 }
 

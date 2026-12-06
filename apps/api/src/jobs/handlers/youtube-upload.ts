@@ -1,3 +1,4 @@
+import { forgetRevokedConnection } from "../../youtube/connect-problem.ts";
 import { clips, type Db, sermons, youtubeConnections } from "@studio/db";
 import type { YouTubeVisibility } from "@studio/shared";
 import { eq } from "drizzle-orm";
@@ -28,7 +29,10 @@ export interface YouTubeUploadPayload {
   /** Absent on jobs queued before visibility existed: those were Private. */
   visibility?: YouTubeVisibility;
   publishAt?: string | null;
-  /** The custom thumbnail chosen when Post was clicked (sermon only), or null. */
+  /**
+   * The custom thumbnail chosen when Post was clicked (sermon only), or null. Kept for the record: the job sends
+   * the sermon's thumbnail as it is when the video is up, so a pick made after Post counts.
+   */
   thumbnailKey?: string | null;
 }
 
@@ -71,10 +75,8 @@ export async function accessToken(db: Db, api: YouTubeApi, churchId: string, opt
     t = await refreshAccessToken(api, refreshToken, opts.signal);
   } catch (err) {
     // Google no longer accepts the connection: access was removed in the Google account, or it expired. Delete what
-    // we keep from Google (tokens, channel id and name) now; the page then offers Connect YouTube again.
-    if (err instanceof GoogleError && err.reason === "invalid_grant") {
-      await db.delete(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
-    }
+    // we keep from Google now; the pages then say to reconnect.
+    if (err instanceof GoogleError && err.reason === "invalid_grant") await forgetRevokedConnection(db, churchId);
     throw err;
   }
   await db
@@ -134,8 +136,8 @@ const upload: JobKindHandler["run"] = async (job, ctx) => {
   if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
   if (sermon.youtubeVideoId && sermon.youtubeEditRevision === payload.editRevision && !sermon.youtubeUploadUri) {
     // A retry after a crash between the video and its thumbnail finishes the thumbnail, once.
-    const pending = payload.thumbnailKey && !sermon.youtubeThumbnailSetAt && !sermon.youtubeThumbnailError;
-    const thumbnail = pending ? await applyThumbnail(ctx, youtube, sermon.churchId, sermon.id, sermon.youtubeVideoId, payload.thumbnailKey!) : null;
+    const pending = sermon.youtubeThumbnailKey && !sermon.youtubeThumbnailSetAt && !sermon.youtubeThumbnailError;
+    const thumbnail = pending ? await applyThumbnail(ctx, youtube, sermon.churchId, sermon.id, sermon.youtubeVideoId) : null;
     return { videoId: sermon.youtubeVideoId, reused: true, thumbnail };
   }
   if (sermon.editRevision !== payload.editRevision || !sermon.masterStorageKey || sermon.status !== "ready") {
@@ -158,15 +160,17 @@ const upload: JobKindHandler["run"] = async (job, ctx) => {
     .set({ youtubeVideoId: videoId, youtubeEditRevision: payload.editRevision, ...saved, ...postedTo(channel), youtubeUploadUri: null })
     .where(eq(sermons.id, sermon.id));
   await ctx.step("upload", "done", doneDetail(meta));
-  const thumbnail = payload.thumbnailKey ? await applyThumbnail(ctx, youtube, sermon.churchId, sermon.id, videoId, payload.thumbnailKey) : null;
-  if (!payload.thumbnailKey) await ctx.step("thumbnail", "skipped", "YouTube picks one");
+  // The thumbnail as it is now, not as it was at the click: the pastor may have picked another frame, uploaded an
+  // image or removed it while the video went up, and the file it replaced is deleted.
+  const thumbnail = await applyThumbnail(ctx, youtube, sermon.churchId, sermon.id, videoId);
   return { videoId, bytes: file.size, thumbnail };
 };
 
 const NOT_SET_UP = "YouTube is not set up on this computer (YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET).";
 
 /**
- * Set the sermon video's custom thumbnail and record the outcome on the sermon. Never throws for a Google refusal:
+ * Set the sermon video's custom thumbnail, the one the sermon has now, and record the outcome on the sermon; with
+ * none chosen, YouTube picks one and null is returned. Never throws for a Google refusal:
  * the video is already published, so a thumbnail YouTube won't take (an unverified channel, most often) is a note
  * with its reason, not a failed post. A worker shutdown still aborts it.
  */
@@ -176,13 +180,23 @@ export async function applyThumbnail(
   churchId: string,
   sermonId: string,
   videoId: string,
-  key: string,
-): Promise<{ applied: boolean; error: string | null }> {
+): Promise<{ applied: boolean; error: string | null } | null> {
   const { db, storage, signal } = ctx;
+  const current = async () => (await db.select({ key: sermons.youtubeThumbnailKey }).from(sermons).where(eq(sermons.id, sermonId)))[0]?.key ?? null;
+  let key = await current();
+  if (!key) {
+    await ctx.step?.("thumbnail", "skipped", "YouTube picks one");
+    return null;
+  }
   await ctx.step?.("thumbnail", "running", null);
   let error: string | null = null;
   try {
-    const file = storage.file(key);
+    let file = storage.file(key);
+    if (!(await file.exists())) {
+      // Replaced between the read and now: the new pick's file is the one to send.
+      key = (await current()) ?? key;
+      file = storage.file(key);
+    }
     if (!(await file.exists())) throw new Error("thumbnail file is gone");
     const contentType = key.endsWith(".png") ? "image/png" : "image/jpeg";
     try {

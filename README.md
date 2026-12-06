@@ -103,6 +103,20 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   (`church_settings.youtube_connect_problem`) and shown with Try again until a connect succeeds or he disconnects.
   Disconnect deletes the tokens and asks Google to revoke them. Each post is Private, Unlisted or Public (Private by
   default), or scheduled with Publish on (`status.publishAt`: it goes up Private and YouTube makes it public then).
+- **YouTube tokens are encrypted** (AES-256-GCM) with a key Studio makes on first run in
+  `~/.config/everyfield-studio/token.key` (readable only by you; `STUDIO_TOKEN_KEY_FILE` moves it). **Back up the key
+  file together with the database.** A database restored without its key keeps the connection but can't open its
+  tokens, so YouTube has to be connected again. Keep both copies outside the repository:
+
+  ```sh
+  mkdir -p ~/studio-backups && chmod 700 ~/studio-backups && cd ~/studio-backups
+  docker compose -f ~/dev/everyfield-studio/docker-compose.yml exec -T postgres pg_dump -U studio studio > studio-$(date +%F).sql
+  cp ~/.config/everyfield-studio/token.key token-$(date +%F).key && chmod 600 studio-*.sql token-*.key
+  ```
+
+  A build from before the encryption (#22) started against an encrypted database can't read the token columns
+  (`*_sealed` since migration 0010): its YouTube actions fail, and the connection stays. Give other checkouts their
+  own database anyway (`verify` skill).
 - **Build on the machine that runs it.** `bun run build` copies the native caption renderer (`@resvg/resvg-js`) for
   the build machine's platform only (darwin-arm64 on an Apple Silicon Mac). A `dist/` built there fails at import on
   an Intel Mac or Linux; run `bun install && bun run build` on the target machine instead of copying `dist/`.

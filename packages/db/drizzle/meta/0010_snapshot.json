@@ -1,5 +1,5 @@
 {
-  "id": "4611f5ba-a307-4011-b33c-3eed4b8c342f",
+  "id": "e108b766-49cb-4979-ae9f-463c148349b5",
   "prevId": "8ffcd9b0-c961-4836-a02c-447eeacc2827",
   "version": "7",
   "dialect": "postgresql",
@@ -1252,14 +1252,14 @@
           "primaryKey": false,
           "notNull": false
         },
-        "refresh_token": {
-          "name": "refresh_token",
+        "refresh_token_sealed": {
+          "name": "refresh_token_sealed",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "access_token": {
-          "name": "access_token",
+        "access_token_sealed": {
+          "name": "access_token_sealed",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -1273,12 +1273,6 @@
         "scope": {
           "name": "scope",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "public_post_confirmed_at": {
-          "name": "public_post_confirmed_at",
-          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

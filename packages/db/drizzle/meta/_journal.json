@@ -75,15 +75,15 @@
     {
       "idx": 10,
       "version": "7",
-      "when": 1796529775682,
-      "tag": "0010_connection_public_confirm",
+      "when": 1796507902720,
+      "tag": "0010_sealed_token_columns",
       "breakpoints": true
     },
     {
       "idx": 11,
       "version": "7",
-      "when": 1796532637070,
-      "tag": "0011_posted_video_channel",
+      "when": 1796532902658,
+      "tag": "0011_first_post_channel",
       "breakpoints": true
     }
   ]

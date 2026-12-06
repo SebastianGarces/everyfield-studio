@@ -2,6 +2,7 @@ import { churches, churchSettings, type Db, youtubeConnections } from "@studio/d
 import { type ConnectionsResponse, type YouTubeAccount, type YouTubeConnectProblem, youtubeChannelUrl } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { error, json } from "../http.ts";
+import { setConnectProblem } from "../youtube/connect-problem.ts";
 import { authorizeUrl, exchangeCode, revokeToken, signState, verifyState, type YouTubeApi } from "../youtube/google.ts";
 import { feedUrl } from "./podcast.ts";
 
@@ -62,19 +63,13 @@ export function isLocalAddress(baseUrl: string): boolean {
   }
 }
 
-/** Record why a connect attempt failed (or clear it with null), creating the settings row if needed. */
-async function setProblem(db: Db, churchId: string, problem: YouTubeConnectProblem | null): Promise<void> {
-  const values = { youtubeConnectProblem: problem, youtubeConnectProblemAt: problem ? new Date() : null };
-  await db.insert(churchSettings).values({ churchId, ...values }).onConflictDoUpdate({ target: churchSettings.churchId, set: values });
-}
-
 /**
  * `DELETE /api/churches/:id/youtube`: Disconnect. Google is asked to forget the tokens (best effort), and the local
  * copy is deleted either way. Disconnecting twice is fine.
  */
 export async function disconnectYouTube(deps: ConnectionsDeps, churchId: string): Promise<Response> {
   const [gone] = await deps.db.delete(youtubeConnections).where(eq(youtubeConnections.churchId, churchId)).returning();
-  await setProblem(deps.db, churchId, null);
+  await setConnectProblem(deps.db, churchId, null);
   if (gone && deps.youtube) {
     let token: string | null = null;
     try {
@@ -112,7 +107,7 @@ export async function youtubeCallback(deps: ConnectionsDeps, url: URL): Promise<
   // A link older than 15 minutes, or changed: we can't trust which church it was for, so nothing is recorded.
   if (!state) return back(CONNECTIONS_PATH, { youtube: "expired" });
   const fail = async (problem: YouTubeConnectProblem) => {
-    await setProblem(deps.db, state.churchId, problem);
+    await setConnectProblem(deps.db, state.churchId, problem);
     return back(state.returnTo, { youtube: problem });
   };
   const denied = url.searchParams.get("error");
@@ -136,7 +131,7 @@ export async function youtubeCallback(deps: ConnectionsDeps, url: URL): Promise<
       publicPostConfirmedAt: null,
     };
     await deps.db.insert(youtubeConnections).values({ churchId: state.churchId, ...values }).onConflictDoUpdate({ target: youtubeConnections.churchId, set: values });
-    await setProblem(deps.db, state.churchId, null);
+    await setConnectProblem(deps.db, state.churchId, null);
     return back(state.returnTo, { youtube: "connected" });
   } catch (err) {
     console.error("youtube callback", err);

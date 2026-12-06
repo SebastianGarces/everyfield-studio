@@ -10,7 +10,7 @@ import { createTestDatabase } from "@studio/db/testing";
 import type { AiUsageSummary, ChurchDetail, ClipSummary, ConnectionsResponse, DeleteChurchResult, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
 import { eq, inArray } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
-import { access, mkdtemp, readdir, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
@@ -240,6 +240,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
   const app = createApp({ db, storage, publicBaseUrl: BASE, version: "test", youtube: google.api, podcastOwnerEmail: "media@example.org", transcriber });
   const call = (path: string, init?: RequestInit) => app(new Request(`${BASE}${path}`, init));
   const send = (method: string, path: string, body: unknown) => call(path, { method, body: JSON.stringify(body) });
+  const exists = (key: string) => access(storage.pathFor(key)).then(() => true, () => false);
   const detail = async (id: string) => (await (await call(`/api/sermons/${id}`)).json()) as SermonDetail;
   const work = async () => {
     let n = 0;
@@ -435,13 +436,28 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(await refused(await putThumb(await image("480x270", "jpg"), "image/jpeg"))).toEqual([422, "The image is 480×270. YouTube needs at least 640 px wide; 1280×720 is best."]);
       expect(await refused(await putThumb(new Blob([new Uint8Array(2 * 1024 * 1024 + 1)]), "image/png"))).toEqual([413, "The image is over 2 MB. YouTube takes thumbnails up to 2 MB."]);
       expect(await refused(await putThumb(new Blob([new Uint8Array(10)]), "image/gif"))).toEqual([415, "Use a JPG or PNG image."]);
+      // AC:THUMB-CAP (#16) A body with no content-length is read only up to the cap: 3 MB that never ends is refused
+      // at 2 MB, not waited on and held in memory until it ends.
+      let sent = 0;
+      const endless = new ReadableStream<Uint8Array>({
+        async pull(c) {
+          if (sent >= 3 * 1024 * 1024) return new Promise<void>(() => {}); // stays open, never ends
+          c.enqueue(new Uint8Array(64 * 1024));
+          sent += 64 * 1024;
+        },
+      });
+      const capped = await Promise.race([
+        call(`/api/sermons/${id}/thumbnail`, { method: "PUT", body: endless, headers: { "content-type": "image/png" } }),
+        Bun.sleep(10_000).then(() => Response.json({ error: "still reading after 10 s" }, { status: 504 })),
+      ]);
+      expect(await refused(capped)).toEqual([413, "The image is over 2 MB. YouTube takes thumbnails up to 2 MB."]);
       const uploaded = await putThumb(await image("1280x720", "png"), "image/png");
       expect(uploaded.status).toBe(200);
       expect(((await uploaded.json()) as { thumbnail: { frameSeconds: number | null } }).thumbnail.frameSeconds).toBeNull();
       const framed = await send("POST", `/api/sermons/${id}/thumbnail/frame`, { editRevision: d.editRevision, atSeconds: 20 });
       const frame = ((await framed.json()) as { thumbnail: { url: string; frameSeconds: number } }).thumbnail;
       expect(frame.frameSeconds).toBe(20);
-      const framePath = storage.pathFor(decodeURIComponent(frame.url.slice("/media/".length)));
+      let framePath = storage.pathFor(decodeURIComponent(frame.url.slice("/media/".length)));
       expect((await probe(framePath)).video).toMatchObject({ width: 1280, height: 720 });
       expect(Bun.file(framePath).size).toBeLessThan(2 * 1024 * 1024);
       expect(((await detail(id)).publishing.youtube.thumbnail)).toEqual(frame); // the upload it replaced is gone
@@ -452,6 +468,11 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const pub = { editRevision: d.editRevision, title: "Who is Like the Lord? <Micah 7>", description: "Micah 7" };
       expect((await send("POST", `/api/sermons/${id}/youtube`, pub)).status).toBe(202);
       expect((await send("POST", `/api/sermons/${id}/youtube`, pub)).status).toBe(200); // double click: same job
+      // AC:THUMB-LATE (#14) Another frame picked after Post, before the job runs: the job sends that one, though the
+      // file chosen at the click is deleted.
+      const later = ((await (await send("POST", `/api/sermons/${id}/thumbnail/frame`, { editRevision: d.editRevision, atSeconds: 25 })).json()) as { thumbnail: { url: string } }).thumbnail;
+      expect(await Bun.file(framePath).exists()).toBe(false); // the click's file is gone
+      framePath = storage.pathFor(decodeURIComponent(later.url.slice("/media/".length)));
       await work();
       d = await detail(id);
       expect(d.publishing.youtube.video).toEqual({ id: "vid-123", url: "https://www.youtube.com/watch?v=vid-123", title: "Who is Like the Lord? Micah 7", visibility: "private", publishAt: null, channel: { title: "Vertical Church (test)", url: "https://www.youtube.com/channel/UC-vertical-test" } });
@@ -599,7 +620,6 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
   test(
     "AC:DELETE-SERMON-1 AC:DELETE-SERMON-2 AC:DELETE-CHURCH-1 AC:DELETE-CHURCH-2 delete a sermon, then the church: rows and files gone, Google access revoked, YouTube videos left alone",
     async () => {
-      const exists = (key: string) => access(storage.pathFor(key)).then(() => true, () => false);
       const upload = async (path: string) => {
         const uploadId = crypto.randomUUID();
         expect((await call(`/api/uploads/${uploadId}?name=${path.split("/").at(-1)}`, { method: "PUT", body: Bun.file(path) })).status).toBe(201);
@@ -708,6 +728,52 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
     expect((await res.json()) as DeleteChurchResult).toEqual({ youtube: "unreachable" });
     expect(await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, church!.id))).toEqual([]);
     expect(await db.select().from(churches).where(eq(churches.id, church!.id))).toEqual([]);
+  });
+
+  test("AC:DELETE-CHURCH-4 (#23) a delete that fails leaves the YouTube connection working: Google is asked only once the rows are gone", async () => {
+    const [church] = await db.insert(churches).values({ name: "Stuck Church", slug: "stuck-church" }).returning();
+    const churchId = church!.id;
+    await db.insert(youtubeConnections).values({ churchId, channelId: "UC-x", channelTitle: "x", refreshToken: google.api.vault.seal("rt-stuck", churchId, "refresh_token") });
+    const { sql } = await import("drizzle-orm");
+    await db.execute(sql`CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$`);
+    await db.execute(sql`CREATE TRIGGER refuse_delete BEFORE DELETE ON churches FOR EACH ROW WHEN (OLD.slug = 'stuck-church') EXECUTE FUNCTION refuse_delete()`);
+    const revokes = google.calls.filter((c) => c.path === "/revoke").length;
+    const del = () => send("DELETE", `/api/churches/${churchId}`, { confirmName: "Stuck Church" });
+    try {
+      expect((await del()).status).toBe(500);
+      expect(google.calls.filter((c) => c.path === "/revoke").length).toBe(revokes); // access not taken back
+      expect(await db.select({ id: youtubeConnections.churchId }).from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId))).toHaveLength(1);
+    } finally {
+      await db.execute(sql`DROP TRIGGER refuse_delete ON churches`);
+      await db.execute(sql`DROP FUNCTION refuse_delete`);
+    }
+    // Try again: deleted, then revoked.
+    expect((await (await del()).json()) as DeleteChurchResult).toEqual({ youtube: "revoked" });
+    expect(google.calls.filter((c) => c.path === "/revoke").map((c) => c.body).slice(revokes)).toEqual([{ token: "rt-stuck" }]);
+  });
+
+  test("AC:DELETE-CHURCH-5 (#23) delete church sweeps uploads no sermon points at; one other churches may still be using is kept", async () => {
+    const [church] = await db.insert(churches).values({ name: "Sweep Church", slug: "sweep-church" }).returning();
+    const [other] = await db.insert(churches).values({ name: "Other Church", slug: "other-church" }).returning();
+    const stage = async (ageMs: number) => {
+      const id = crypto.randomUUID();
+      await storage.write(`uploads/${id}/original.mp4`, "x");
+      const t = new Date(Date.now() - ageMs);
+      await utimes(storage.pathFor(`uploads/${id}/original.mp4`), t, t);
+      await utimes(storage.pathFor(`uploads/${id}`), t, t);
+      return id;
+    };
+    const abandoned = await stage(2 * 60 * 60_000); // an upload never made into a sermon, 2 hours old
+    const fresh = await stage(0); // maybe on its way to a sermon right now
+    const used = await stage(2 * 60 * 60_000); // the other church's sermon recording
+    await db.insert(sermons).values({ churchId: other!.id, title: "Kept", rawStorageKey: `uploads/${used}/original.mp4` });
+    expect((await send("DELETE", `/api/churches/${church!.id}`, { confirmName: "Sweep Church" })).status).toBe(200);
+    expect(await exists(`uploads/${abandoned}`)).toBe(false);
+    expect(await exists(`uploads/${fresh}`)).toBe(true);
+    expect(await exists(`uploads/${used}`)).toBe(true);
+    await db.delete(churches).where(eq(churches.id, other!.id));
+    await storage.removeTree(`uploads/${used}`);
+    await storage.removeTree(`uploads/${fresh}`);
   });
 
   test("AC:CONN-1 AC:CONN-2 AC:CONN-3 AC:CONN-4 AC:CONN-5 AC:CONN-7 Connections: not set up, not connected, cancelled and failed attempts, connected, disconnected", async () => {

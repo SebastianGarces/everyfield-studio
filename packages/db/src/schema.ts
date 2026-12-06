@@ -224,9 +224,13 @@ export const youtubeConnections = pgTable("youtube_connections", {
   /** The channel posts go to: unknown until the first upload, whose answer names it (Studio doesn't read channels). */
   channelId: text("channel_id"),
   channelTitle: text("channel_title"),
-  /** Both tokens are AES-256-GCM ciphertext (`v1:…`), never plain: seal and open them with `apps/api/src/youtube/token-vault.ts`. */
-  refreshToken: text("refresh_token").notNull(),
-  accessToken: text("access_token"),
+  /**
+   * Both tokens are AES-256-GCM ciphertext (`v1:…`), never plain: seal and open them with `apps/api/src/youtube/token-vault.ts`.
+   * The columns are named `*_sealed` so a build from before encryption, which selects `refresh_token`, fails to read
+   * them instead of sending the ciphertext to Google and deleting the connection on its invalid_grant (0010).
+   */
+  refreshToken: text("refresh_token_sealed").notNull(),
+  accessToken: text("access_token_sealed"),
   accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
   scope: text("scope"),
   /**
