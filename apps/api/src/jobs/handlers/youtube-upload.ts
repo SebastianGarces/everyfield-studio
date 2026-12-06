@@ -1,3 +1,4 @@
+import { forgetRevokedConnection } from "../../youtube/connect-problem.ts";
 import { clips, type Db, sermons, youtubeConnections } from "@studio/db";
 import type { YouTubeVisibility } from "@studio/shared";
 import { eq } from "drizzle-orm";
@@ -74,10 +75,8 @@ export async function accessToken(db: Db, api: YouTubeApi, churchId: string, opt
     t = await refreshAccessToken(api, refreshToken, opts.signal);
   } catch (err) {
     // Google no longer accepts the connection: access was removed in the Google account, or it expired. Delete what
-    // we keep from Google (tokens, channel id and name) now; the page then offers Connect YouTube again.
-    if (err instanceof GoogleError && err.reason === "invalid_grant") {
-      await db.delete(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));
-    }
+    // we keep from Google now; the pages then say to reconnect.
+    if (err instanceof GoogleError && err.reason === "invalid_grant") await forgetRevokedConnection(db, churchId);
     throw err;
   }
   await db
