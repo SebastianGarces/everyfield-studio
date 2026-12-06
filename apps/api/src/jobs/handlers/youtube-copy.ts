@@ -11,15 +11,17 @@ import { clipWords, wordsKey } from "./make-clips.ts";
 
 export interface YouTubeCopyPayload {
   editRevision: number;
+  /** The pastor clicked Write (or Rewrite) with AI: write even if this revision already has a suggestion. */
+  rewrite?: boolean;
 }
 
 export const youtubeCopyJobKey = (sermonId: string, revision: number) => `youtube_copy:${sermonId}:r${revision}`;
 
-const input = (sermonId: string, editRevision: number) => ({
+const input = (sermonId: string, editRevision: number, rewrite = false) => ({
   sermonId,
   kind: "youtube_copy" as const,
   idempotencyKey: youtubeCopyJobKey(sermonId, editRevision),
-  payload: { editRevision } satisfies YouTubeCopyPayload,
+  payload: { editRevision, ...(rewrite ? { rewrite } : {}) } satisfies YouTubeCopyPayload,
   maxAttempts: 2,
   steps: pendingSteps("youtube_copy"),
 });
@@ -28,15 +30,18 @@ const input = (sermonId: string, editRevision: number) => ({
 export const enqueueYouTubeCopy = (db: Db | DbTx, sermonId: string, editRevision: number) => enqueueJob(db, input(sermonId, editRevision));
 
 /**
- * The publish page's Write with AI click: queue it, run a failed one again, or run again one that skipped (AI or
- * speech-to-text was off then and may be on now). One that wrote its suggestion is left alone.
+ * The publish page's Write (or Rewrite) with AI click: queue it, or run this revision's job again once it has
+ * finished, whatever it did: failed, skipped (AI or speech-to-text was off then), or wrote a suggestion the pastor
+ * wants redone (one from before this job, written by Make clips, is the old one-paragraph kind). While it is queued
+ * or running, a click joins it. Only the suggestion changes; the form keeps whatever the pastor typed.
  */
 export async function requestYouTubeCopy(db: Db, sermonId: string, editRevision: number) {
-  const out = await enqueueOrRetry(db, input(sermonId, editRevision));
-  if (out.created || out.job.status !== "succeeded" || !out.job.steps.some((s) => s.status === "skipped")) return out;
+  const ask = input(sermonId, editRevision, true);
+  const out = await enqueueOrRetry(db, ask);
+  if (out.created || out.job.status !== "succeeded") return out;
   const [again] = await db
     .update(processingJobs)
-    .set({ status: "queued", attempts: 0, lastError: null, finishedAt: null, lockedBy: null, lockedAt: null, runAfter: new Date(), steps: pendingSteps("youtube_copy") })
+    .set({ status: "queued", attempts: 0, lastError: null, finishedAt: null, lockedBy: null, lockedAt: null, runAfter: new Date(), steps: ask.steps, payload: ask.payload })
     .where(and(eq(processingJobs.id, out.job.id), eq(processingJobs.status, "succeeded")))
     .returning();
   return { job: again ?? out.job, created: Boolean(again) };
@@ -50,11 +55,12 @@ export async function requestYouTubeCopy(db: Db, sermonId: string, editRevision:
  * Runs after every edit, so the description is ready before anyone opens the publish page and does not depend on
  * Make clips. With AI off or no speech-to-text it does nothing (the form keeps the sermon's details). When the
  * AI answers badly twice the job fails, so the page offers Try again. Safe to run twice: a revision that already
- * has a suggestion is skipped, and the save only lands while the sermon is still at that revision.
+ * has a suggestion is skipped (unless the pastor asked for a rewrite), and the save only lands while the sermon is
+ * still at that revision.
  */
 export const youtubeCopy: JobKindHandler = {
   async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, ai: findBackend }) {
-    const { editRevision } = job.payload as unknown as YouTubeCopyPayload;
+    const { editRevision, rewrite } = job.payload as unknown as YouTubeCopyPayload;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
     if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
     const skipAll = async (why: string) => {
@@ -63,7 +69,7 @@ export const youtubeCopy: JobKindHandler = {
       return { skipped: why };
     };
     if (sermon.editRevision !== editRevision || sermon.status !== "ready" || !sermon.masterStorageKey) return skipAll("The sermon was edited again");
-    if (sermon.youtubeSuggestion?.editRevision === editRevision) return skipAll("Already written for this edit");
+    if (!rewrite && sermon.youtubeSuggestion?.editRevision === editRevision) return skipAll("Already written for this edit");
 
     const backend = await findBackend();
     if (!backend) return skipAll("AI is off (STUDIO_AI=off, or the Claude CLI is not installed)");

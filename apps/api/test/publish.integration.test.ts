@@ -281,9 +281,14 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(d.publishing.youtube.suggestion).toEqual({ title: "Who Is Like the Lord? | Micah 7", description: expect.stringMatching(description), by: "test model" });
       expect(d.publishing.youtube.copyJob).toMatchObject({ kind: "youtube_copy", status: "succeeded" });
       expect(d.publishing.youtube.copyJob!.steps.find((s) => s.key === "write_copy")).toMatchObject({ status: "done", detail: "Written by AI, test model" });
-      // Write with AI again (a double click, or after it succeeded) is the same job: no second call.
+      // Rewrite with AI (e.g. a sermon whose suggestion is the old one-paragraph kind): the same job runs again and
+      // writes, though this edit already has a suggestion; a double click joins it.
+      expect((await send("POST", `/api/sermons/${id}/youtube/copy`, { editRevision: d.editRevision })).status).toBe(202);
       expect((await send("POST", `/api/sermons/${id}/youtube/copy`, { editRevision: d.editRevision })).status).toBe(200);
-      expect(await work()).toBe(0);
+      expect(await work()).toBe(1);
+      const rewritten = (await detail(id)).publishing.youtube;
+      expect(rewritten.copyJob!.steps.map((s) => s.status)).toEqual(["done", "done"]);
+      expect(rewritten.suggestion).toEqual(d.publishing.youtube.suggestion);
 
       // Nothing publishes on its own: no Google call, no publish job, no episode.
       expect(google.calls).toHaveLength(0);
@@ -310,14 +315,14 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(steps.find((s) => s.key === "write_copy")).toMatchObject({ status: "done", detail: "Written by AI, test model" });
       // Every AI call was recorded under this sermon, through the one wrapper, with what the backend reported.
       const usage = await db.select().from(aiUsage).where(eq(aiUsage.sermonId, id));
-      expect(usage.map((u) => u.feature).sort()).toEqual(["clip_judge", "publishing_copy", "youtube_copy"]);
+      expect(usage.map((u) => u.feature).sort()).toEqual(["clip_judge", "publishing_copy", "youtube_copy", "youtube_copy"]);
       for (const u of usage) {
         expect(u).toMatchObject({ backend: "test model", model: "test-model-1", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 50, cacheCreationTokens: 10, costUsd: 0.0125, ok: true, error: null });
         expect(u.durationMs).toBeGreaterThanOrEqual(0);
       }
       const shown = (await (await call(`/api/ai-usage?sermonId=${id}`)).json()) as AiUsageSummary;
-      expect(shown.sermon).toMatchObject({ calls: 3, failedCalls: 0, inputTokens: 3000, outputTokens: 600 });
-      expect(shown.sermon!.costUsd).toBeCloseTo(0.0375, 6);
+      expect(shown.sermon).toMatchObject({ calls: 4, failedCalls: 0, inputTokens: 4000, outputTokens: 800 });
+      expect(shown.sermon!.costUsd).toBeCloseTo(0.05, 6);
       expect(shown.sermon!.byFeature.map((f) => f.feature).sort()).toEqual(["clip_judge", "publishing_copy", "youtube_copy"]);
       expect(shown.all.costUsd).toBeGreaterThanOrEqual(0.025);
       expect(d.publishing.youtube.suggestion).toMatchObject({ title: "Who Is Like the Lord? | Micah 7", description: expect.stringMatching(description) });

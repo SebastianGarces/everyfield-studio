@@ -165,7 +165,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
   });
   const running = isRunning(yt.job);
   // Posting while the description is being written would post the placeholder (title · date): wait for it.
-  const writing = isRunning(yt.copyJob) && !suggestion;
+  const writing = isRunning(yt.copyJob) && !suggestion && !touched;
   const failed = yt.job?.status === "failed";
   const returnTo = `/sermons/${s.id}?tab=publish`;
 
@@ -236,13 +236,7 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
                   }}
                 />
               </div>
-              {suggestion ? (
-                <p className="text-xs text-muted" data-testid="youtube-suggested">
-                  Title and description written by AI from the transcript. Check them and change anything before you post.
-                </p>
-              ) : (
-                <CopyStatus s={s} />
-              )}
+              <CopyStatus s={s} />
               <ThumbnailPicker s={s} disabled={publish.isPending} />
               <YouTubeChoiceFields state={choice} disabled={publish.isPending} />
               {confirm.showing ? (
@@ -267,14 +261,28 @@ function YouTubeCard({ s, disabled, notice }: { s: SermonDetail; disabled: boole
 }
 
 /**
- * Where the AI-written title and description stand when there is none yet: being written (after every edit),
- * failed (Try again), or never asked for (a sermon edited before Studio wrote them on its own).
+ * Where the AI-written title and description stand: written (Rewrite with AI, e.g. for an older one-paragraph
+ * suggestion), being written (after every edit), failed (Try again), or never asked for (a sermon edited before
+ * Studio wrote them on its own).
  */
 function CopyStatus({ s }: { s: SermonDetail }) {
-  const job = s.publishing.youtube.copyJob;
+  const { copyJob: job, suggestion } = s.publishing.youtube;
   const refresh = useRefresh(s.id);
   const write = useMutation({ mutationFn: () => writeYouTubeCopy(s.id, s.editRevision), onSettled: refresh });
   if (job && isRunning(job)) return <RunningJob job={job} />;
+  if (suggestion) {
+    return (
+      <div className="space-y-1">
+        <p className="text-xs text-muted" data-testid="youtube-suggested">
+          Title and description written by AI from the transcript. Check them, especially names, and change anything before you post.{" "}
+          <button type="button" className="font-medium underline underline-offset-2" disabled={write.isPending} onClick={() => write.mutate()} data-testid="rewrite-youtube-copy">
+            Rewrite with AI
+          </button>
+        </p>
+        <ErrorNote error={write.error} />
+      </div>
+    );
+  }
   const skipped = job?.status === "succeeded" ? job.steps.find((st) => st.status === "skipped")?.detail : null;
   if (job && job.status !== "failed" && !skipped) return null;
   return (

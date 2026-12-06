@@ -271,7 +271,8 @@ async function ask<T>(
 // ── Shared checks and formatting ────────────────────────────────────────────────────────────────────────────
 
 function sermonTag({ title, preacher, preachedOn, churchName }: CopySermon): string {
-  return `<sermon church="${churchName}" title="${title}"${preacher ? ` preacher="${preacher}"` : ""}${preachedOn ? ` date="${preachedOn}"` : ""} />`;
+  const attr = (v: string) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  return `<sermon church="${attr(churchName)}" title="${attr(title)}"${preacher ? ` preacher="${attr(preacher)}"` : ""}${preachedOn ? ` date="${preachedOn}"` : ""} />`;
 }
 
 function transcript(sentences: Sentence[]): string {
