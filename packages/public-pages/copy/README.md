@@ -7,6 +7,8 @@ and keep the same Markdown: `#` title, `##` sections, paragraphs, `-` or `1.` li
 
 Anything else in `[square brackets]` shows as a highlighted open question, and a `[CONFIRM: …]` anywhere marks the
 page as a draft (a "Draft wording" note at the top). Remove them all for the final copy.
+While any of them (or a `<!-- DRAFT` header) is left, the public site's build (`apps/site`) fails, so a draft
+can't be deployed to studio.everyfield.app.
 
 Changing `privacy.md` or `terms.md` asks everyone using the editor to agree again.
 
