@@ -1,5 +1,5 @@
 import type { CaptionLine } from "./api.ts";
-import { CLIP_RULES, REEL_ASPECT } from "./domain.ts";
+import { CLIP_RULES, formatClipLength, REEL_ASPECT } from "./domain.ts";
 
 /**
  * Pure clip-window math shared by the API and the clip trim editor, so what the editor previews (range, caption
@@ -29,7 +29,7 @@ export const SENTENCE_GAP_SECONDS = 0.9;
 /**
  * A "sentence" longer than this was split by neither punctuation nor a long pause (whisper sometimes drops
  * punctuation for a stretch). It is cut at its largest internal pause, again until every piece fits, so a
- * fast talker still gives 30–60 s windows.
+ * fast talker still gives places to cut. A piece cut this way is not a finished sentence (see `endsThought`).
  */
 export const MAX_SENTENCE_SECONDS = 20;
 
@@ -189,8 +189,10 @@ export function checkWindow(w: ClipWindow, bounds: TrimBounds, rules: { minSecon
   if (!Number.isFinite(length)) return "Start and end must be numbers.";
   if (w.startSeconds < bounds.minSeconds - 0.001) return "A clip can't start before the sermon does.";
   if (w.endSeconds > bounds.maxSeconds + 0.001) return "A clip can't end after the sermon does.";
-  if (length < rules.minSeconds - 0.001) return `A clip must be at least ${rules.minSeconds} seconds long.`;
-  if (length > rules.maxSeconds + 0.001) return `A clip can be at most ${rules.maxSeconds} seconds long.`;
+  if (length < rules.minSeconds - 0.001) return `A clip must be at least ${formatClipLength(rules.minSeconds)} long.`;
+  if (length > rules.maxSeconds + 0.001) {
+    return `A clip can be at most ${formatClipLength(rules.maxSeconds)} long: YouTube Shorts and Instagram Reels stop there. This one is ${formatClipLength(length)}.`;
+  }
   return null;
 }
 

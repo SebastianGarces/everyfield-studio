@@ -1,4 +1,4 @@
-import { CLIP_RULES, CLIP_STEPS, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
+import { CLIP_RULES, CLIP_STEPS, formatClipLength, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { editCaptions, editClipPost, makeClips, postClipYouTube, removeClip } from "../lib/api";
@@ -66,8 +66,8 @@ export function ClipsRail({
           <div className="grain grain-soft relative overflow-hidden rounded-2xl bg-surface p-4 ring-1 ring-line ring-inset">
             <div className="aurora opacity-50" />
             <p className="text-sm text-ink/85 text-pretty">
-              Studio picks {CLIP_RULES.minCount} to {CLIP_RULES.maxCount} moments of {CLIP_RULES.minSeconds} to {CLIP_RULES.maxSeconds} seconds that start on a strong line and end on a
-              full sentence, framed on the pastor in 9:16 with captions from {c.transcriber}.
+              Studio picks {CLIP_RULES.minCount} to {CLIP_RULES.maxCount} moments that start on a strong line and end on a full sentence, each as long as its idea needs (up to{" "}
+              {formatClipLength(CLIP_RULES.maxSeconds)}), framed on the pastor in 9:16 with captions from {c.transcriber}.
             </p>
             <button type="button" className="btn-create mt-3 w-full" disabled={disabled || make.isPending} onClick={() => make.mutate()} data-testid="make-clips">
               <Icon name="sparkle" />

@@ -3,8 +3,9 @@ import { CLIP_RULES, ENDS_SENTENCE, padAfter, padBefore, type Sentence, toSenten
 export { MAX_SENTENCE_SECONDS, type Sentence, toSentences, type Word } from "@studio/shared";
 
 /**
- * Picks the clips a pastor would post: 30–60 s stretches that start on a strong opening line and end on a
- * finished sentence. Pure: words in, ranked windows out.
+ * Picks the clips a pastor would post: stretches that start where a sentence starts, on a strong opening line,
+ * and end where a sentence ends, 30 s to 3:00 long. Length is a soft target (30–90 s ranks best), never a reason
+ * to stop before the thought is finished. Pure: words in, ranked windows out.
  */
 
 export interface Candidate {
@@ -43,6 +44,49 @@ export interface PickOptions {
   maxSentenceSeconds?: number;
   /** Seconds kept clear between two picked clips. */
   spacingSeconds?: number;
+  /**
+   * Only windows that start where a sentence starts and end on a full stop (default true). Off only as the last
+   * resort, for a transcript with no punctuation to go by.
+   */
+  fullSentences?: boolean;
+}
+
+/**
+ * Sentence `s` ends a finished thought: it ends in . ! or ?. A piece cut at a pause (`SENTENCE_GAP_SECONDS`) or
+ * at `MAX_SENTENCE_SECONDS` without a full stop is the middle of a sentence; a clip that ends there stops
+ * mid-thought.
+ */
+export const endsThought = (s: Sentence) => ENDS_SENTENCE.test(s.text);
+/** Sentence `k` starts a thought: the first one, or the one after a full stop. */
+export const startsThought = (sentences: Sentence[], k: number) => k === 0 || endsThought(sentences[k - 1]!);
+
+/**
+ * Put a clip of sentences `i`..`j` on whole sentences: its start back to where its sentence begins and its end on
+ * to the full stop that finishes it. When that makes the clip longer than `maxSeconds`, the start comes forward to
+ * the next sentence start, then the end back to the last full stop inside the clip (the payoff is kept before the
+ * setup). Null when no whole-sentence clip of `minSeconds`–`maxSeconds` fits.
+ */
+export function snapToSentences(
+  sentences: Sentence[],
+  i: number,
+  j: number,
+  opts: { minSeconds: number; maxSeconds: number; lo?: number; hi?: number },
+): { i: number; j: number } | null {
+  let back = i;
+  while (back > 0 && !startsThought(sentences, back)) back--;
+  let forward = i;
+  while (forward <= j && !startsThought(sentences, forward)) forward++;
+  let on = j;
+  while (on < sentences.length - 1 && !endsThought(sentences[on]!)) on++;
+  let before = j;
+  while (before >= i && !endsThought(sentences[before]!)) before--;
+  for (const [a, b] of [[back, on], [forward, on], [back, before], [forward, before]] as const) {
+    if (b < a || a > j || b < i || !startsThought(sentences, a) || !endsThought(sentences[b]!)) continue;
+    const { startSeconds, endSeconds } = windowBounds(sentences, a, b, opts.lo, opts.hi);
+    const length = endSeconds - startSeconds;
+    if (length >= opts.minSeconds && length <= opts.maxSeconds) return { i: a, j: b };
+  }
+  return null;
 }
 
 
@@ -91,8 +135,9 @@ export function scoreWindow(sentences: Sentence[], nextWordStart: number | null,
   const fillers = words.filter((w) => FILLERS.has(norm(w.text))).length;
   score -= 0.2 * fillers;
 
-  // Length: near the ideal reads as a complete thought without dragging.
-  score -= Math.abs(span - CLIP_RULES.idealSeconds) / 30;
+  // Length is a soft target: anything in the typical range scores the same, so the idea decides where the clip
+  // ends; past it a clip pays a little (a full 3:00 about as much as a weak opener), never enough to rule it out.
+  if (span > CLIP_RULES.typicalMaxSeconds) score -= (span - CLIP_RULES.typicalMaxSeconds) / (CLIP_RULES.maxSeconds - CLIP_RULES.typicalMaxSeconds);
 
   return {
     words,
@@ -120,7 +165,7 @@ export function windowBounds(sentences: Sentence[], i: number, j: number, lo = -
   };
 }
 
-/** Every 30–60 s window that starts and ends on sentence edges, ranked best first. */
+/** Every window of `minSeconds`–`maxSeconds` that starts and ends on sentence edges, ranked best first. */
 export function candidates(words: Word[], opts: PickOptions = {}): Candidate[] {
   const lo = opts.withinStartSeconds ?? -Infinity;
   const hi = opts.withinEndSeconds ?? Infinity;
@@ -128,8 +173,10 @@ export function candidates(words: Word[], opts: PickOptions = {}): Candidate[] {
   const max = opts.maxSeconds ?? CLIP_RULES.maxSeconds;
   const sentences = toSentences(usableWords(words, opts), opts.maxSentenceSeconds);
   const profane = sentences.map((s) => hasProfanity(s.words));
+  const full = opts.fullSentences ?? true;
   const out: Candidate[] = [];
   for (let i = 0; i < sentences.length; i++) {
+    if (full && !startsThought(sentences, i)) continue;
     const prevEnd = i > 0 ? sentences[i - 1]!.endSeconds : null;
     for (let j = i; j < sentences.length; j++) {
       // Every longer window from i holds this sentence too.
@@ -138,7 +185,7 @@ export function candidates(words: Word[], opts: PickOptions = {}): Candidate[] {
       const { startSeconds, endSeconds } = windowBounds(sentences, i, j, lo, hi);
       const length = endSeconds - startSeconds;
       if (length > max) break;
-      if (length < min) continue;
+      if (length < min || (full && !endsThought(sentences[j]!))) continue;
       const scored = scoreWindow(sentences.slice(i, j + 1), nextStart, prevEnd);
       out.push({ startSeconds, endSeconds, ...scored });
     }
@@ -148,14 +195,17 @@ export function candidates(words: Word[], opts: PickOptions = {}): Candidate[] {
 
 /**
  * The best non-overlapping windows, in sermon order. Up to `maxCount` (5). When fewer than `minCount` (3) fit,
- * it tries again with more places to cut (sentences cut at pauses every 8 s, no gap between clips) before
- * settling for fewer: a short sermon can only hold so many 30 s clips.
+ * it tries again with no gap between clips, then (a transcript with too few full stops) with cuts at pauses every
+ * 8 s, before settling for the most it found: a short sermon can only hold so many 30 s clips.
  */
 export function pickClips(words: Word[], opts: PickOptions = {}): Candidate[] {
-  const strict = greedy(words, opts);
-  if (strict.length >= CLIP_RULES.minCount) return strict;
-  const relaxed = greedy(words, { maxSentenceSeconds: 8, spacingSeconds: 0, ...opts });
-  return relaxed.length > strict.length ? relaxed : strict;
+  let best: Candidate[] = [];
+  for (const relax of [{}, { spacingSeconds: 0 }, { maxSentenceSeconds: 8, spacingSeconds: 0, fullSentences: false }]) {
+    const picked = greedy(words, { ...relax, ...opts });
+    if (picked.length > best.length) best = picked;
+    if (best.length >= CLIP_RULES.minCount) break;
+  }
+  return best;
 }
 
 function greedy(words: Word[], opts: PickOptions): Candidate[] {

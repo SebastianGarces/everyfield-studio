@@ -1,10 +1,12 @@
 import {
   CAPTION_STRIP,
+  CLIP_RULES,
   captionLines,
   type ClipSummary,
   type ClipWindow,
   clampWindow,
   cropWidth,
+  formatClipLength,
   REEL_ASPECT,
   rulerStep,
   type SermonDetail,
@@ -151,6 +153,7 @@ export function ClipTrimEditor({ clip, sermon, onClose }: { clip: ClipSummary; s
 
   if (!sermon.masterUrl || !duration) return null;
   const length = win.endSeconds - win.startSeconds;
+  const atLimit = length < CLIP_RULES.minSeconds + 0.05 || length > CLIP_RULES.maxSeconds - 0.05;
 
   return (
     <section
@@ -177,7 +180,7 @@ export function ClipTrimEditor({ clip, sermon, onClose }: { clip: ClipSummary; s
           <dl className="grid grid-cols-3 gap-2">
             <Stat label="Start" value={formatTimestamp(win.startSeconds)} testId="trim-start" />
             <Stat label="End" value={formatTimestamp(win.endSeconds)} testId="trim-end" />
-            <Stat label="Length" value={`${length.toFixed(1)} s`} testId="trim-length" warn={length < 30.05 || length > 59.95} />
+            <Stat label="Length" value={length < 60 ? `${length.toFixed(1)} s` : formatTimestamp(length)} testId="trim-length" warn={atLimit} />
           </dl>
           <BoundaryWords label="Starts" words={words} at={win.startSeconds} side="start" onPick={(t) => onDragEnd("start", setEdge("start", { ...win, startSeconds: t }))} />
           <BoundaryWords label="Ends" words={words} at={win.endSeconds} side="end" onPick={(t) => onDragEnd("end", setEdge("end", { ...win, endSeconds: t }))} />
@@ -186,7 +189,7 @@ export function ClipTrimEditor({ clip, sermon, onClose }: { clip: ClipSummary; s
 
           <div className="space-y-3 border-t border-line pt-4">
             <p className="text-xs text-faint text-pretty">
-              {length < 30.05 || length > 59.95 ? "Clips are 30 to 60 seconds long. " : ""}
+              {atLimit ? `Clips are ${formatClipLength(CLIP_RULES.minSeconds)} to ${formatClipLength(CLIP_RULES.maxSeconds)} long, the most YouTube Shorts and Instagram Reels allow. ` : ""}
               {loosesCaptionFixes ? "Saving rebuilds the captions from the transcript, replacing your caption fixes. " : "Saving rebuilds the captions for the new range. "}
               Nothing renders until you save.
             </p>

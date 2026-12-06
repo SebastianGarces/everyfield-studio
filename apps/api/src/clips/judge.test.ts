@@ -6,7 +6,7 @@ import type { NewAiUsage } from "@studio/db";
 import { metered } from "../ai/metered.ts";
 import { type ClaudeCliOptions, claudeCli } from "../ai/model.ts";
 import { chooseClips, type ClipJudge, clipJudge, type JudgeRequest, type JudgeSentence } from "./judge.ts";
-import type { Word } from "./pick.ts";
+import { toSentences, type Word } from "./pick.ts";
 
 /** The CLI judge as the worker builds it: through `metered()`, its usage rows collected here. */
 const recorded: NewAiUsage[] = [];
@@ -80,7 +80,7 @@ describe("AI clip judge", () => {
     const problems = judge.asked[1]!.retry!.problems;
     expect(problems).toEqual([
       expect.stringMatching(/^Clip \[5\]-\[12\] overlaps the clip "Title 0"/),
-      expect.stringMatching(/^Clip \[14\]-\[15\] is \d+ s long; it must be 30-60 s\./),
+      expect.stringMatching(/^Clip \[14\]-\[15\] is \d+ s long; it must be 30-180 s\./),
       expect.stringMatching(/^Clip \[18\]-\[25\] contains a word that would show as profanity/),
       "Only 1 valid clips; choose at least 3.",
     ]);
@@ -95,15 +95,47 @@ describe("AI clip judge", () => {
     const runs: [number, number][] = [[0, 7], [9, 16], [26, 33], [40, 47]];
     for (const [k, [i, j]] of runs.entries()) {
       const p = got.picks[k]!;
-      // On sentence edges with the full 0.4 s pad (the 0.6 s pauses leave room), 30–60 s, captions start on the first sentence.
+      // On sentence edges with the full 0.4 s pad (the 0.6 s pauses leave room), 30 s–3:00, captions start on the first sentence.
       expect(p.startSeconds).toBeCloseTo(Math.max(0, s[i]!.startSeconds - 0.4), 3);
       expect(p.endSeconds).toBeGreaterThan(s[j]!.endSeconds);
       expect(p.endSeconds).toBeLessThan(s[j + 1]!.startSeconds);
       expect(p.endSeconds - p.startSeconds).toBeGreaterThanOrEqual(30);
-      expect(p.endSeconds - p.startSeconds).toBeLessThanOrEqual(60);
+      expect(p.endSeconds - p.startSeconds).toBeLessThanOrEqual(180);
       expect(span(s, i, j)).toBeGreaterThan(30);
       expect(p.words[0]!.text).toBe("This");
     }
+  });
+
+  test("BUG-#40 AC:CLIPS-7 a long idea is kept whole, and a clip the judge ends mid-sentence is carried on to the full stop", async () => {
+    // "A Pastor Confesses His Idols" (Take God Seriously, Dec 6) stopped at 57 s, before its point. Here each
+    // thought is a sentence whisper broke at a 1 s breath: [k] "…the church I love" and [k+1] "is not my savior."
+    const words: Word[] = [];
+    let t = 0;
+    const say = (text: string, gapAfter: number) => {
+      for (const w of text.split(" ")) {
+        words.push({ startSeconds: t, endSeconds: t + 0.3, text: w });
+        t += 0.4;
+      }
+      t += gapAfter - 0.1;
+    };
+    for (let i = 0; i < 40; i++) {
+      say(`Thought ${i} begins here and the church I love`, 1.1);
+      say("is not my savior at all.", 0.6);
+    }
+    const sentences = toSentences(words);
+    expect(sentences[0]!.text).toBe("Thought 0 begins here and the church I love");
+    // [0]-[31] is ~113 s; [34]-[42] ends on a fragment; [47]-[55] starts on one.
+    const judge = scripted({ clips: [clip(0, 31), clip(34, 42), clip(47, 55)] });
+    const got = await chooseClips(words, judge);
+    expect(got.problems).toEqual([]);
+    expect(got.by).toBe("judge");
+    const [long, carried, backed] = got.picks;
+    expect(long!.endSeconds - long!.startSeconds).toBeGreaterThan(90);
+    expect(long!.endSeconds - long!.startSeconds).toBeLessThanOrEqual(180);
+    expect(carried!.words.at(-1)!.text).toBe("all.");
+    expect(carried!.endSeconds).toBeGreaterThan(sentences[43]!.endSeconds);
+    expect(backed!.words[0]!.text).toBe("Thought");
+    for (const p of got.picks) expect(p.words.at(-1)!.text).toMatch(/[.!?]$/);
   });
 
   test("falls back to the rule picks and says 'AI judge unavailable' when the judge fails, answers badly twice, or is missing", async () => {

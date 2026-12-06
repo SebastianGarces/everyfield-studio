@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { captionLines, clampWindow, CLIP_PAD_SECONDS, cutNextTo, padAfter, padBefore, snapWindow, type Word, wordEdges, wordsAround, zoomAt, zoomLimits } from "./clip-window.ts";
+import { captionLines, checkWindow, clampWindow, CLIP_PAD_SECONDS, cutNextTo, padAfter, padBefore, snapWindow, type Word, wordEdges, wordsAround, zoomAt, zoomLimits } from "./clip-window.ts";
 
 const bounds = { minSeconds: 10, maxSeconds: 200 };
 const rules = { minSeconds: 30, maxSeconds: 60 };
 
-describe("INV-clip-trim: a trimmed window stays inside the sermon and 30–60 s long", () => {
+describe("INV-clip-trim: a trimmed window stays inside the sermon and inside the length rules", () => {
   test.each([
     // [label, window, edge, expected]
     ["start dragged past the min length stops 30 s before the end", { startSeconds: 90, endSeconds: 100 }, "start", { startSeconds: 70, endSeconds: 100 }],
@@ -17,6 +17,16 @@ describe("INV-clip-trim: a trimmed window stays inside the sermon and 30–60 s 
   ] as const)("%s", (_, w, edge, expected) => {
     expect(clampWindow(w, edge, bounds, rules)).toEqual(expected);
   });
+});
+
+test("BUG-#40 AC:CLIPS-TRIM a clip can be trimmed past 1:00 up to 3:00, and no further", () => {
+  const sermon = { minSeconds: 0, maxSeconds: 2000 };
+  expect(clampWindow({ startSeconds: 1075.5, endSeconds: 1183.9 }, "end", sermon)).toEqual({ startSeconds: 1075.5, endSeconds: 1183.9 });
+  expect(clampWindow({ startSeconds: 1000, endSeconds: 1400 }, "end", sermon)).toEqual({ startSeconds: 1000, endSeconds: 1180 });
+  expect(checkWindow({ startSeconds: 1000, endSeconds: 1179.9 }, sermon)).toBeNull();
+  expect(checkWindow({ startSeconds: 1000, endSeconds: 1200 }, sermon)).toBe(
+    "A clip can be at most 3:00 long: YouTube Shorts and Instagram Reels stop there. This one is 3:20.",
+  );
 });
 
 describe("snapping a dragged edge to the transcript", () => {

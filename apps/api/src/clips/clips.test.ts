@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { captionConcatList, captionLines } from "./captions.ts";
 import { bestWindow, chooseFraming, motionColumns } from "./framing.ts";
-import { pickClips, type Word } from "./pick.ts";
+import { pickClips, snapToSentences, toSentences, type Word } from "./pick.ts";
 
 /** Words at 2.5 a second from sentences; `gap` seconds of silence after each sentence. */
 function speak(sentences: string[], gap = 0.6, from = 0): Word[] {
@@ -21,7 +21,7 @@ const filler = (n: number) =>
   Array.from({ length: n }, (_, i) => (i % 2 ? `and then we kept going with point number ${i} here.` : `We looked at point number ${i} of the passage today.`));
 
 describe("clip picking", () => {
-  test("AC:CLIPS-7 picks 3–5 non-overlapping 30–60 s clips that start and end on sentence edges", () => {
+  test("AC:CLIPS-7 picks 3–5 non-overlapping clips of 30 s to 3:00 that start and end on sentence edges", () => {
     const words = speak([
       ...filler(6),
       "What does God want from you?",
@@ -35,7 +35,7 @@ describe("clip picking", () => {
     expect(clips.length).toBeLessThanOrEqual(5);
     for (const c of clips) {
       expect(c.endSeconds - c.startSeconds).toBeGreaterThanOrEqual(30);
-      expect(c.endSeconds - c.startSeconds).toBeLessThanOrEqual(60);
+      expect(c.endSeconds - c.startSeconds).toBeLessThanOrEqual(180);
       expect(c.words.at(-1)!.text).toMatch(/[.!?]$/);
     }
     for (let i = 1; i < clips.length; i++) expect(clips[i]!.startSeconds).toBeGreaterThanOrEqual(clips[i - 1]!.endSeconds);
@@ -44,6 +44,32 @@ describe("clip picking", () => {
     expect(q?.reasons).toContain("Opens with a question");
     // No clip opens on a word that leans on what came before.
     for (const c of clips) expect(c.openingLine).not.toMatch(/^and /i);
+  });
+
+  test("BUG-#40 never ends or starts a clip mid-sentence, even where whisper broke a sentence at a breath", () => {
+    // Every sentence has a 1 s breath in the middle, so the transcript has a "sentence" ending "…the church I love".
+    const words: Word[] = [];
+    let t = 0;
+    for (let i = 0; i < 60; i++) {
+      for (const [text, gap] of [[`Point ${i} is that the church I love`, 1.1], ["is not my savior at all.", 0.6]] as const) {
+        for (const w of text.split(" ")) {
+          words.push({ startSeconds: t, endSeconds: t + 0.3, text: w });
+          t += 0.4;
+        }
+        t += gap - 0.1;
+      }
+    }
+    const sentences = toSentences(words);
+    const clips = pickClips(words);
+    expect(clips.length).toBeGreaterThanOrEqual(3);
+    for (const c of clips) {
+      expect(c.words[0]!.text).toBe("Point");
+      expect(c.words.at(-1)!.text).toBe("all.");
+    }
+    // A judge's or pastor's pick on a fragment moves to the full stop; past 3:00 it gives back the setup first.
+    expect(snapToSentences(sentences, 3, 12, { minSeconds: 30, maxSeconds: 180 })).toEqual({ i: 2, j: 13 });
+    expect(snapToSentences(sentences, 1, 50, { minSeconds: 30, maxSeconds: 180 })).toEqual({ i: 2, j: 51 });
+    expect(snapToSentences(sentences, 0, 4, { minSeconds: 30, maxSeconds: 180 })).toBeNull();
   });
 
   test("never picks a moment whose captions would show a misheard swear word", () => {
@@ -76,7 +102,7 @@ describe("clip picking", () => {
     expect(clips.length).toBeGreaterThanOrEqual(3);
     for (const c of clips) {
       expect(c.endSeconds - c.startSeconds).toBeGreaterThanOrEqual(30);
-      expect(c.endSeconds - c.startSeconds).toBeLessThanOrEqual(60);
+      expect(c.endSeconds - c.startSeconds).toBeLessThanOrEqual(180);
     }
   });
 });
