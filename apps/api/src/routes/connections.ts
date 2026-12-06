@@ -2,7 +2,7 @@ import { churches, churchSettings, type Db, youtubeConnections } from "@studio/d
 import { type ConnectionsResponse, type YouTubeAccount, type YouTubeConnectProblem, youtubeChannelUrl } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { error, json } from "../http.ts";
-import { setConnectProblem } from "../youtube/connect-problem.ts";
+import { forgetPostedChannels, setConnectProblem } from "../youtube/connect-problem.ts";
 import { authorizeUrl, exchangeCode, revokeToken, signState, verifyState, type YouTubeApi } from "../youtube/google.ts";
 import { feedUrl } from "./podcast.ts";
 
@@ -69,6 +69,7 @@ export function isLocalAddress(baseUrl: string): boolean {
  */
 export async function disconnectYouTube(deps: ConnectionsDeps, churchId: string): Promise<Response> {
   const [gone] = await deps.db.delete(youtubeConnections).where(eq(youtubeConnections.churchId, churchId)).returning();
+  await forgetPostedChannels(deps.db, churchId);
   await setConnectProblem(deps.db, churchId, null);
   if (gone && deps.youtube) {
     let token: string | null = null;

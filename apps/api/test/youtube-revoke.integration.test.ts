@@ -4,7 +4,7 @@
  * Skips without Postgres; STUDIO_REQUIRE_DB=1 makes a missing database fail.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { churches, churchSettings, youtubeConnections } from "@studio/db";
+import { churches, churchSettings, clips, sermons, youtubeConnections } from "@studio/db";
 import type { ConnectionsResponse } from "@studio/shared";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -86,5 +86,31 @@ describe.skipIf(!tdb)("revoked YouTube access (throwaway Postgres, fake Google)"
     const res = await app(new Request(`http://localhost:3301/api/churches/${churchId}/connections`));
     expect(((await res.json()) as ConnectionsResponse).youtube.status).toBe("connected");
     expect(await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId))).toHaveLength(1);
+  });
+
+  test("AC:PUB-6 the channel name and ID each post remembers go with the connection: on access removed and on Disconnect", async () => {
+    const db = tdb!.db;
+    const posted = async (slug: string) => {
+      const [church] = await db.insert(churches).values({ name: slug, slug }).returning();
+      const churchId = church!.id;
+      await db.insert(youtubeConnections).values({ churchId, channelId: "UC-x", channelTitle: "Channel X", refreshToken: api.vault.seal("rt", churchId, "refresh_token") });
+      const [sermon] = await db.insert(sermons).values({ churchId, title: "Posted", youtubeVideoId: "vid-1", youtubeChannelId: "UC-x", youtubeChannelTitle: "Channel X" }).returning();
+      await db.insert(clips).values({ sermonId: sermon!.id, editRevision: 1, title: "Clip", startSeconds: 0, endSeconds: 30, youtubeVideoId: "vid-2", youtubeChannelId: "UC-x", youtubeChannelTitle: "Channel X" });
+      return { churchId, sermonId: sermon!.id };
+    };
+    const channels = async (sermonId: string) => [
+      ...(await db.select({ id: sermons.youtubeChannelId, title: sermons.youtubeChannelTitle, video: sermons.youtubeVideoId }).from(sermons).where(eq(sermons.id, sermonId))),
+      ...(await db.select({ id: clips.youtubeChannelId, title: clips.youtubeChannelTitle, video: clips.youtubeVideoId }).from(clips).where(eq(clips.sermonId, sermonId))),
+    ];
+    const app = createApp({ db, storage: createLocalStorage(join(mediaDir, "media3"), "http://localhost:3301"), publicBaseUrl: "http://localhost:3301", version: "test", youtube: api });
+
+    // Access removed in Google: the next use of the app notices (Google answers invalid_grant).
+    const revoked = await posted("channel-revoked");
+    await app(new Request(`http://localhost:3301/api/churches/${revoked.churchId}/connections`));
+    expect(await channels(revoked.sermonId)).toEqual([{ id: null, title: null, video: "vid-1" }, { id: null, title: null, video: "vid-2" }]);
+
+    const disconnected = await posted("channel-disconnected");
+    expect((await app(new Request(`http://localhost:3301/api/churches/${disconnected.churchId}/youtube`, { method: "DELETE" }))).status).toBe(204);
+    expect(await channels(disconnected.sermonId)).toEqual([{ id: null, title: null, video: "vid-1" }, { id: null, title: null, video: "vid-2" }]);
   });
 });
