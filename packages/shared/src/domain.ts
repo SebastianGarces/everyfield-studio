@@ -21,6 +21,7 @@ export const JOB_KINDS = [
   "reel_render", // render a 9:16 vertical clip for download
   "make_clips", // transcribe the edited sermon, pick the strongest moments, queue one reel_render per clip
   "clip_youtube_upload", // post one rendered clip to YouTube
+  "youtube_copy", // after each edit: transcribe it and have AI write the suggested YouTube title and description
 ] as const;
 export const JobKind = z.enum(JOB_KINDS);
 export type JobKind = z.infer<typeof JobKind>;
@@ -77,6 +78,12 @@ export const CLIP_STEPS = [
   { key: "write_copy", label: "Write titles and captions" },
 ] as const;
 
+/** Steps of a youtube_copy job: the suggested YouTube title and description for one edit revision. */
+export const YOUTUBE_COPY_STEPS = [
+  { key: "transcribe", label: "Transcribe the sermon" },
+  { key: "write_copy", label: "Write the title and description" },
+] as const;
+
 /** The sermon's post to YouTube: the video, then its custom thumbnail (skipped when none was chosen). */
 export const YOUTUBE_STEPS = [
   { key: "upload", label: "Upload to YouTube" },
@@ -103,6 +110,7 @@ export const JOB_STEPS: Record<JobKind, readonly { key: string; label: string }[
   podcast_publish: PODCAST_STEPS,
   reel_render: [{ key: "render", label: "Render the clip" }],
   clip_youtube_upload: CLIP_YOUTUBE_STEPS,
+  youtube_copy: YOUTUBE_COPY_STEPS,
 };
 
 /**
@@ -182,6 +190,6 @@ export type OrderConfidence = z.infer<typeof OrderConfidence>;
 export const RECORDING_PARTS = { max: 40 } as const;
 
 /** What a language-model call was for. Every call is recorded in `ai_usage` under one of these. */
-export const AI_FEATURES = ["clip_judge", "publishing_copy"] as const;
+export const AI_FEATURES = ["clip_judge", "publishing_copy", "youtube_copy"] as const;
 export const AiFeature = z.enum(AI_FEATURES);
 export type AiFeature = z.infer<typeof AiFeature>;

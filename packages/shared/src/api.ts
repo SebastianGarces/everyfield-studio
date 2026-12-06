@@ -272,6 +272,10 @@ export type ClipSummary = z.infer<typeof ClipSummary>;
 export const MakeClipsInput = z.object({ editRevision: z.number().int().positive() });
 export type MakeClipsInput = z.infer<typeof MakeClipsInput>;
 
+/** `POST /api/sermons/:id/youtube/copy`: the Write with AI click; (re)writes the suggested title and description. */
+export const WriteYouTubeCopyInput = z.object({ editRevision: z.number().int().positive() });
+export type WriteYouTubeCopyInput = z.infer<typeof WriteYouTubeCopyInput>;
+
 /** `PUT /api/clips/:id/captions`: new text for each caption (timings stay). */
 export const EditCaptionsInput = z.object({
   captionRevision: z.number().int().nonnegative(),
@@ -362,6 +366,8 @@ export const YouTubeState = z.object({
   video: PostedVideo.nullable(),
   /** AI-written title and description for the current edit, or null (the form starts from the sermon's details). */
   suggestion: YouTubeSuggestion.pick({ title: true, description: true, by: true }).nullable(),
+  /** The youtube_copy job that writes `suggestion` for the current edit (queued after every edit), or null. */
+  copyJob: JobSummary.nullable(),
   /** Google stopped accepting the stored connection (revoked, or 7 days old in Testing mode): connect again. */
   needsReconnect: z.boolean(),
   /** Why the last Connect YouTube attempt failed, while not connected; null otherwise. */

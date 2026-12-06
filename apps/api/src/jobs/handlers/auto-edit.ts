@@ -19,6 +19,7 @@ import {
 } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
 import { NonRetryableError } from "../errors.ts";
+import { enqueueYouTubeCopy } from "./youtube-copy.ts";
 import type { JobContext, JobKindHandler } from "../types.ts";
 
 /** What an edit job is asked to do. `reanalyze: false` is a re-render after a nudge. */
@@ -243,6 +244,8 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
       return { superseded: true, revision: payload.revision };
     }
     if (sermon.masterStorageKey && sermon.masterStorageKey !== masterKey) await storage.remove(sermon.masterStorageKey);
+    // The suggested YouTube title and description for this edit, so they are ready on the publish page.
+    await enqueueYouTubeCopy(db, sermon.id, payload.revision);
     return { ...report, masterKey };
   }
 }
