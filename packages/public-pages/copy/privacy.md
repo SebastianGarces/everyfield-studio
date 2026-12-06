@@ -86,9 +86,9 @@ Our use of YouTube is also covered by the Google Privacy Policy, which you can r
 
 You can remove Everyfield Studio's access to your YouTube channel at any time at https://security.google.com/settings/security/permissions. You can also click Disconnect on the Connections page in Studio.
 
-If you click Disconnect, Studio deletes the YouTube tokens and the channel name and ID it holds, right away, and asks Google to end the connection.
+If you click Disconnect, Studio deletes the YouTube tokens, the connected email address, and the channel name and ID it holds, right away, and asks Google to end the connection.
 
-If you remove access only in your Google settings, Studio finds out the next time it is used on that computer, when it checks with Google whether the connection still works. At that point Google refuses the connection, and Studio then deletes the YouTube tokens and the channel name and ID it holds.
+If you remove access only in your Google settings, Studio finds out the next time it is used on that computer, when it checks with Google whether the connection still works. At that point Google refuses the connection, and Studio then deletes the YouTube tokens, the connected email address, and the channel name and ID it holds.
 
 You can delete a sermon in Studio. To delete the church and everything Studio holds for it, go to Settings, then Church, and type the church's name to confirm. When you delete the church, Studio removes the church's recordings, sermons, clips, tokens and files from that computer, including uploads that never became a sermon, and then asks Google to end the YouTube connection. Videos already posted to YouTube stay on YouTube; you remove those there if you want them taken down. If Studio cannot reach Google at that moment, what it held locally is deleted anyway, and Studio tells you how to remove access in your Google settings.
 
