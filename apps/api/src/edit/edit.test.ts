@@ -236,6 +236,41 @@ describe("BUG-raw-service: sentences on a full service's handoffs (word timings 
     expect(snapped.endSeconds).toBeLessThan(6633.4);
   });
 
+  describe("BUG-#7: an altar call with the band's pad under it ends at the preacher's last words, before the song", () => {
+    // Word timings from the real 2:15:10 service. The pad made the voice print let go of him at 7269, 15 s before
+    // "Just come." (hand-marked end 7284.5); he then calls out "Hallelujah" as the band takes over, and whisper
+    // marks music only after the first sung line.
+    const voiceEnd: Boundaries = { startSeconds: 4412, endSeconds: 7269, method: "audio" };
+    const altarCall = [
+      ...words(7264.74, "And God's going to do this."),
+      ...words(7268.5, "Hallelujah."),
+      ...words(7270.6, "Just keep coming, in close. Just keep coming.", 0.5),
+      ...words(7275.7, "Young and old, rich and poor, successful in failures. Doesn't matter. Just come.", 0.55),
+    ];
+    const lastWordEnd = 7275.7 + 13 * 0.55; // "come."
+    const handover = [...words(7283.9, "Hallelujah."), ...words(7287, "Hallelujah."), ...words(7290.3, "Hallelujah.")];
+    const song = [...words(7292.2, "I have decided to follow Jesus.", 0.8), ...words(7299, "♪")];
+    const endWith = (transcript: { startSeconds: number; endSeconds: number; text: string }[]) => snapToSentences(voiceEnd, transcript).endSeconds;
+    const whereTheVoiceEnded = 7264.74 + 6 * 0.3 + 0.5; // after "do this.", as before the fix
+
+    test("AC:EDIT-2 carried through his words over the pad, ending before the \"Hallelujah\"s and the song", () => {
+      const snapped = snapToSentences(voiceEnd, [...altarCall, ...handover, ...song]);
+      expect(snapped.endSeconds).toBeCloseTo(lastWordEnd + 0.5, 1);
+      expect(snapped.endSeconds).toBeLessThan(7283.9);
+      expect(snapped.notes?.join(" ")).toContain("Just come.");
+      // Music straight after his last words is the handover too.
+      expect(endWith([...altarCall, ...words(7284, "♪"), ...song])).toBeCloseTo(lastWordEnd + 0.5, 1);
+    });
+
+    test.each([
+      ["no song or praise calls follow his words (the transcript just ends)", [...altarCall]],
+      ["a 4 s pause, then someone else hands over to the band", [...words(7264.74, "And God's going to do this."), ...words(7271, "Let's stand and worship. Hallelujah. Hallelujah."), ...song]],
+      ["a closing cue before the song", [...altarCall.slice(0, 7), ...words(7270.6, "Before you go, grab a connect card."), ...words(7272.6, "Hallelujah. Hallelujah."), ...song]],
+    ])("AC:EDIT-2 not carried when the words don't reach the song without a break: %s", (_, transcript) => {
+      expect(endWith(transcript)).toBeCloseTo(whereTheVoiceEnded, 1);
+    });
+  });
+
   test("non-speech tokens and whisper's stretched last word do not make sentences", () => {
     const s = sentencesFromWords([
       { startSeconds: 0, endSeconds: 0.4, text: "(audience" },

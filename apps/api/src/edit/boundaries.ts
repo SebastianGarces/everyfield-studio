@@ -284,6 +284,8 @@ export interface Sentence {
   words: number;
   /** Whisper's word starts are reliable; its word ends stretch toward the next word. */
   lastWordStartSeconds: number;
+  /** Each word with its end capped like the sentence's, for cutting after a word inside it. */
+  wordTimes: { text: string; startSeconds: number; endSeconds: number }[];
 }
 
 /**
@@ -294,10 +296,10 @@ export interface Sentence {
  */
 export function sentencesFromWords(words: TranscriptSegment[], pauseSeconds = 0.8, maxWordSeconds = 1.2): Sentence[] {
   const out: Sentence[] = [];
-  let cur: { start: number; end: number; lastStart: number; parts: string[] } | null = null;
+  let cur: { start: number; end: number; lastStart: number; parts: string[]; times: Sentence["wordTimes"] } | null = null;
   let inAside = false;
   const close = () => {
-    if (cur && cur.parts.length) out.push({ startSeconds: cur.start, endSeconds: cur.end, text: cur.parts.join(" "), words: cur.parts.length, lastWordStartSeconds: cur.lastStart });
+    if (cur && cur.parts.length) out.push({ startSeconds: cur.start, endSeconds: cur.end, text: cur.parts.join(" "), words: cur.parts.length, lastWordStartSeconds: cur.lastStart, wordTimes: cur.times });
     cur = null;
   };
   for (const w of [...words].sort((a, b) => a.startSeconds - b.startSeconds)) {
@@ -306,13 +308,17 @@ export function sentencesFromWords(words: TranscriptSegment[], pauseSeconds = 0.
     if (/^[[(]/.test(t)) inAside = true;
     if (inAside || /^[♪*-]+$/.test(t) || !/[a-z0-9]/i.test(t)) {
       if (/[\])]$/.test(t)) inAside = false;
+      // Music ends a sentence: words on either side of it are not one sentence.
+      if (/♪/.test(t)) close();
       continue;
     }
     const end = Math.min(w.endSeconds, w.startSeconds + maxWordSeconds);
     if (cur && w.startSeconds - cur.end >= pauseSeconds) close();
-    if (!cur) cur = { start: w.startSeconds, end, lastStart: w.startSeconds, parts: [] };
+    if (!cur) cur = { start: w.startSeconds, end, lastStart: w.startSeconds, parts: [], times: [] };
     cur.lastStart = w.startSeconds;
-    cur.parts.push(t.replace(/^[-"“]+/, ""));
+    const word = t.replace(/^[-"“]+/, "");
+    cur.parts.push(word);
+    cur.times.push({ text: word, startSeconds: w.startSeconds, endSeconds: end });
     cur.end = Math.max(cur.end, end);
     if (/[.?!]["”]?$/.test(t)) close();
   }
@@ -333,6 +339,10 @@ export interface SnapOptions {
   /** The most a snap may move a boundary outward, and inward (a greeting skipped, a sentence near its edge). */
   maxOutwardSeconds?: number;
   maxInwardSeconds?: number;
+  /** How far past the voice's end the end may be carried to the preacher's last words before a song. */
+  maxCarrySeconds?: number;
+  /** A pause this long ends the preacher's run of words: nothing past it is carried. */
+  carryPauseSeconds?: number;
 }
 
 /**
@@ -384,7 +394,90 @@ export function snapToSentences(b: Boundaries, words: TranscriptSegment[], opts:
     const after = sentences[lastIndex + 1];
     const proposed = Math.min(last.endSeconds + tail, after ? after.startSeconds - 0.1 : Infinity);
     if (proposed - b.endSeconds <= maxOut && b.endSeconds - proposed <= maxIn) end = proposed;
+    const carried = carryToSong(sentences, lastIndex, musicMarks(words), opts.carryPauseSeconds ?? 3, tail);
+    if (carried && carried.endSeconds > end && carried.endSeconds - b.endSeconds <= (opts.maxCarrySeconds ?? 30)) {
+      end = carried.endSeconds;
+      notes.push(`Ends at the preacher's last words before the song ("…${carried.lastWords}"), with the band already playing under him`);
+    }
   }
   if (!(end - start > 60)) return b;
   return { ...b, startSeconds: round(start), endSeconds: round(end), notes };
+}
+
+/** Where whisper heard music: a ♪, or an aside such as "[music]" or "(upbeat music)". */
+function musicMarks(words: TranscriptSegment[]): number[] {
+  const marks: number[] = [];
+  let aside: number | null = null;
+  for (const w of [...words].sort((a, b) => a.startSeconds - b.startSeconds)) {
+    const t = w.text.trim();
+    if (/^[[(]/.test(t)) aside = w.startSeconds;
+    if (/♪/.test(t) || (aside !== null && /music|singing/i.test(t))) marks.push(aside ?? w.startSeconds);
+    if (/[\])]$/.test(t)) aside = null;
+  }
+  return marks;
+}
+
+/** Praise words a preacher calls out as the band comes in; a phrase made only of these is not the sermon. */
+const EXCLAMATION_WORDS = new Set(["hallelujah", "halleluiah", "alleluia", "amen", "hosanna", "glory", "praise", "the", "thank", "thanks", "you", "lord", "god", "jesus", "yes", "oh", "wow"]);
+const isExclamation = (phrase: string[]) => phrase.every((w) => EXCLAMATION_WORDS.has(w.toLowerCase().replace(/[^a-z]/g, "")));
+
+/**
+ * The end of an altar call the band plays under (issue #7). The pad colours the preacher's voice, so the voice
+ * print lets go of him several sentences before he stops, and no audio signal tried tells him from the song that
+ * follows. His words do: he keeps talking without a real pause, then hands over to the band with a run of
+ * "hallelujah"s, and whisper hears music. Carry the end through his sentences and end after his last words,
+ * before the "hallelujah"s.
+ *
+ * Carried only when the run of words reaches that handover (two praise calls in a row, or music): a long pause,
+ * a closing cue, or the end of what was transcribed leaves the end where it was, because keeping any of the song
+ * is worse than losing a few seconds of altar call. A single "Hallelujah." between sentences does not end it.
+ */
+function carryToSong(sentences: Sentence[], lastIndex: number, marks: number[], maxPause: number, tail: number): { endSeconds: number; lastWords: string } | null {
+  // The words after the last sentence the voice reached, in phrases split at punctuation and at sentence ends.
+  type Phrase = { words: Sentence["wordTimes"]; sentence: Sentence };
+  const phrases: Phrase[] = [];
+  for (const sentence of sentences.slice(lastIndex + 1)) {
+    let words: Sentence["wordTimes"] = [];
+    for (const w of sentence.wordTimes) {
+      words.push(w);
+      if (/[,.?!;:]["”]?$/.test(w.text)) {
+        phrases.push({ words, sentence });
+        words = [];
+      }
+    }
+    if (words.length) phrases.push({ words, sentence });
+  }
+  const before = sentences[lastIndex]!;
+  let prevEnd = before.endSeconds;
+  let prevStart = before.lastWordStartSeconds;
+  let kept: Phrase["words"][number] | null = null;
+  let praise = 0;
+  const handedOver = (() => {
+    for (const p of phrases) {
+      const start = p.words[0]!.startSeconds;
+      const mark = marks.find((m) => m >= prevStart && m <= start);
+      if (mark !== undefined) return mark - prevEnd < maxPause;
+      if (start - prevEnd >= maxPause || hasCue(p.sentence.text, AFTER_SERMON_CUES)) return false;
+      if (isExclamation(p.words.map((w) => w.text))) {
+        if (++praise >= 2) return true;
+      } else {
+        praise = 0;
+        kept = p.words.at(-1)!;
+      }
+      prevEnd = p.words.at(-1)!.endSeconds;
+      prevStart = p.words.at(-1)!.startSeconds;
+    }
+    // Out of words: carried only if music follows straight after them.
+    const mark = marks.find((m) => m >= prevStart);
+    return mark !== undefined && mark - prevEnd < maxPause;
+  })();
+  const last = kept as Phrase["words"][number] | null; // assigned inside the walk, which TypeScript can't follow
+  if (!handedOver || !last) return null;
+  const all = phrases.flatMap((p) => p.words);
+  const at = all.indexOf(last);
+  const nextStart = all[at + 1]?.startSeconds ?? marks.find((m) => m > last.startSeconds) ?? Infinity;
+  return {
+    endSeconds: round(Math.min(last.endSeconds + tail, nextStart - 0.1)),
+    lastWords: all.slice(Math.max(0, at - 3), at + 1).map((w) => w.text).join(" "),
+  };
 }
