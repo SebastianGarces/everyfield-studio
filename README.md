@@ -131,6 +131,12 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
 - **Run with `bun run build && bun run start`, not `dev`.** `dev` restarts the API and worker on every file save; a
   render in progress is stopped and starts over from the beginning (no attempt is lost, and no half-written master
   is kept, but a 90-minute render begins again).
+- **Start the live app with `scripts/live.sh start`, and stop it with `scripts/live.sh stop`.** `nohup bun run start &`
+  stays in the process group of the shell, terminal or agent that ran it, so tearing that down stops the app, and its
+  log says only `script "start" was terminated by signal SIGTERM`. `live.sh` runs the app in a session of its own,
+  logs to `~/studio-backups/app-<commit>-<time>.log`, and writes each stop and who asked for it into that log. A
+  SIGTERM with no `live.sh stop` line above it came from outside the script. `scripts/live.sh status` shows what
+  holds :3000 and :3001.
 
 ## Check, test, build
 
