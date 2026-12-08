@@ -3,6 +3,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { env } from "./env.ts";
 import { describeLocalAi } from "./ai/model.ts";
+import { describeLocalAligner } from "./clips/aligner.ts";
 import { describeLocalTranscriber } from "./edit/transcriber.ts";
 import { handlers } from "./jobs/handlers/index.ts";
 import { runWorker } from "./jobs/worker.ts";
@@ -25,6 +26,7 @@ const controller = new AbortController();
 const workerId = `${hostname()}:${process.pid}`;
 console.log(`studio worker ${workerId} polling (media: ${env.mediaDir})`);
 console.log(await describeLocalTranscriber());
+console.log(await describeLocalAligner());
 console.log(await describeLocalAi());
 const worker = runWorker({ db, storage, handlers, workerId, youtube, signal: controller.signal });
 

@@ -1,9 +1,10 @@
-import { padAfter, padBefore, START_SLACK_SECONDS, type Word } from "@studio/shared";
+import { CLIP_RULES, padAfter, padBefore, START_SLACK_SECONDS, type Word } from "@studio/shared";
 import { join } from "node:path";
 import { readWavLevels } from "../edit/analysis.ts";
 import type { Transcriber } from "../edit/transcriber.ts";
 import { extractAudioArgs, run } from "../media/ffmpeg.ts";
 import { alignWordsToAudio } from "./align.ts";
+import type { Aligner } from "./aligner.ts";
 
 /**
  * Why clips re-time their words. The sermon is transcribed once, end to end, and whisper's word times drift
@@ -112,47 +113,114 @@ function clipEdges(words: Word[], c: ClipWindow): { first: number; last: number 
   return first < 0 ? null : { first, last };
 }
 
+/** How a clip's word times were set: aligned to its audio, re-heard by whisper, or kept from the sermon-long pass. */
+export type TimingMethod = "aligner" | "whisper" | "sermon-long";
+
 /**
- * The words of each clip, heard again on their own from the master (see above), with each boundary moved onto
- * the audio's pauses as for the whole sermon. Returns all words with those stretches re-timed, and each clip's
- * window padded around its re-timed first and last word. A clip whose re-hearing fails keeps the sermon-long
- * times and its window (`onError` is told): better timing must never stop clips being made.
+ * Each clip's words re-timed from its own audio (the clip ± RETIME_MARGIN_SECONDS of the master), best first:
+ * 1. `aligner`: the known words force-aligned to the audio (see aligner.ts);
+ * 2. `transcriber`: the stretch heard again by whisper, word boundaries moved onto the audio's pauses;
+ * 3. neither worked: the sermon-long times stay.
+ * A failure at one level is told to `onError` and the next is tried: better timing must never stop clips being
+ * made. Returns all words, each clip's window padded around its re-timed first and last word (kept as picked if
+ * that would take the clip outside CLIP_RULES' length), and how each clip was timed.
  */
 export async function retimeClips(
   words: Word[],
   clips: ClipWindow[],
-  opts: { master: string; transcriber: Transcriber; workDir: string; bounds: { lo: number; hi: number }; signal?: AbortSignal; onError?: (err: unknown) => void },
-): Promise<{ words: Word[]; windows: ClipWindow[] }> {
+  opts: {
+    master: string;
+    /** How long the master is: the aligner keeps an edge only where the clip's audio was cut out of a longer one. */
+    masterSeconds: number;
+    aligner?: Aligner | null;
+    transcriber?: Transcriber | null;
+    workDir: string;
+    bounds: { lo: number; hi: number };
+    signal?: AbortSignal;
+    onError?: (err: unknown, method: Exclude<TimingMethod, "sermon-long">) => void;
+  },
+): Promise<{ words: Word[]; windows: ClipWindow[]; methods: TimingMethod[] }> {
   // Words keep their index through re-timing, so each clip's edges are found once, on the times it was picked on.
   const edges = clips.map((c) => clipEdges(words, c));
+  const methods: TimingMethod[] = [];
   let out = words;
   for (const c of clips) {
-    const range = { startSeconds: Math.max(0, c.startSeconds - RETIME_MARGIN_SECONDS), endSeconds: c.endSeconds + RETIME_MARGIN_SECONDS };
+    const range = { startSeconds: Math.max(0, c.startSeconds - RETIME_MARGIN_SECONDS), endSeconds: Math.min(opts.masterSeconds, c.endSeconds + RETIME_MARGIN_SECONDS) };
     const wav = join(opts.workDir, `retime-${Math.round(range.startSeconds * 1000)}.wav`);
+    const shift = (w: Word) => ({ ...w, startSeconds: w.startSeconds + range.startSeconds, endSeconds: w.endSeconds + range.startSeconds });
+    let method: TimingMethod = "sermon-long";
     try {
       await run("ffmpeg", extractAudioArgs(opts.master, wav, range), { signal: opts.signal });
-      const duration = range.endSeconds - range.startSeconds;
-      const heard = await opts.transcriber.transcribe(wav, { startSeconds: 0, endSeconds: duration }, opts.workDir, { granularity: "word", signal: opts.signal });
-      const aligned = alignWordsToAudio(heard, (await readWavLevels(wav)).db).map((w) => ({
-        ...w,
-        startSeconds: w.startSeconds + range.startSeconds,
-        endSeconds: w.endSeconds + range.startSeconds,
-      }));
-      out = transferTimings(out, aligned, range);
+      if (opts.aligner) {
+        try {
+          out = transferTimings(out, await alignedWords(opts.aligner, wav, out, range, opts.masterSeconds, opts.signal), range);
+          method = "aligner";
+        } catch (err) {
+          opts.signal?.throwIfAborted();
+          opts.onError?.(err, "aligner");
+        }
+      }
+      if (method === "sermon-long" && opts.transcriber) {
+        try {
+          const duration = range.endSeconds - range.startSeconds;
+          const heard = await opts.transcriber.transcribe(wav, { startSeconds: 0, endSeconds: duration }, opts.workDir, { granularity: "word", signal: opts.signal });
+          out = transferTimings(out, alignWordsToAudio(heard, (await readWavLevels(wav)).db).map(shift), range);
+          method = "whisper";
+        } catch (err) {
+          opts.signal?.throwIfAborted();
+          opts.onError?.(err, "whisper");
+        }
+      }
     } catch (err) {
+      // The clip's audio could not be cut out at all: keep the sermon-long times.
       opts.signal?.throwIfAborted();
-      opts.onError?.(err);
+      opts.onError?.(err, opts.aligner ? "aligner" : "whisper");
     } finally {
       await Bun.file(wav).delete().catch(() => {});
     }
+    methods.push(method);
   }
   // Windows from the final times (a neighbouring clip's margin may have re-timed this one's edges too). Padding
-  // words whose times did not move gives the window the picker made.
+  // words whose times did not move gives the window the picker made. A clip that re-padding would push outside the
+  // length rules (30 s to 3:00) keeps the window it was picked with.
   const windows = clips.map((c, n) => {
     const e = edges[n];
-    return e ? repadWindow(out, e.first, e.last, opts.bounds) : { startSeconds: c.startSeconds, endSeconds: c.endSeconds };
+    const kept = { startSeconds: c.startSeconds, endSeconds: c.endSeconds };
+    if (!e) return kept;
+    const w = repadWindow(out, e.first, e.last, opts.bounds);
+    const fits = (x: ClipWindow) => x.endSeconds - x.startSeconds >= CLIP_RULES.minSeconds && x.endSeconds - x.startSeconds <= CLIP_RULES.maxSeconds;
+    return fits(kept) && !fits(w) ? kept : w;
   });
-  return { words: out, windows };
+  return { words: out, windows, methods };
+}
+
+/** At least this share of the words must be placed, or the alignment is not trusted (garbled or wrong audio). */
+const MIN_ALIGNED_SHARE = 0.8;
+
+/**
+ * Words are aligned only this far inside the audio they are given. Their old times can be a second off, so a word
+ * listed near the audio's edge may be spoken past it; forced alignment must place every word it is given and
+ * would crush those into the last frames (seen when measuring: 15 words squeezed into 2 s). The audio beyond
+ * the outermost listed words is matched to silence instead, which the aligner allows.
+ */
+export const ALIGN_EDGE_SECONDS = 2;
+
+/** The words inside `range`, with the times the aligner found for them in the range's WAV (seconds of the master). */
+async function alignedWords(aligner: Aligner, wav: string, words: Word[], range: ClipWindow, masterSeconds: number, signal?: AbortSignal): Promise<Word[]> {
+  // Where the audio was cut out of a longer recording, the words stay ALIGN_EDGE_SECONDS inside the cut. At the
+  // recording's own start or end there is no speech beyond it, so words listed up to ALIGN_EDGE_SECONDS past it
+  // (their old times may be that far off) are spoken inside the audio and are aligned too.
+  const lo = range.startSeconds > 0 ? range.startSeconds + ALIGN_EDGE_SECONDS : range.startSeconds - ALIGN_EDGE_SECONDS;
+  const hi = range.endSeconds < masterSeconds - 0.05 ? range.endSeconds - ALIGN_EDGE_SECONDS : range.endSeconds + ALIGN_EDGE_SECONDS;
+  const inside = words.filter((w) => w.text.trim() && w.startSeconds >= lo && w.endSeconds <= hi);
+  if (inside.length === 0) throw new Error("no words to align in this clip");
+  const times = await aligner.align(wav, inside.map((w) => w.text.trim()), { signal });
+  const placed = inside.flatMap((w, i) => {
+    const t = times[i];
+    return t ? [{ text: w.text, startSeconds: t.startSeconds + range.startSeconds, endSeconds: t.endSeconds + range.startSeconds }] : [];
+  });
+  if (placed.length < MIN_ALIGNED_SHARE * inside.length) throw new Error(`the aligner placed only ${placed.length} of ${inside.length} words`);
+  return placed;
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000;

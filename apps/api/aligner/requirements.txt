@@ -1,0 +1,4 @@
+# The caption aligner's Python packages (see README.md). Installed by setup.sh into a user-local virtualenv only.
+torch==2.9.1
+transformers==4.57.1
+numpy==2.3.5

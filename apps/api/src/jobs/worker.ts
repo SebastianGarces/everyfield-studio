@@ -2,6 +2,7 @@ import { type Db, processingJobs, sermons } from "@studio/db";
 import { and, eq } from "drizzle-orm";
 import { type MediaStorage, sermonDir } from "../media/storage.ts";
 import { type AiBackendSource, localAiBackend } from "../ai/model.ts";
+import { type AlignerSource, localAligner } from "../clips/aligner.ts";
 import { localTranscriber, type TranscriberSource } from "../edit/transcriber.ts";
 import { reapOrphans } from "../media/children.ts";
 import type { YouTubeApi } from "../youtube/google.ts";
@@ -19,6 +20,8 @@ export interface RunOnceOptions {
   youtube?: YouTubeApi | null;
   /** Speech-to-text for clips; the local whisper.cpp unless a test supplies one. */
   transcriber?: TranscriberSource;
+  /** Forced aligner for caption timing; the local install unless a test supplies one (or `async () => null`). */
+  aligner?: AlignerSource;
   /** The language-model backend for AI features; `STUDIO_AI` and the installed CLI decide unless a test supplies one. */
   ai?: AiBackendSource;
 }
@@ -44,6 +47,7 @@ export async function runOnce(
     signal: opts.signal ?? new AbortController().signal,
     youtube: opts.youtube ?? null,
     transcriber: opts.transcriber ?? (() => localTranscriber()),
+    aligner: opts.aligner ?? (() => localAligner()),
     ai: opts.ai ?? (() => localAiBackend()),
   };
   log("claimed", { attempt: job.attempts });

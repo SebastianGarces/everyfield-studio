@@ -118,7 +118,7 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
  * after the clips were saved does not ask the judge again.
  */
 export const makeClips: JobKindHandler = {
-  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, ai: findBackend }) {
+  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, aligner: findAligner, ai: findBackend }) {
     const payload = job.payload as unknown as MakeClipsPayload;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
     if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
@@ -160,25 +160,34 @@ export const makeClips: JobKindHandler = {
       throw new NonRetryableError(`No stretch of ${formatClipLength(CLIP_RULES.minSeconds)} to ${formatClipLength(CLIP_RULES.maxSeconds)} of speech that starts and ends on a full sentence was found.`);
     }
 
-    // Each new clip's words heard again on their own: the sermon-long transcript's word times drift (see retime.ts).
+    // Each new clip's words re-timed from its own audio: the sermon-long transcript's word times drift (see retime.ts).
     let timedWords = words;
-    const listener = picked.length && !saved.length ? await findTranscriber?.() : null;
-    if (listener && sermon.masterStorageKey) {
-      await step("pick_moments", "running", "Timing the captions to each clip");
-      const workDir = (await storage.prepareWrite(key("work/x"))).replace(/\/x$/, "");
-      const retimed = await retimeClips(words, picked, {
-        master: storage.pathFor(sermon.masterStorageKey),
-        transcriber: listener,
-        workDir,
-        bounds: { lo: range.withinStartSeconds, hi: range.withinEndSeconds },
-        signal,
-        onError: (err) => log("re-timing a clip failed; it keeps the sermon-long word times", { error: err instanceof Error ? err.message : String(err) }),
-      });
-      timedWords = retimed.words;
-      // Cut points padded around the re-timed first and last word, so no clip loses either.
-      picked = picked.map((p, i) => ({ ...p, ...retimed.windows[i]! }));
-      const cache: CachedWords = { transcriber: transcriberName, words: timedWords, alignment: WORD_ALIGNMENT };
-      await storage.write(wordsKey(sermon.churchId, sermon.id, payload.editRevision), JSON.stringify(cache));
+    if (picked.length && !saved.length && sermon.masterStorageKey) {
+      const aligner = await findAligner().catch(() => null);
+      const listener = aligner ? await findTranscriber().catch(() => null) : await findTranscriber();
+      if (aligner || listener) {
+        await step("pick_moments", "running", `Timing the captions to each clip with ${aligner?.name ?? listener!.name}`);
+        const workDir = (await storage.prepareWrite(key("work/x"))).replace(/\/x$/, "");
+        const retimed = await retimeClips(words, picked, {
+          master: storage.pathFor(sermon.masterStorageKey),
+          masterSeconds: sermon.durationSeconds ?? Infinity,
+          aligner,
+          transcriber: listener,
+          workDir,
+          bounds: { lo: range.withinStartSeconds, hi: range.withinEndSeconds },
+          signal,
+          onError: (err, method) =>
+            log(method === "aligner" ? "aligning a clip's words failed; using whisper's times for it" : "re-hearing a clip failed; it keeps the sermon-long word times", {
+              error: err instanceof Error ? err.message : String(err),
+            }),
+        });
+        log("clip word timing", { methods: retimed.methods });
+        timedWords = retimed.words;
+        // Cut points padded around the re-timed first and last word, so no clip loses either.
+        picked = picked.map((p, i) => ({ ...p, ...retimed.windows[i]! }));
+        const cache: CachedWords = { transcriber: transcriberName, words: timedWords, alignment: WORD_ALIGNMENT };
+        await storage.write(wordsKey(sermon.churchId, sermon.id, payload.editRevision), JSON.stringify(cache));
+      }
     }
     // Clip copy, before saving, so each clip row is written once with its final title and caption.
     let copy: CopyResult<ClipCopy> | null = null;

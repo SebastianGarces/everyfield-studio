@@ -252,7 +252,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
   const detail = async (id: string) => (await (await call(`/api/sermons/${id}`)).json()) as SermonDetail;
   const work = async () => {
     let n = 0;
-    while (await runOnce(db, storage, handlers, "test-worker", { youtube: google.api, transcriber, ai: async () => fakeModel() })) n++;
+    while (await runOnce(db, storage, handlers, "test-worker", { youtube: google.api, transcriber, aligner: async () => null, ai: async () => fakeModel() })) n++;
     return n;
   };
 
