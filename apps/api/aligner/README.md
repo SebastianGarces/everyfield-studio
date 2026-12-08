@@ -17,5 +17,20 @@ at its first letter, instead of trusting whisper's guess of when it was said.
   times and the job log says `aligning a clip's words failed; using whisper's times for it`. Clips are always made.
 - **Uninstall:** delete `~/.cache/everyfield-studio/aligner`.
 
+**Speech that is not in the transcript.** Whisper leaves out stutters, false starts and fillers, and a clip's audio
+can begin before its first listed word. The alignment path may take, between two words:
+- the word just said, said again: a stutter, so the word stays on its first saying when the sayings are about
+  equally clear;
+- then unlisted speech, at a cost, so words the model hears are not skipped.
+
+Without that, the nearest listed word was stretched over the extra speech, up to about 0.6 s off.
+
+- **Limits:**
+  - Only a one-word repeat of the word just said is modelled. A multi-word restart is unlisted speech.
+  - The two costs (`UNLISTED_SPEECH_PENALTY`, `REPEAT_PENALTY`) were chosen from a 3-point sweep on the clips of
+    one sermon. They are not validated on other sermons.
+- **Tests:** `python3 -m unittest discover -s apps/api/aligner -p 'test_*.py'` checks the search on made-up
+  log-probabilities (numpy only, no model). `bun test` runs it too when it finds a Python with numpy.
+
 `align.py` reads `{wav, words}` JSON on stdin and writes each word's `{startSeconds, endSeconds}` (or null for a word
 with no letters, like "3") on stdout. `src/clips/aligner.ts` runs it; `src/clips/retime.ts` decides when.
