@@ -155,7 +155,7 @@ export const makeClips: JobKindHandler = {
       onError: (err) => log("clip judge failed; using rule picks", { error: err instanceof Error ? err.message : String(err) }),
     });
     if (chosen.problems.length) log("clip judge answers had problems", { problems: chosen.problems, by: chosen.by });
-    const picked = chosen.picks;
+    let picked = chosen.picks;
     if (picked.length === 0 && !saved.length) {
       throw new NonRetryableError(`No stretch of ${formatClipLength(CLIP_RULES.minSeconds)} to ${formatClipLength(CLIP_RULES.maxSeconds)} of speech that starts and ends on a full sentence was found.`);
     }
@@ -166,7 +166,17 @@ export const makeClips: JobKindHandler = {
     if (listener && sermon.masterStorageKey) {
       await step("pick_moments", "running", "Timing the captions to each clip");
       const workDir = (await storage.prepareWrite(key("work/x"))).replace(/\/x$/, "");
-      timedWords = await retimeClips(words, picked, { master: storage.pathFor(sermon.masterStorageKey), transcriber: listener, workDir, signal });
+      const retimed = await retimeClips(words, picked, {
+        master: storage.pathFor(sermon.masterStorageKey),
+        transcriber: listener,
+        workDir,
+        bounds: { lo: range.withinStartSeconds, hi: range.withinEndSeconds },
+        signal,
+        onError: (err) => log("re-timing a clip failed; it keeps the sermon-long word times", { error: err instanceof Error ? err.message : String(err) }),
+      });
+      timedWords = retimed.words;
+      // Cut points padded around the re-timed first and last word, so no clip loses either.
+      picked = picked.map((p, i) => ({ ...p, ...retimed.windows[i]! }));
       const cache: CachedWords = { transcriber: transcriberName, words: timedWords, alignment: WORD_ALIGNMENT };
       await storage.write(wordsKey(sermon.churchId, sermon.id, payload.editRevision), JSON.stringify(cache));
     }

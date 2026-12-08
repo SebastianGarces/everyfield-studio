@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { CAPTION_STRIP } from "@studio/shared";
 import { reelArgs, run } from "../media/ffmpeg.ts";
 import { blankStripPng, captionConcatList, captionFont, captionLines, captionStates, renderCaptionPng } from "./captions.ts";
-import { transferTimings } from "./retime.ts";
+import { retimeClips, transferTimings } from "./retime.ts";
+import { windowBounds } from "./pick.ts";
 import { bestWindow, chooseFraming, motionColumns } from "./framing.ts";
 import { pickClips, snapToSentences, toSentences, type Word } from "./pick.ts";
 
@@ -177,6 +178,52 @@ describe("caption timing (BUG-#43)", () => {
       if (w.text !== "navel" && w.text !== "the") expect(w.startSeconds).toBeCloseTo(truth[i]!.startSeconds, 3);
     });
     for (let i = 1; i < out.length; i++) expect(out[i]!.startSeconds).toBeGreaterThanOrEqual(out[i - 1]!.endSeconds);
+  });
+});
+
+describe("caption re-timing keeps every clip whole (BUG-#43)", () => {
+  // The sermon-long transcript has every word 0.6 s late; the clip heard on its own has them right.
+  const sentences = ["Before this one.", "First words of the clip here.", "Last words end it now.", "After the clip."];
+  const long = speak(sentences, 0.6, 20).map((w) => ({ ...w, startSeconds: w.startSeconds + 0.6, endSeconds: w.endSeconds + 0.6 }));
+  const truth = speak(sentences, 0.6, 20);
+  const picked = windowBounds(toSentences(long), 1, 2);
+  const withMaster = async (fn: (master: string, dir: string) => Promise<void>) => {
+    const dir = await mkdtemp(join(tmpdir(), "studio-retime-"));
+    try {
+      const master = join(dir, "master.wav");
+      await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "sine=f=220:r=16000:d=45", master]);
+      await fn(master, dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("BUG-#43: re-heard words 0.6 s earlier move the cut points, so the clip keeps its first and last word", async () => {
+    // Kept as picked, the window would now cut "First" off: the sermon-long times put it 0.6 s later than it is said.
+    expect(captionLines(truth, picked.startSeconds, picked.endSeconds)[0]!.text).not.toMatch(/^FIRST/);
+    await withMaster(async (master, dir) => {
+      const range = Math.max(0, picked.startSeconds - 10);
+      const listener = { name: "test", transcribe: async () => truth.map((w) => ({ ...w, startSeconds: w.startSeconds - range, endSeconds: w.endSeconds - range })) };
+      const out = await retimeClips(long, [picked], { master, transcriber: listener, workDir: dir, bounds: { lo: 0, hi: 60 } });
+      const [win] = out.windows;
+      const lines = captionLines(out.words, win!.startSeconds, win!.endSeconds);
+      expect(lines.map((l) => l.text).join(" ")).toBe("FIRST WORDS OF THE CLIP HERE. LAST WORDS END IT NOW.");
+      expect(lines[0]!.words![0]).toBeCloseTo(truth[3]!.startSeconds - win!.startSeconds, 3);
+      // Padded inside the pauses around it, never into "one." before or "After" behind.
+      expect(win!.startSeconds).toBeGreaterThan(truth[2]!.endSeconds);
+      expect(win!.endSeconds).toBeLessThan(truth[14]!.startSeconds);
+    });
+  });
+
+  test("BUG-#43: a clip that cannot be heard again keeps the sermon-long times and is still made", async () => {
+    await withMaster(async (master, dir) => {
+      const errors: unknown[] = [];
+      const deaf = { name: "test", transcribe: async () => { throw new Error("whisper-cli exited 1"); } };
+      const out = await retimeClips(long, [picked], { master, transcriber: deaf, workDir: dir, bounds: { lo: 0, hi: 60 }, onError: (e) => errors.push(e) });
+      expect(errors).toHaveLength(1);
+      expect(out.words).toEqual(long);
+      expect(out.windows).toEqual([picked]);
+    });
   });
 });
 

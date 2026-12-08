@@ -1,4 +1,4 @@
-import type { Word } from "@studio/shared";
+import { padAfter, padBefore, START_SLACK_SECONDS, type Word } from "@studio/shared";
 import { join } from "node:path";
 import { readWavLevels } from "../edit/analysis.ts";
 import type { Transcriber } from "../edit/transcriber.ts";
@@ -70,7 +70,7 @@ export function transferTimings(words: Word[], heard: Word[], range: { startSeco
     w.endSeconds = round(Math.max(start + 0.02, end));
   }
   // Keep the words in order where the re-timed stretch meets the old one.
-  for (let i = lo + first + 1; i <= lo + last + 1 && i < out.length; i++) {
+  for (let i = Math.max(1, lo + first); i <= lo + last + 1 && i < out.length; i++) {
     const prev = out[i - 1]!;
     if (out[i]!.startSeconds < prev.startSeconds) out[i]!.startSeconds = prev.startSeconds;
     if (prev.endSeconds > out[i]!.startSeconds) prev.endSeconds = out[i]!.startSeconds;
@@ -78,21 +78,59 @@ export function transferTimings(words: Word[], heard: Word[], range: { startSeco
   return out;
 }
 
+/** A clip's cut points. */
+export interface ClipWindow {
+  startSeconds: number;
+  endSeconds: number;
+}
+
+/**
+ * The cut points of a clip whose words were re-timed: padded around its first and last word's new times, the way
+ * the picker pads them (`windowBounds`). Re-timing moves words by up to a second; a window kept from the old times
+ * could cut off its first or last word, or take in a neighbour's. `first`/`last`: indices into `words`.
+ */
+export function repadWindow(words: Word[], first: number, last: number, bounds: { lo: number; hi: number }): ClipWindow {
+  const spoken = (i: number, step: -1 | 1) => {
+    for (let k = i + step; k >= 0 && k < words.length; k += step) if (words[k]!.text.trim()) return words[k]!;
+    return null;
+  };
+  return {
+    startSeconds: padBefore(words[first]!.startSeconds, spoken(first, -1)?.endSeconds ?? null, Math.max(0, bounds.lo)),
+    endSeconds: padAfter(words[last]!.endSeconds, spoken(last, 1)?.startSeconds ?? null, bounds.hi),
+  };
+}
+
+/** Index of a clip's first and last spoken word (the ones its captions start and end on), or null. */
+function clipEdges(words: Word[], c: ClipWindow): { first: number; last: number } | null {
+  let first = -1;
+  let last = -1;
+  words.forEach((w, i) => {
+    if (!w.text.trim() || w.startSeconds < c.startSeconds - START_SLACK_SECONDS || w.startSeconds >= c.endSeconds) return;
+    if (first < 0) first = i;
+    last = i;
+  });
+  return first < 0 ? null : { first, last };
+}
+
 /**
  * The words of each clip, heard again on their own from the master (see above), with each boundary moved onto
- * the audio's pauses as for the whole sermon. Returns all words with those stretches re-timed.
+ * the audio's pauses as for the whole sermon. Returns all words with those stretches re-timed, and each clip's
+ * window padded around its re-timed first and last word. A clip whose re-hearing fails keeps the sermon-long
+ * times and its window (`onError` is told): better timing must never stop clips being made.
  */
 export async function retimeClips(
   words: Word[],
-  clipRanges: { startSeconds: number; endSeconds: number }[],
-  opts: { master: string; transcriber: Transcriber; workDir: string; signal?: AbortSignal },
-): Promise<Word[]> {
+  clips: ClipWindow[],
+  opts: { master: string; transcriber: Transcriber; workDir: string; bounds: { lo: number; hi: number }; signal?: AbortSignal; onError?: (err: unknown) => void },
+): Promise<{ words: Word[]; windows: ClipWindow[] }> {
+  // Words keep their index through re-timing, so each clip's edges are found once, on the times it was picked on.
+  const edges = clips.map((c) => clipEdges(words, c));
   let out = words;
-  for (const c of clipRanges) {
+  for (const c of clips) {
     const range = { startSeconds: Math.max(0, c.startSeconds - RETIME_MARGIN_SECONDS), endSeconds: c.endSeconds + RETIME_MARGIN_SECONDS };
     const wav = join(opts.workDir, `retime-${Math.round(range.startSeconds * 1000)}.wav`);
-    await run("ffmpeg", extractAudioArgs(opts.master, wav, range), { signal: opts.signal });
     try {
+      await run("ffmpeg", extractAudioArgs(opts.master, wav, range), { signal: opts.signal });
       const duration = range.endSeconds - range.startSeconds;
       const heard = await opts.transcriber.transcribe(wav, { startSeconds: 0, endSeconds: duration }, opts.workDir, { granularity: "word", signal: opts.signal });
       const aligned = alignWordsToAudio(heard, (await readWavLevels(wav)).db).map((w) => ({
@@ -101,11 +139,20 @@ export async function retimeClips(
         endSeconds: w.endSeconds + range.startSeconds,
       }));
       out = transferTimings(out, aligned, range);
+    } catch (err) {
+      opts.signal?.throwIfAborted();
+      opts.onError?.(err);
     } finally {
       await Bun.file(wav).delete().catch(() => {});
     }
   }
-  return out;
+  // Windows from the final times (a neighbouring clip's margin may have re-timed this one's edges too). Padding
+  // words whose times did not move gives the window the picker made.
+  const windows = clips.map((c, n) => {
+    const e = edges[n];
+    return e ? repadWindow(out, e.first, e.last, opts.bounds) : { startSeconds: c.startSeconds, endSeconds: c.endSeconds };
+  });
+  return { words: out, windows };
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
