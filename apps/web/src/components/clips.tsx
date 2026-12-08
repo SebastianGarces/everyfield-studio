@@ -1,9 +1,9 @@
-import { CLIP_RULES, CLIP_STEPS, clipKeep, formatClipLength, KEEP_LABELS, redoConfirmLine, redoPlan, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
+import { CLIP_RULES, CLIP_STEPS, clipKeep, formatClipLength, KEEP_LABELS, redoConfirmLine, redoPlan, sharePackName, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { editCaptions, editClipPost, makeClips, postClipYouTube, redoClips, removeClip } from "../lib/api";
 import { ConfirmDelete } from "./confirm-delete";
-import { clipTools, redoAvailable } from "../lib/clip-tools";
+import { clipTools, redoAvailable, sharePackAvailable } from "../lib/clip-tools";
 import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
 import { PlaybackClock } from "./playback-clock";
@@ -189,6 +189,7 @@ export function ClipsRail({
           ))}
         </ul>
       )}
+      {sharePackAvailable(s) && <SharePackDownload s={s} />}
       {current.length > 0 && pickedBy && (
         <p className="px-1 text-xs text-faint" data-testid="clips-picked-by">
           {pickedBy}
@@ -206,6 +207,23 @@ export function ClipsRail({
         </details>
       )}
     </section>
+  );
+}
+
+/**
+ * Download share pack: one zip of this edit's finished clips at full quality, numbered in posting order, with a post
+ * guide of their titles and post text, for whoever posts them. A plain link: the browser downloads it as it streams.
+ */
+function SharePackDownload({ s }: { s: SermonDetail }) {
+  const name = `${sharePackName(s.title, s.preachedOn)}.zip`;
+  return (
+    <div className="space-y-1.5 px-1" data-testid="share-pack">
+      <a className="btn-secondary min-h-11 w-full sm:min-h-0" href={`/api/sermons/${s.id}/share-pack.zip`} download={name} data-testid="share-pack-download">
+        <Icon name="download" />
+        Download share pack
+      </a>
+      <p className="text-xs text-faint text-pretty">One zip for whoever posts the clips: every finished clip at full quality, in posting order, with a guide of the titles and post text to paste.</p>
+    </div>
   );
 }
 

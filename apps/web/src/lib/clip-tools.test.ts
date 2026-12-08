@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clipTools, redoAvailable } from "./clip-tools";
+import { clipTools, redoAvailable, sharePackAvailable } from "./clip-tools";
 
 describe("clip tools", () => {
   const sermon = { editRevision: 2, masterUrl: "/media/master-r2.mp4" };
@@ -42,5 +42,17 @@ describe("Redo clips button", () => {
     expect(redoAvailable(sermon({ job: job("failed") }))).toBe(false);
     expect(redoAvailable(sermon({ status: "processing" }))).toBe(false);
     expect(redoAvailable(sermon({ transcriber: null }))).toBe(false);
+  });
+});
+
+describe("Download share pack button", () => {
+  const sermon = (clips: { editRevision: number; status: "ready" | "rendering" | "pending" | "failed"; url: string | null }[]) => ({ editRevision: 2, publishing: { clips: { clips } } });
+
+  test("AC:SHARE-PACK-1 shown only when the current edit has a finished clip", () => {
+    expect(sharePackAvailable(sermon([{ editRevision: 2, status: "ready", url: "/media/a.mp4" }]))).toBe(true);
+    expect(sharePackAvailable(sermon([{ editRevision: 2, status: "rendering", url: "/media/a.mp4" }, { editRevision: 2, status: "ready", url: "/media/b.mp4" }]))).toBe(true);
+    expect(sharePackAvailable(sermon([]))).toBe(false);
+    expect(sharePackAvailable(sermon([{ editRevision: 1, status: "ready", url: "/media/old.mp4" }]))).toBe(false);
+    expect(sharePackAvailable(sermon([{ editRevision: 2, status: "pending", url: null }, { editRevision: 2, status: "failed", url: null }]))).toBe(false);
   });
 });
