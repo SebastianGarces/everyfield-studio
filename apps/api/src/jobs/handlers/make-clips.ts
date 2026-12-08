@@ -1,6 +1,8 @@
 import { churches, clips, type Db, type DbTx, sermons } from "@studio/db";
 import { CLIP_RULES, formatClipLength } from "@studio/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
+import { redoPicks, replaceable } from "../../clips/redo.ts";
+import { clipsForRedo } from "../../routes/publishing.ts";
 import { captionLines } from "../../clips/captions.ts";
 import { applyCorrections, type Correction } from "../../ai/corrections.ts";
 import { type ClipCopy, type CopyResult, writeClipCopy } from "../../ai/copy.ts";
@@ -19,7 +21,12 @@ import type { JobKindHandler } from "../types.ts";
 
 export interface MakeClipsPayload {
   editRevision: number;
+  /** Set for Redo clips: the clip round it makes, and the one clip it replaces for Redo this one. */
+  redo?: { round: number; clipId?: string };
 }
+
+/** What every failed redo tells the pastor, before what went wrong. */
+export const REDO_KEPT = "Your clips are as they were.";
 
 /** Where Make clips caches the word timings of one edit revision (the trim editor reads them too). */
 export const wordsKey = (churchId: string, sermonId: string, revision: number) => sermonKey(churchId, sermonId, `work/words-r${revision}.json`);
@@ -118,8 +125,30 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
  * after the clips were saved does not ask the judge again.
  */
 export const makeClips: JobKindHandler = {
-  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, aligner: findAligner, ai: findBackend }) {
+  async run(job, ctx) {
     const payload = job.payload as unknown as MakeClipsPayload;
+    if (!payload.redo) return make(job, ctx);
+    // A redo changes nothing until its last step, so any failure leaves the old clips: say so, in plain words.
+    try {
+      return await make(job, ctx);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      ctx.log("redo clips failed; the old clips stay", { error: message });
+      if (err instanceof NonRetryableError) throw new NonRetryableError(`${message} ${REDO_KEPT}`, { cause: err });
+      throw new Error(`The new clips couldn't be made. ${REDO_KEPT}`, { cause: err });
+    }
+  },
+};
+
+/**
+ * Redo clips runs this same job for a later clip round: it picks, re-times and writes copy for new moments exactly as
+ * the first Make clips did, from the current edit's master (no re-edit), then in one transaction removes the clips it
+ * replaces, saves the new ones and bumps the sermon's clip round. Posted, scheduled and hand-edited clips stay, and
+ * no new moment overlaps one of them. A run whose round already landed changes nothing.
+ */
+const make: JobKindHandler["run"] = async (job, { db, storage, step, signal, log, transcriber: findTranscriber, aligner: findAligner, ai: findBackend }) => {
+    const payload = job.payload as unknown as MakeClipsPayload;
+    const redo = payload.redo ?? null;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
     if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
     if (sermon.editRevision !== payload.editRevision || !sermon.masterStorageKey || sermon.status !== "ready") {
@@ -140,11 +169,23 @@ export const makeClips: JobKindHandler = {
     const opening = sermon.editReport?.openingClipSeconds ?? 0;
     const closing = sermon.editReport?.closingClipSeconds ?? 0;
     const range = { withinStartSeconds: opening, withinEndSeconds: (sermon.durationSeconds ?? 0) - closing };
-    const saved = await db
-      .select({ id: clips.id })
-      .from(clips)
-      .where(and(eq(clips.sermonId, sermon.id), eq(clips.editRevision, payload.editRevision)))
-      .limit(1);
+    const saved = redo
+      ? sermon.clipRound >= redo.round
+        ? [{ id: "landed" }]
+        : []
+      : await db
+          .select({ id: clips.id })
+          .from(clips)
+          .where(and(eq(clips.sermonId, sermon.id), eq(clips.editRevision, payload.editRevision)))
+          .limit(1);
+    // What the redo replaces, and the clips staying beside the new ones (a new moment must not repeat one).
+    const current = redo && !saved.length ? (await clipsForRedo(db, sermon.id)).filter((c) => c.editRevision === payload.editRevision) : [];
+    const instead = redo?.clipId ? current.find((c) => c.id === redo.clipId) : undefined;
+    if (redo?.clipId && !saved.length && (!instead || !replaceable(instead, true))) {
+      throw new NonRetryableError(instead ? "That clip was posted since, so Studio left it as it is." : "That clip was removed, so there was nothing to redo.");
+    }
+    const replacing = current.filter((c) => (redo?.clipId ? c.id === redo.clipId : replaceable(c, false)));
+    const staying = current.filter((c) => !replacing.includes(c));
     const backend = saved.length ? null : await findBackend();
     const model = backend ? metered(backend, dbUsageSink(db), { sermonId: sermon.id }) : null;
     const judge = model ? clipJudge(model) : null;
@@ -155,7 +196,10 @@ export const makeClips: JobKindHandler = {
       onError: (err) => log("clip judge failed; using rule picks", { error: err instanceof Error ? err.message : String(err) }),
     });
     if (chosen.problems.length) log("clip judge answers had problems", { problems: chosen.problems, by: chosen.by });
-    let picked = chosen.picks;
+    let picked = redo && !saved.length ? redoPicks(chosen.picks, staying, instead) : chosen.picks;
+    if (redo && chosen.picks.length && !picked.length && !saved.length) {
+      throw new NonRetryableError("Every moment Studio found repeats a clip you kept, so there was nothing new to make.");
+    }
     if (picked.length === 0 && !saved.length) {
       throw new NonRetryableError(`No stretch of ${formatClipLength(CLIP_RULES.minSeconds)} to ${formatClipLength(CLIP_RULES.maxSeconds)} of speech that starts and ends on a full sentence was found.`);
     }
@@ -219,8 +263,38 @@ export const makeClips: JobKindHandler = {
       if (corrected.length) log("caption words corrected", { corrected });
     }
 
+    const newRow = (c: (typeof picked)[number], i: number, round: number) => ({
+      sermonId: sermon.id,
+      title: clipCopy(i)?.title ?? c.title,
+      startSeconds: c.startSeconds,
+      endSeconds: c.endSeconds,
+      editRevision: payload.editRevision,
+      round,
+      score: c.score,
+      reason: c.why,
+      socialCaption: clipCopy(i)?.socialCaption ?? null,
+      captions: captionLines(captionWords, c.startSeconds, c.endSeconds),
+    });
+    const removed: string[] = [];
+    let replaced = 0;
     const made = await db.transaction(async (tx) => {
-      await tx.select({ id: sermons.id }).from(sermons).where(eq(sermons.id, sermon.id)).for("update");
+      const [locked] = await tx.select({ clipRound: sermons.clipRound, editRevision: sermons.editRevision }).from(sermons).where(eq(sermons.id, sermon.id)).for("update");
+      if (redo) {
+        if (!locked || locked.editRevision !== payload.editRevision) throw new NonRetryableError("The sermon was edited again while the clips were being redone.");
+        if (locked.clipRound >= redo.round) {
+          return tx.select().from(clips).where(and(eq(clips.sermonId, sermon.id), eq(clips.editRevision, payload.editRevision), eq(clips.round, redo.round)));
+        }
+        // Checked again under the lock: a clip posted or edited while the redo ran stays.
+        const now = await clipsForRedo(tx, sermon.id);
+        const ids = now.filter((c) => replacing.some((r) => r.id === c.id) && replaceable(c, Boolean(redo.clipId))).map((c) => c.id);
+        const gone = ids.length ? await tx.delete(clips).where(inArray(clips.id, ids)).returning({ storageKey: clips.storageKey }) : [];
+        replaced = gone.length;
+        for (const g of gone) if (g.storageKey) removed.push(g.storageKey);
+        const rows = await tx.insert(clips).values(picked.map((c, i) => newRow(c, i, redo.round))).returning();
+        await tx.update(sermons).set({ clipRound: redo.round }).where(eq(sermons.id, sermon.id));
+        for (const r of rows) await enqueueReel(tx, r);
+        return rows;
+      }
       const existing = await tx
         .select()
         .from(clips)
@@ -229,34 +303,23 @@ export const makeClips: JobKindHandler = {
         ? existing
         : await tx
             .insert(clips)
-            .values(
-              picked.map((c, i) => ({
-                sermonId: sermon.id,
-                title: clipCopy(i)?.title ?? c.title,
-                startSeconds: c.startSeconds,
-                endSeconds: c.endSeconds,
-                editRevision: payload.editRevision,
-                score: c.score,
-                reason: c.why,
-                socialCaption: clipCopy(i)?.socialCaption ?? null,
-                captions: captionLines(captionWords, c.startSeconds, c.endSeconds),
-              })),
-            )
+            .values(picked.map((c, i) => newRow(c, i, locked?.clipRound ?? 0)))
             .returning();
       for (const r of rows) if (r.status === "pending") await enqueueReel(tx, r);
       return rows;
     });
+    for (const key of removed) await storage.remove(key);
     await step("pick_moments", "done", pickDetail(made.map((c) => c.endSeconds - c.startSeconds), saved.length ? null : chosen.note));
     if (copy) await step("write_copy", "done", capitalize(copy.note) + (copy.copy ? "" : ", so the usual titles stay") + correctedNote(corrected));
     else await step("write_copy", "skipped", saved.length ? null : "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)");
     return {
+      ...(redo ? { round: redo.round, replaced, kept: staying.length } : {}),
       pickedBy: saved.length ? "earlier run" : chosen.by,
       judgeNote: chosen.note,
       judgeAttempts: chosen.attempts,
       copyNote: copy?.note ?? null,
       clips: made.map((c) => ({ id: c.id, start: c.startSeconds, end: c.endSeconds, score: c.score, title: c.title, reason: c.reason })),
     };
-  },
 };
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

@@ -7,7 +7,7 @@ import { type DbPing, health } from "./routes/health.ts";
 import { podcastPublic, publishPodcast } from "./routes/podcast.ts";
 import { removeThumbnail, retryThumbnail, thumbnailFromFrame, uploadThumbnail } from "./routes/thumbnail.ts";
 import { disconnectYouTube, getConnections, youtubeCallback, youtubeConnect } from "./routes/connections.ts";
-import { deleteClip, editCaptions, editClipPost, makeClipsRoute, postClipYouTube, publishYouTube, transcriptRoute, trimClip, waveformRoute, writeYouTubeCopyRoute } from "./routes/publishing.ts";
+import { deleteClip, editCaptions, editClipPost, makeClipsRoute, postClipYouTube, redoClipsRoute, publishYouTube, transcriptRoute, trimClip, waveformRoute, writeYouTubeCopyRoute } from "./routes/publishing.ts";
 import { createSermon, getSermon, listChurches, listJobs, listSermons, startEdit } from "./routes/sermons.ts";
 import { localTranscriber, type TranscriberSource } from "./edit/transcriber.ts";
 import type { YouTubeApi } from "./youtube/google.ts";
@@ -92,6 +92,7 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 4 && parts[3] === "jobs" && m === "GET") return listJobs(deps.db, id);
       if (parts.length === 4 && parts[3] === "audio.mp3" && (m === "GET" || m === "HEAD")) return audioDownload(deps, id, req);
       if (parts.length === 4 && parts[3] === "clips" && m === "POST") return makeClipsRoute(deps, id, req);
+      if (parts.length === 5 && parts[3] === "clips" && parts[4] === "redo" && m === "POST") return redoClipsRoute(deps, id, req);
       if (parts.length === 4 && parts[3] === "transcript" && m === "GET") return transcriptRoute(deps.db, deps.storage, id, url);
       if (parts.length === 4 && parts[3] === "waveform" && m === "GET") return waveformRoute(deps.db, deps.storage, id, url);
       if (parts.length === 4 && parts[3] === "youtube" && m === "POST") return publishYouTube(deps, id, req);

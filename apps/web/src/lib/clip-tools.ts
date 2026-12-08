@@ -10,3 +10,13 @@ export function clipTools(clip: Pick<ClipSummary, "status" | "editRevision">, se
   const rendering = clip.status === "pending" || clip.status === "rendering";
   return { readOnly, rendering, canEdit: !readOnly && !rendering && Boolean(sermon.masterUrl) };
 }
+
+/**
+ * Whether the clips rail offers Redo clips: the current edit has clips, nothing is making clips, the last attempt didn't
+ * fail (its Try again comes first), the edit is ready and speech-to-text is set up.
+ */
+export function redoAvailable(s: Pick<SermonDetail, "status" | "editRevision"> & { publishing: { clips: Pick<SermonDetail["publishing"]["clips"], "clips" | "job" | "transcriber"> } }) {
+  const c = s.publishing.clips;
+  const busy = c.job?.status === "queued" || c.job?.status === "running";
+  return s.status === "ready" && Boolean(c.transcriber) && !busy && c.job?.status !== "failed" && c.clips.some((x) => x.editRevision === s.editRevision);
+}
