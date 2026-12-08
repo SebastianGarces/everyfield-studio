@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clipFileNames, GUIDE_RULE, postGuide, postingOrder, safeNamePart, type SharePackClip, sharePackName } from "./share-pack.ts";
+import { clipFileNames, GUIDE_RULE, guideTimeZone, postGuide, postingOrder, safeNamePart, type SharePackClip, sharePackName, youtubeStatus } from "./share-pack.ts";
 
 const clip = (over: Partial<SharePackClip> = {}): SharePackClip => ({ title: "A clip", startSeconds: 0, socialCaption: "Post text.\n\n#faith", youtube: null, ...over });
 
@@ -45,6 +45,20 @@ describe("share pack names", () => {
     expect(names[7]).toBe("08 - ¿Quién es como Dios 🙏.mp4");
     expect(safeNamePart("x".repeat(200), "Clip")).toHaveLength(80);
   });
+
+  test("AC:SHARE-PACK-3 names fit in 255 UTF-8 bytes, whatever the script", () => {
+    const bytes = (s: string) => new TextEncoder().encode(s).length;
+    const emoji = "🙏".repeat(80);
+    const cjk = "神的恩典".repeat(20);
+    for (const title of [emoji, cjk, `${"Gracia ".repeat(10)}${emoji}`]) {
+      const [clipName] = clipFileNames([clip({ title })]);
+      expect(bytes(clipName!)).toBeLessThanOrEqual(255);
+      expect(bytes(`${sharePackName(title, "2026-12-06")}.zip`)).toBeLessThanOrEqual(255);
+      expect(clipName).not.toContain("\uFFFD"); // never cut inside a character
+    }
+    expect(bytes(safeNamePart(emoji, "Clip"))).toBe(180); // 45 emoji of 4 bytes
+    expect(safeNamePart("short title", "Clip")).toBe("short title");
+  });
 });
 
 describe("post guide", () => {
@@ -76,9 +90,20 @@ describe("post guide", () => {
     expect(section(1)).toContain("YouTube:\nPOSTED (Public). Don't post it there again. https://youtube.com/shorts/vidPosted");
     expect(section(2)).toContain("Don't post it there yourself. https://youtube.com/shorts/vidSched");
     expect(section(3)).toContain("YouTube:\nStudio is posting it to YouTube now. Don't post it there yourself.");
-    // A scheduled time that has passed is a posted clip.
+    // A scheduled time that has passed: it went public then (the row still says private).
     const later = postGuide({ sermonTitle: "T", sundayDate: null, churchName: null, timeZone: "UTC", clips: [clips[2]!], fileNames: ["01 - x.mp4"], leftOut: 0, now: new Date("2026-12-13T00:00:00Z") });
-    expect(later).toContain("POSTED (Private)");
+    expect(later).toContain("YouTube:\nPOSTED (went public December 12, 2026). Don't post it there again.");
     expect(later).toStartWith("POST GUIDE: T\n\n1 clip,");
+    // A Private or Unlisted upload with no schedule still counts as posted there.
+    const privateOne = clip({ youtube: { videoId: "v", title: "t", visibility: "unlisted", publishAt: null } });
+    expect(youtubeStatus(privateOne, "UTC", now)).toStartWith("POSTED (Unlisted). Don't post it there again.");
+  });
+
+  test("a church time zone this computer doesn't know falls back to America/New_York instead of failing", () => {
+    expect(guideTimeZone("Not/AZone")).toBe("America/New_York");
+    expect(guideTimeZone("")).toBe("America/New_York");
+    expect(guideTimeZone("America/Chicago")).toBe("America/Chicago");
+    const bad = postGuide({ sermonTitle: "T", sundayDate: null, churchName: null, timeZone: "Not/AZone", clips: [clips[2]!], fileNames: ["01 - x.mp4"], leftOut: 0, now });
+    expect(bad).toContain("Goes public Saturday, December 12, 2026 at 9:00 AM EST.");
   });
 });

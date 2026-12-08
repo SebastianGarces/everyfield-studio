@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
 import { run } from "../src/media/ffmpeg.ts";
+import { sharePackDownload } from "../src/routes/share-pack.ts";
 import { createLocalStorage, sermonKey } from "../src/media/storage.ts";
 
 const tdb = await createTestDatabase();
@@ -65,6 +66,9 @@ describe.skipIf(!tdb || !hasTools)("Download share pack (throwaway Postgres)", (
     const twin = await make("Same title", 200);
     const plain = await make("He delights in mercy", 400);
     await make("Still rendering", 500, 2, "rendering");
+    // A finished row whose file is gone from disk: left out and counted, not a failed download.
+    const gone = await make("File gone", 450);
+    await rm(storage.pathFor(gone.storageKey!));
     await make("From the old edit", 10, 1);
 
     // A hand edit through the post editor's route.
@@ -79,26 +83,34 @@ describe.skipIf(!tdb || !hasTools)("Download share pack (throwaway Postgres)", (
       outside++;
       throw new Error("no network in the share pack");
     }) as unknown as typeof fetch;
-    let res: Response;
+    // Over a real socket, as the browser gets it: the API's own Bun.serve, downloaded with curl.
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app, idleTimeout: 0 });
+    let head: string;
     let body: Uint8Array;
     try {
-      res = await call(`/api/sermons/${s!.id}/share-pack.zip`);
-      body = new Uint8Array(await res.arrayBuffer());
+      const curl = Bun.spawn(["curl", "-sS", "-D", join(dir, "headers.txt"), "-o", join(dir, "pack.zip"), `${server.url}api/sermons/${s!.id}/share-pack.zip`]);
+      expect(await curl.exited).toBe(0);
+      head = await readFile(join(dir, "headers.txt"), "utf8");
+      body = new Uint8Array(await readFile(join(dir, "pack.zip")));
     } finally {
       globalThis.fetch = realFetch;
+      server.stop(true);
     }
     expect(outside).toBe(0);
     expect(await db.select().from(processingJobs)).toEqual(jobsBefore);
 
     // Criterion 2: one zip with the sermon's title and Sunday's date.
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toBe("application/zip");
-    expect(Number(res.headers.get("content-length"))).toBe(body.byteLength);
+    const header = (name: string) => new RegExp(`^${name}: (.*)\r$`, "im").exec(head)?.[1];
+    expect(head).toStartWith("HTTP/1.1 200");
+    expect(header("content-type")).toBe("application/zip");
+    // Bun.serve sends a streamed body chunked; if a Content-Length is ever sent, it must be the real length.
+    const length = header("content-length");
+    if (length) expect(Number(length)).toBe(body.byteLength);
+    else expect(header("transfer-encoding")).toBe("chunked");
     const folder = "Who Is Like the Lord - Micah 7 - 2026-12-06 - clips";
-    expect(res.headers.get("content-disposition")).toBe(`attachment; filename="${folder}.zip"; filename*=UTF-8''${encodeURIComponent(`${folder}.zip`)}`);
+    expect(header("content-disposition")).toBe(`attachment; filename="${folder}.zip"; filename*=UTF-8''${encodeURIComponent(`${folder}.zip`)}`);
 
     const zipPath = join(dir, "pack.zip");
-    await Bun.write(zipPath, body);
     await unzip(["-tq", zipPath]); // every CRC checks out
     const out = join(dir, "unzipped");
     await unzip(["-q", zipPath, "-d", out]);
@@ -119,7 +131,13 @@ describe.skipIf(!tdb || !hasTools)("Download share pack (throwaway Postgres)", (
     expect(section(names[1]!)).toContain("YouTube:\nPOSTED (Public). Don't post it there again. https://youtube.com/shorts/vidPosted");
     expect(section(names[2]!)).toContain("Instagram post text:\nAI post for Same title.\n\n#faith\n\nYouTube Shorts title:\nSame title\n\nYouTube:\nNot posted yet");
     expect(section(names[3]!)).toContain("YouTube Shorts title:\nWho pardons sin? #Shorts\n\nYouTube:\nSCHEDULED. Goes public Saturday, January 5, 2030 at 9:00 AM CST.");
-    expect(guide).toContain("1 more clip was still rendering or didn't render, so it isn't in this pack.");
+    expect(guide).toContain("2 more clips were still rendering or didn't render, so they aren't in this pack.");
+    expect(guide).not.toContain("File gone");
+
+    // Over the size limit: a 413 with what to do, before any file is read.
+    const tooBig = await sharePackDownload({ db, storage }, s!.id, { maxBytes: 10_000 });
+    expect(tooBig.status).toBe(413);
+    expect(await tooBig.json()).toEqual({ error: "These clips are too big for one zip. Download them one at a time." });
     expect(guide).not.toContain("From the old edit");
   });
 });

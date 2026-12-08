@@ -218,7 +218,7 @@ function SharePackDownload({ s }: { s: SermonDetail }) {
   const name = `${sharePackName(s.title, s.preachedOn)}.zip`;
   return (
     <div className="space-y-1.5 px-1" data-testid="share-pack">
-      <a className="btn-secondary w-full" href={`/api/sermons/${s.id}/share-pack.zip`} download={name} data-testid="share-pack-download">
+      <a className="btn-secondary min-h-11 w-full sm:min-h-0" href={`/api/sermons/${s.id}/share-pack.zip`} download={name} data-testid="share-pack-download">
         <Icon name="download" />
         Download share pack
       </a>

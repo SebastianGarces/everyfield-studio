@@ -1,12 +1,14 @@
 import { crc32 } from "node:zlib";
 
 /**
- * A zip written as a stream, files stored as they are (videos don't shrink when deflated). Each file's CRC is read
- * first, one chunk at a time, so every local header carries its sizes and CRC: no data descriptors, which some
- * unzippers handle badly, and the whole length is known before the first byte (a Content-Length, so the browser shows
- * progress). Nothing is held in memory but one chunk. Plain zip, not ZIP64: the whole archive stays under 4 GiB.
+ * A zip written as a stream, files stored as they are (videos don't shrink when deflated). Sizes are read first (a
+ * stat each), so a pack too big for a plain zip fails at once; then each file's CRC is read, one chunk at a time, so
+ * every local header carries its sizes and CRC: no data descriptors, which some unzippers handle badly. Nothing is
+ * held in memory but one chunk. Plain zip, not ZIP64: the whole archive stays under 4 GiB.
+ *
+ * The total length is known before the first byte (`size`), but Bun.serve (1.4.5) sends any streamed body chunked
+ * and drops a Content-Length set on it, so the route doesn't set one: the browser shows bytes received, not a total.
  */
-
 export type ZipEntry = { name: string; text: string } | { name: string; path: string };
 
 /** Plain zip's offsets and sizes are 32-bit. */
@@ -92,11 +94,22 @@ function endRecord(count: number, cdSize: number, cdOffset: number): Uint8Array 
 
 export class ZipTooLargeError extends Error {}
 
+/** Every byte the zip adds around its files: a local header and a central-directory entry each, and the end record. */
+function overhead(entries: readonly ZipEntry[]): number {
+  return entries.reduce((n, e) => n + 76 + 2 * enc.encode(e.name).length, 22);
+}
+
 /**
  * Plan the zip (read each file once for its CRC), then return its length and a stream that writes it. A file that
  * changes between the two reads (a clip re-rendered mid-download) errors the stream rather than send a broken zip.
  */
-export async function zipStream(entries: readonly ZipEntry[], now = new Date()): Promise<{ size: number; stream: ReadableStream<Uint8Array> }> {
+export async function zipStream(
+  entries: readonly ZipEntry[],
+  { now = new Date(), maxBytes = ZIP_MAX_BYTES }: { now?: Date; maxBytes?: number } = {},
+): Promise<{ size: number; stream: ReadableStream<Uint8Array> }> {
+  // Too big: said before any file is read.
+  const stated = entries.reduce((n, e) => n + ("text" in e ? enc.encode(e.text).byteLength : Bun.file(e.path).size), overhead(entries));
+  if (stated > maxBytes || entries.length > 0xffff) throw new ZipTooLargeError("The clips are too big for one zip.");
   const t = dosTime(now);
   const planned: Planned[] = [];
   let offset = 0;
@@ -116,7 +129,8 @@ export async function zipStream(entries: readonly ZipEntry[], now = new Date()):
   const cdOffset = offset;
   const cdSize = planned.reduce((n, p) => n + 46 + p.name.length, 0);
   const size = cdOffset + cdSize + 22;
-  if (size > ZIP_MAX_BYTES || planned.length > 0xffff) throw new ZipTooLargeError("The clips are too big for one zip.");
+  // A file that grew since the stat.
+  if (size > maxBytes) throw new ZipTooLargeError("The clips are too big for one zip.");
 
   async function* bytes(): AsyncGenerator<Uint8Array> {
     for (const p of planned) {

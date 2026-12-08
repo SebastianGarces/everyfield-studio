@@ -16,7 +16,7 @@ export function attachmentHeader(name: string): string {
  * (captions burned in), numbered in posting order, with a post guide of the hand-edited titles and post text and where
  * each clip stands on YouTube. Only a download: nothing is posted or marked, and nothing goes to any cloud.
  */
-export async function sharePackDownload({ db, storage }: AppDeps, sermonId: string): Promise<Response> {
+export async function sharePackDownload({ db, storage }: Pick<AppDeps, "db" | "storage">, sermonId: string, { maxBytes }: { maxBytes?: number } = {}): Promise<Response> {
   const [s] = await db.select().from(sermons).where(eq(sermons.id, sermonId));
   if (!s) return error(404, "sermon not found");
   const [rows, church, settings] = await Promise.all([
@@ -55,11 +55,11 @@ export async function sharePackDownload({ db, storage }: AppDeps, sermonId: stri
     ...ordered.map((c, i) => ({ name: `${folder}/${fileNames[i]}`, path: storage.pathFor(c.storageKey!) })),
   ];
   try {
-    const zip = await zipStream(entries);
+    const zip = await zipStream(entries, { maxBytes });
+    // No Content-Length: Bun.serve sends a streamed body chunked whatever it says (see `zipStream`).
     return new Response(zip.stream, {
       headers: {
         "content-type": "application/zip",
-        "content-length": String(zip.size),
         "content-disposition": attachmentHeader(`${folder}.zip`),
         "cache-control": "no-store",
       },

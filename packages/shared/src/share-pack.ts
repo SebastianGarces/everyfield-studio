@@ -23,15 +23,22 @@ export interface SharePackClip {
   } | null;
 }
 
-/** A name part's longest length, in characters, so a full path stays well under every system's limit. */
+/** A name part's longest length, in characters, so a full path stays well under Windows' 260-character limit. */
 export const NAME_MAX = 80;
+/**
+ * And in UTF-8 bytes: file systems and unzippers count a name's bytes (255 at most), and an emoji or CJK character is
+ * 3 or 4 of them. With the number, the date and the extension around it, every name stays under 255.
+ */
+export const NAME_MAX_BYTES = 180;
+
+const utf8Length = (s: string) => new TextEncoder().encode(s).length;
 
 /**
  * A title as a file-name part, safe on Windows, macOS, Linux and phones. Of the characters some system refuses or reads
  * as a path (`/ \ : * ? " < > |` and control characters): `? * < >` are dropped ("Who decides?" → "Who decides"), a
  * double quote becomes a single one, and the separators `/ \ | :` become dashes. Runs of spaces collapse; leading or
- * trailing dots and spaces go (Windows drops them, macOS hides a leading dot). Cut at `max` characters, on a word when
- * it can.
+ * trailing dots and spaces go (Windows drops them, macOS hides a leading dot). Cut at `max` characters or
+ * `NAME_MAX_BYTES` UTF-8 bytes, whichever comes first, on a word when it can.
  */
 export function safeNamePart(title: string, fallback: string, max = NAME_MAX): string {
   let s = title
@@ -44,10 +51,15 @@ export function safeNamePart(title: string, fallback: string, max = NAME_MAX): s
     .replace(/ {2,}/g, " ")
     .replace(/-{2,}/g, "-")
     .replace(/^[\s.-]+|[\s.-]+$/g, "");
-  if ([...s].length > max) {
-    const cut = [...s].slice(0, max).join("");
+  const chars = [...s];
+  if (chars.length > max || utf8Length(s) > NAME_MAX_BYTES) {
+    let cut = "";
+    for (const ch of chars.slice(0, max)) {
+      if (utf8Length(cut + ch) > NAME_MAX_BYTES) break;
+      cut += ch;
+    }
     const space = cut.lastIndexOf(" ");
-    s = (space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s.-]+$/, "");
+    s = (space > cut.length / 2 ? cut.slice(0, space) : cut).replace(/[\s.-]+$/, "");
   }
   return s || fallback;
 }
@@ -77,6 +89,25 @@ export const GUIDE_RULE = "=".repeat(30);
 /** The guide's file name inside the pack. */
 export const POST_GUIDE_NAME = "Post guide.txt";
 
+/** Studio's default zone, used when the church's setting isn't a zone this computer knows. */
+export const FALLBACK_TIME_ZONE = "America/New_York";
+
+/** The church's time zone, or the default when the setting isn't a valid IANA zone (the column is free text). */
+export function guideTimeZone(timeZone: string | null | undefined): string {
+  if (!timeZone) return FALLBACK_TIME_ZONE;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+    return timeZone;
+  } catch {
+    return FALLBACK_TIME_ZONE;
+  }
+}
+
+/** "December 13, 2026" in the church's time zone. */
+function dayText(at: Date, timeZone: string): string {
+  return at.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone });
+}
+
 /** "Saturday, December 13, 2026 at 9:00 AM EST" in the church's time zone. */
 function whenText(at: Date, timeZone: string): string {
   const day = at.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone });
@@ -86,13 +117,19 @@ function whenText(at: Date, timeZone: string): string {
 
 const VISIBILITY = { public: "Public", unlisted: "Unlisted", private: "Private" } as const;
 
-/** Where the clip stands on YouTube, said so a volunteer doesn't post it twice. Studio only posts to YouTube. */
+/**
+ * Where the clip stands on YouTube, said so a volunteer doesn't post it twice. Studio only posts to YouTube. A
+ * scheduled time that has passed means it went public then (the row's visibility still says private). A Private or
+ * Unlisted upload still counts as posted: the pastor chose to keep it there, and a second upload would duplicate it.
+ */
 export function youtubeStatus(c: SharePackClip, timeZone: string, now: Date): string {
+  timeZone = guideTimeZone(timeZone);
   const y = c.youtube;
   if (!y) return "Not posted yet";
   if (!y.videoId) return "Studio is posting it to YouTube now. Don't post it there yourself.";
   const link = `https://youtube.com/shorts/${y.videoId}`;
   if (y.publishAt && y.publishAt.getTime() > now.getTime()) return `SCHEDULED. Goes public ${whenText(y.publishAt, timeZone)}. Don't post it there yourself. ${link}`;
+  if (y.publishAt) return `POSTED (went public ${dayText(y.publishAt, timeZone)}). Don't post it there again. ${link}`;
   return `POSTED (${VISIBILITY[y.visibility ?? "private"]}). Don't post it there again. ${link}`;
 }
 
