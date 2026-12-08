@@ -1,11 +1,11 @@
-import { type AiFeature, JOB_STEPS, type JobSummary, type SermonDetail, YOUTUBE_NO_CHANNEL_MESSAGE } from "@studio/shared";
+import { type AiFeature, downloadName, JOB_STEPS, type JobSummary, type SermonDetail, showNotesFrom, YOUTUBE_NO_CHANNEL_MESSAGE } from "@studio/shared";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { aiUsageQuery, publishPodcast, publishYouTube, sermonQuery, writeYouTubeCopy, youtubeConnectHref } from "../lib/api";
 import { formatPreachedOn } from "../lib/format";
 import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
-import { JobLine } from "./ui";
+import { CopyButton, JobLine } from "./ui";
 import { ThumbnailPicker, ThumbnailResult } from "./thumbnail";
 import { PostedVideoNote, PostsTo, PublicPostConfirm, usePublicPostConfirm, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
 
@@ -323,6 +323,50 @@ function CopyStatus({ s, unused, onUse }: { s: SermonDetail; unused: boolean; on
   );
 }
 
+/**
+ * For uploading an episode to Spotify for Creators by hand: the finished edit as a video (bumpers included, the file
+ * that goes to YouTube), its audio as an MP3, and the title and show notes to paste. The title and notes are the
+ * YouTube suggestion without its Chapters block; before Studio has written one, the sermon's own details.
+ */
+function SpotifyDownload({ s, masterUrl }: { s: SermonDetail; masterUrl: string }) {
+  const suggestion = s.publishing.youtube.suggestion;
+  const video = downloadName(s.title, s.preachedOn, "mp4");
+  const audio = downloadName(s.title, s.preachedOn, "mp3");
+  const title = suggestion?.title ?? s.title;
+  const notes = suggestion
+    ? showNotesFrom(suggestion.description)
+    : [s.title, s.preacher, s.preachedOn ? formatPreachedOn(s.preachedOn) : null].filter(Boolean).join(" · ");
+  return (
+    <div className="space-y-3 border-b border-line pb-4" data-testid="spotify-download">
+      <p className="text-sm text-muted">The finished sermon video with its opening and closing clips, ready to upload to Spotify for Creators.</p>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <a className="btn-primary" href={`${masterUrl}?download=${video}`} download={video} data-testid="download-for-spotify">
+          Download for Spotify
+        </a>
+        <a className="text-sm font-medium text-brand underline-offset-2 hover:underline" href={`/api/sermons/${s.id}/audio.mp3`} download={audio} data-testid="download-mp3">
+          Audio only (MP3)
+        </a>
+      </div>
+      <p className="text-xs text-muted">The MP3 can take a minute to start the first time.</p>
+      <CopyField label="Episode title" text={title} testId="copy-episode-title" />
+      <CopyField label="Show notes" text={notes} testId="copy-show-notes" long />
+      {!suggestion && <p className="text-xs text-muted">Studio hasn't written a title and show notes for this edit yet, so these come from the sermon's details.</p>}
+    </div>
+  );
+}
+
+function CopyField({ label, text, testId, long = false }: { label: string; text: string; testId: string; long?: boolean }) {
+  return (
+    <div className="min-w-0">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-muted">{label}</span>
+        <CopyButton text={text} testId={testId} label={`Copy ${label.toLowerCase()}`} />
+      </div>
+      <p className={`mt-1 text-sm break-words whitespace-pre-line ${long ? "line-clamp-4" : ""}`}>{text}</p>
+    </div>
+  );
+}
+
 function PodcastCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
   const pod = s.publishing.podcast;
   const refresh = useRefresh(s.id);
@@ -331,6 +375,7 @@ function PodcastCard({ s, disabled }: { s: SermonDetail; disabled: boolean }) {
   const stale = pod.episode && pod.episode.editRevision !== s.editRevision;
   return (
     <Card id="podcast-card" title="Podcast (Spotify and Apple Podcasts)" icon={<Badge className="grain bg-ember overflow-hidden" />}>
+      {s.status === "ready" && s.masterUrl && <SpotifyDownload s={s} masterUrl={s.masterUrl} />}
       {pod.episode ? (
         <p className="note-ok" data-testid="podcast-published">
           Added as an episode: <span className="font-medium">{pod.episode.title}</span>.{" "}

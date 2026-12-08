@@ -14,6 +14,7 @@ import type { YouTubeApi } from "./youtube/google.ts";
 import { youtubeWatch } from "./youtube/watch.ts";
 import { aiUsageRoute } from "./routes/ai-usage.ts";
 import { deleteChurch, deleteSermon, getChurch } from "./routes/delete.ts";
+import { audioDownload } from "./routes/downloads.ts";
 import { joinUploads, orderUploads, putUpload } from "./routes/uploads.ts";
 
 export interface AppDeps {
@@ -89,6 +90,7 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 3 && m === "DELETE") return deleteSermon(deps, id);
       if (parts.length === 4 && parts[3] === "edit" && m === "POST") return startEdit(deps.db, id, req);
       if (parts.length === 4 && parts[3] === "jobs" && m === "GET") return listJobs(deps.db, id);
+      if (parts.length === 4 && parts[3] === "audio.mp3" && (m === "GET" || m === "HEAD")) return audioDownload(deps, id, req);
       if (parts.length === 4 && parts[3] === "clips" && m === "POST") return makeClipsRoute(deps, id, req);
       if (parts.length === 4 && parts[3] === "transcript" && m === "GET") return transcriptRoute(deps.db, deps.storage, id, url);
       if (parts.length === 4 && parts[3] === "waveform" && m === "GET") return waveformRoute(deps.db, deps.storage, id, url);

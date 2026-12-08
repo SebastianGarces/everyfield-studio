@@ -9,7 +9,7 @@ import { PlaybackClock } from "./playback-clock";
 import { problemFromNotice, YouTubeConnectPrompt } from "./connect-youtube";
 import { ErrorNote, Failure, isRunning, RunningJob, useRefresh } from "./publishing";
 import { PostedVideoNote, PostsTo, PublicPostConfirm, usePublicPostConfirm, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
-import { Cover, Icon, JobProgress, Tabs } from "./ui";
+import { CopyButton, Cover, Icon, JobProgress, Tabs } from "./ui";
 
 export type ClipTab = "watch" | "captions" | "trim" | "post";
 export const CLIP_TABS: readonly ClipTab[] = ["watch", "captions", "trim", "post"];
@@ -384,29 +384,6 @@ function ClipWatch({
   );
 }
 
-/** Copies the post text for pasting into Instagram, TikTok or Shorts. */
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      className="btn-ghost px-2.5 py-1 text-xs"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        } catch {
-          setCopied(false);
-        }
-      }}
-      data-testid="clip-copy-caption"
-    >
-      <Icon name={copied ? "check" : "copy"} className="size-3.5" />
-      <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
-    </button>
-  );
-}
 
 /**
  * The clip's post: its title and description (the social caption). Save only stores the text. Post to YouTube

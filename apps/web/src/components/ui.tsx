@@ -306,3 +306,28 @@ export function Tabs<T extends string>({
     </div>
   );
 }
+
+/** Copies `text` (a clip's post text, a podcast episode's title or show notes) for pasting elsewhere. */
+export function CopyButton({ text, testId = "clip-copy-caption", label = "Copy" }: { text: string; testId?: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn-ghost px-2.5 py-1 text-xs"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        } catch {
+          setCopied(false);
+        }
+      }}
+      data-testid={testId}
+      aria-label={copied ? undefined : label}
+    >
+      <Icon name={copied ? "check" : "copy"} className="size-3.5" />
+      <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
+    </button>
+  );
+}
