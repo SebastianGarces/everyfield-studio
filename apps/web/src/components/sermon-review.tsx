@@ -93,10 +93,16 @@ export function SermonReview({
         <p className="note-warn" data-testid="check-start">
           Check the start: Studio isn't sure where the message begins. Listen to the first few seconds, or pick one of the places below.
         </p>
+      ) : s.boundaryMethod === "audio" ? (
+        <p className="note-warn" data-testid="check-start">
+          Check the start: no transcript was used, so announcements spoken right before the sermon may still be in. Listen to the first few seconds.
+        </p>
       ) : (
-        s.boundaryMethod === "audio" && (
-          <p className="note-warn" data-testid="check-start">
-            Check the start: no transcript was used, so announcements spoken right before the sermon may still be in. Listen to the first few seconds.
+        // Edited before Studio looked for where the message begins (#38): no start pick was ever made.
+        s.status === "ready" &&
+        !s.startPick && (
+          <p className="note-muted" data-testid="start-pick-new">
+            Studio can now find where the message begins. Edit again from scratch to check the start.
           </p>
         )
       )}
@@ -310,9 +316,10 @@ function BoundaryTimeline({
 
   return (
     <figure data-testid="boundary-timeline">
-      <div className="mb-2 flex items-baseline justify-between font-mono text-xs text-faint">
+      {/* On a phone the sermon's range gets its own line above the ends: three labels don't fit in one row at 390px. */}
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 font-mono text-xs text-faint">
         <span>0:00</span>
-        <span className="text-ink">
+        <span className="text-ink max-sm:order-first max-sm:w-full">
           Sermon {formatTimestamp(start)} → {formatTimestamp(end)} <span className="text-faint">({formatTimestamp(end - start)})</span>
         </span>
         <span>{formatTimestamp(total)}</span>
