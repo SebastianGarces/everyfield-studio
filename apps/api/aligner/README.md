@@ -6,7 +6,7 @@ at its first letter, instead of trusting whisper's guess of when it was said.
 - **Model:** `facebook/wav2vec2-base-960h`, English, character CTC, about 360 MB, MIT-licensed weights from Hugging Face.
   CPU only; about 7 s for a 40 s clip, plus model load.
 - **Install, for your user only:** `bun run --filter @studio/api aligner:setup` (runs `setup.sh`). No sudo, no system
-  packages. It needs `uv`, or python3 ≥ 3.10. It creates `~/.cache/everyfield-studio/aligner/venv` (about 540 MB:
+  packages. It needs `uv` (it keeps every package, dependencies included, at least 7 days old, like `bunfig.toml`). It creates `~/.cache/everyfield-studio/aligner/venv` (about 540 MB:
   torch, transformers, numpy from `requirements.txt`) and downloads the model into `~/.cache/everyfield-studio/aligner/hf`.
   Set `STUDIO_ALIGNER_HOME` to put both elsewhere. Packages published in the last 7 days are skipped, like `bunfig.toml`.
   Running it again reuses what is there.

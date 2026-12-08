@@ -62,7 +62,7 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   no transcriber of its own.
 - **Caption timing (optional, recommended):** a local forced aligner puts each caption word on its first letter
   (wav2vec2 CTC, `facebook/wav2vec2-base-960h`). Install it once, for your user only (no sudo, nothing global):
-  `bun run --filter @studio/api aligner:setup`. It needs `uv` (or python3 ≥ 3.10), makes a virtualenv and
+  `bun run --filter @studio/api aligner:setup`. It needs `uv`, makes a virtualenv and
   downloads about 360 MB of model plus about 540 MB of Python packages (torch) into
   `~/.cache/everyfield-studio/aligner` (or `STUDIO_ALIGNER_HOME`); the first run takes about a minute. The API logs
   `caption aligner: …` at startup. Without it, Make clips times captions with whisper (several times less precise) and
