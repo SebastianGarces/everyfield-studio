@@ -17,14 +17,23 @@ pidfile=$dir/live.pid
 web_port=${WEB_PORT:-3000}
 api_port=${API_PORT:-3001}
 
-# The pid in live.pid, if that process is still the app this script started (the pid was not reused).
+# The group id in live.pid, if a process of that group is still running and it is the app this script started from
+# this checkout (the id was not reused). The group can outlive its leader, so a web or API process left behind by a
+# crashed `bun run start` still counts, and `stop` can clean it up.
 live_pid() {
   [ -f "$pidfile" ] || return 1
   pid=$(sed -n 1p "$pidfile")
-  case $(ps -o command= -p "$pid" 2>/dev/null) in
-    "bun run start"*) echo "$pid" ;;
-    *) return 1 ;;
-  esac
+  case $pid in '' | *[!0-9]*) return 1 ;; esac
+  kill -0 -- "-$pid" 2>/dev/null || return 1
+  if ps -p "$pid" >/dev/null 2>&1; then
+    # Just after start the leader is still nohup or perl, before it execs bun.
+    case $(ps -o command= -p "$pid") in
+      "bun run start"* | nohup\ perl* | perl\ -MPOSIX*) ;;
+      *) return 1 ;;
+    esac
+    [ "$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$(pwd -P)" ] || return 1
+  fi
+  echo "$pid"
 }
 live_log() { sed -n 2p "$pidfile"; }
 listening() { lsof -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | tail -n +2; }
@@ -75,7 +84,7 @@ case ${1:-} in
     fi
     log=$(live_log)
     echo "$(stamp) live.sh stop: SIGTERM to the app's group $pid, asked by pid $PPID ($(ps -o command= -p "$PPID" | cut -c1-120))" >>"$log"
-    kill -TERM -- "-$pid"
+    kill -TERM -- "-$pid" 2>/dev/null || true
     i=0
     while kill -0 -- "-$pid" 2>/dev/null; do
       i=$((i + 1))
