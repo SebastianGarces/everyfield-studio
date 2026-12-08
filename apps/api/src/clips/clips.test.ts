@@ -260,7 +260,7 @@ describe("caption re-timing keeps every clip whole (BUG-#43)", () => {
   test("BUG-#47: each aligned time goes to the word it was found for, even when that word is also said just before the aligned stretch", async () => {
     // "the" is said twice, 0.8 s apart, across the edge of the audio the aligner is asked about: the first is left
     // out (too near the cut), the second is the first word it places. Its time must not go to the first "the".
-    const texts = "we saw that day how the judge just the the court is quiet again and he walks away from it all".split(" ");
+    const texts = "we saw that day how the road runs the the hill is quiet again and he goes away from it all".split(" ");
     const words: Word[] = texts.map((text, i) => ({ text, startSeconds: 20 + 0.4 * i, endSeconds: 20.3 + 0.4 * i }));
     const clip = { startSeconds: 31.5, endSeconds: 52 };
     await withMaster(async (master, dir) => {
@@ -322,8 +322,8 @@ describe("caption re-timing keeps every clip whole (BUG-#43)", () => {
     // before its first listed word. Each listed word must still show within 0.2 s of when it is first said.
     const dir = await mkdtemp(join(tmpdir(), "studio-aligner-"));
     try {
-      const spoken = ["this", "morning", "things", "are", "the", "the", "judge", "said", "well", "nothing", "today"];
-      const listed = [2, 3, 4, 6, 7, 9, 10]; // "things are the judge said nothing today": not the lead-in, the second "the", "well"
+      const spoken = ["this", "evening", "things", "are", "the", "the", "road", "turns", "well", "north", "today"];
+      const listed = [2, 3, 4, 6, 7, 9, 10]; // "things are the road turns north today": not the lead-in, the second "the", "well"
       const { wav, starts } = await saySpeech(spoken, dir);
       const found = await installedAligner!.align(wav, listed.map((i) => spoken[i]!));
       for (const [k, i] of listed.entries()) expect({ word: spoken[i], off: Math.abs(found[k]!.startSeconds - starts[i]!) <= 0.2 }).toEqual({ word: spoken[i], off: true });

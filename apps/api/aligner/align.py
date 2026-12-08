@@ -9,13 +9,15 @@ The audio is turned into character probabilities in short chunks (memory stays f
 Viterbi pass finds the one path through the words' characters, in order, that best fits them: each word's start is
 the first 20 ms frame of its first letter. Runs on the CPU, offline once the model is cached (HF_HOME).
 
-Speech that is not in the word list: the words come from whisper, which writes what the pastor meant, not every
-sound. It drops false starts ("and then the, um, the judge"), stutters ("the, the, the evidence") and fillers, and
-the audio can run past the first or last listed word. A path made only of the listed letters and blank has nowhere
-to put that speech, so it stretches or shifts the nearest listed word onto it. On the Dec 6 clips "then" was put on
-the false start's "the" (0.44 s late), "things" on the "this morning" before it (0.54 s early), and a stuttered "the"
-on whichever saying fit best. So the path may also take, between words, the word just said again (a stutter: the
-word stays on its first saying) and then unlisted speech; see align().
+Speech that is not in the word list: the words come from whisper, which writes what the speaker meant, not every
+sound. It drops stutters ("the, the, the road"), false starts ("and then the, um, the road") and fillers, and the
+audio can run past the first or last listed word. A path made only of the listed letters and blank has nowhere to
+put that speech, so it stretches or shifts the nearest listed word onto it (measured up to 0.64 s off). So the path
+may also take, between words, the word just said again (a stutter: the word stays on its first saying) and then
+unlisted speech; see align().
+
+Tests: `test_align.py` checks align() on made-up log-probabilities (numpy only, no model):
+`python3 -m unittest discover -s apps/api/aligner -p 'test_*.py'`.
 """
 
 import json
@@ -23,21 +25,21 @@ import sys
 import wave
 
 import numpy as np
-import torch
-from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
+
+# torch and transformers are imported where the model is used, so align() can be tested with numpy alone.
 
 MODEL = "facebook/wav2vec2-base-960h"
 RATE = 16000
 CHUNK_SECONDS = 20.0
 CONTEXT_SECONDS = 1.0  # audio either side of a chunk, so its edges are heard in context
 # Log-probability cost of one 20 ms frame of speech that is not in the word list, below the frame's likeliest token
-# (e^-2: about 1/7 as likely). A listed letter the model actually hears scores higher, so listed speech is not taken
-# as unlisted; speech no listed letter fits (log-probabilities of -5 to -15 a frame) is cheaper this way. On the Dec 6
-# clips (proof/caption-timing) 4.0 is too dear: a word is stretched over unlisted speech again ("singing" over "sing,
-# and our"). 1.0 is too cheap: a word moves onto an earlier saying the transcript doesn't have.
+# (e^-2: about 1/7 as likely), and of one frame of a repeated word's letters (half that). The mechanism (a filler
+# state and a repeat loop in the CTC graph) is principled; the two values are not validated. They were chosen from a
+# 3-point sweep (1.0, 2.0, 4.0) on the 10 clips of one sermon: lower let words snap to an earlier saying the
+# transcript doesn't have, higher stretched words over unlisted speech again. Check them on other sermons (other
+# speakers, music under speech, long pauses) before relying on them.
 UNLISTED_SPEECH_PENALTY = 2.0
-# Cost of one frame of a listed word's letters said again (a repeat), on top of the letter's own log-probability:
-# a repeat that sounds like the word costs less than unlisted speech, so a stutter keeps the word on its first saying.
+# A repeat that sounds like the word costs less than unlisted speech, so a stutter keeps the word on its first saying.
 REPEAT_PENALTY = UNLISTED_SPEECH_PENALTY / 2
 
 
@@ -50,6 +52,7 @@ def read_wav(path: str) -> np.ndarray:
 
 def emissions(model, processor, audio: np.ndarray) -> tuple[np.ndarray, float]:
     """Log-probabilities per 20 ms frame for the whole audio, computed chunk by chunk."""
+    import torch
     hop = int(CHUNK_SECONDS * RATE)
     ctx = int(CONTEXT_SECONDS * RATE)
     stride = model.config.inputs_to_logits_ratio  # samples per output frame (320 = 20 ms)
@@ -72,11 +75,15 @@ def align(lp: np.ndarray, words: list[list[int]], sep: int, blank: int) -> list[
     the best path, then the frame of the separator after it (-1 after the last word).
 
     Besides the listed letters and blank, the path may take, between two words:
-    - a stutter: the word just said, said again right away (its letters less REPEAT_PENALTY each, then a separator),
-      any number of times. "The, the, the evidence" keeps "the" on its first saying, when the viewer first hears it.
+    - a stutter: the word just said, said again right away (its letters less REPEAT_PENALTY each, then a
+      separator), any number of times. "The, the, the road" keeps "the" on its first saying, when the viewer
+      first hears it, if the sayings are about equally clear (a much clearer restart wins). Only a one-word repeat
+      of the word just said is modelled: a multi-word restart ("and go… and goes") is taken as unlisted speech,
+      and which saying each of its words lands on is not controlled.
     - then unlisted speech ("um", a false start, several words), each frame scored as its likeliest token other
-      than blank (a letter, or the separator between its words) less UNLISTED_SPEECH_PENALTY, up to the next word. A repeat can't follow unlisted speech: a word is not put on an
-      earlier, merely similar word ("this" for "things") with the real one counted as its repeat.
+      than blank (a letter, or the separator between its words) less UNLISTED_SPEECH_PENALTY, up to the next
+      word. A repeat can't follow unlisted speech: a word is not put on an earlier, merely similar word ("this"
+      for "things") with the real one counted as its repeat.
     Unlisted speech may also come before the first word and after the last.
     """
     if not words:
@@ -162,6 +169,8 @@ def align(lp: np.ndarray, words: list[list[int]], sep: int, blank: int) -> list[
 
 
 def main() -> None:
+    from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
+
     req = json.load(sys.stdin)
     processor = Wav2Vec2Processor.from_pretrained(MODEL)
     model = Wav2Vec2ForCTC.from_pretrained(MODEL).eval()
