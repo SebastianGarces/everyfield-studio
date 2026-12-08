@@ -12,7 +12,7 @@ const overlap = (a: Window, b: Window) => Math.max(0, Math.min(a.endSeconds, b.e
  * (`one`) also replaces a hand-edited clip, since the pastor asked for that clip. Posted, posting and scheduled clips
  * are never replaced.
  */
-export function replaceable(clip: Pick<ClipSummary, "youtube" | "youtubeJob" | "handEdited">, one: boolean, now = Date.now()): boolean {
+export function replaceable(clip: Pick<ClipSummary, "youtube" | "youtubeJob" | "youtubeUploading" | "handEdited">, one: boolean, now = Date.now()): boolean {
   const keep: ClipKeep | null = clipKeep(clip, now);
   return keep == null || (one && keep === "edited");
 }

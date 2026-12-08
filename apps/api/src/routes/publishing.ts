@@ -75,6 +75,7 @@ export function toClipSummary(c: Clip, youtubeJob: JobSummary | null = null): Cl
     cropX: c.cropX,
     youtube: c.youtubeVideoId && !c.youtubeUploadUri ? postedVideo(c.youtubeVideoId, c.youtubeTitle ?? c.title, c) : null,
     youtubeJob,
+    youtubeUploading: c.youtubeUploadUri != null,
     handEdited: c.handEditedAt != null,
     round: c.round,
   };

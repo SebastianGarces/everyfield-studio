@@ -7,14 +7,16 @@ import type { ClipSummary } from "./api.ts";
 export type ClipKeep = "posted" | "posting" | "scheduled" | "edited";
 
 /** The one rule for what Redo clips keeps, used by the confirm, the rail and the job. */
-export function clipKeep(clip: Pick<ClipSummary, "youtube" | "youtubeJob" | "handEdited">, now = Date.now()): ClipKeep | null {
+export function clipKeep(clip: Pick<ClipSummary, "youtube" | "youtubeJob" | "youtubeUploading" | "handEdited">, now = Date.now()): ClipKeep | null {
   if (clip.youtube) return clip.youtube.publishAt && Date.parse(clip.youtube.publishAt) > now ? "scheduled" : "posted";
+  // An upload session that never finished may still have made the video: keep the clip so Try again can find it.
+  if (clip.youtubeUploading) return "posting";
   if (clip.youtubeJob && (clip.youtubeJob.status === "queued" || clip.youtubeJob.status === "running")) return "posting";
   return clip.handEdited ? "edited" : null;
 }
 
 /** The clips of the current edit that Redo clips would replace, and those it would keep. */
-export function redoPlan<C extends Pick<ClipSummary, "youtube" | "youtubeJob" | "handEdited" | "editRevision">>(clips: C[], editRevision: number, now = Date.now()) {
+export function redoPlan<C extends Pick<ClipSummary, "youtube" | "youtubeJob" | "youtubeUploading" | "handEdited" | "editRevision">>(clips: C[], editRevision: number, now = Date.now()) {
   const current = clips.filter((c) => c.editRevision === editRevision);
   return { replace: current.filter((c) => clipKeep(c, now) == null), keep: current.filter((c) => clipKeep(c, now) != null) };
 }

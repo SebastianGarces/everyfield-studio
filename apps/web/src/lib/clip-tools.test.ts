@@ -19,17 +19,22 @@ describe("clip tools", () => {
 
 describe("Redo clips button", () => {
   const job = (status: "queued" | "running" | "succeeded" | "failed") => ({ status }) as never;
-  const sermon = (over: { status?: "ready" | "processing"; job?: never; revisions?: number[]; transcriber?: string | null } = {}) => ({
+  const sermon = (over: { status?: "ready" | "processing"; job?: never; revisions?: number[]; transcriber?: string | null; redo?: { clipId: string | null } } = {}) => ({
     status: over.status ?? "ready",
     editRevision: 2,
-    publishing: { clips: { transcriber: over.transcriber === undefined ? "whisper" : over.transcriber, job: over.job ?? job("succeeded"), clips: (over.revisions ?? [2]).map((editRevision) => ({ editRevision })) as never } },
+    publishing: { clips: { transcriber: over.transcriber === undefined ? "whisper" : over.transcriber, job: over.job ?? job("succeeded"), redo: over.redo ?? null, clips: (over.revisions ?? [2]).map((editRevision) => ({ editRevision })) as never } },
   });
 
   test("AC:REDO-1 shown once the current edit has clips and nothing is making them", () => {
     expect(redoAvailable(sermon())).toBe(true);
   });
 
-  test("hidden with no clips for this edit, while clips are being made, after a failure (Try again shows), and mid-edit", () => {
+  test("AC:REDO-8 still offered after a failed redo, which may fail the same way on Try again", () => {
+    expect(redoAvailable(sermon({ job: job("failed"), redo: { clipId: null } }))).toBe(true);
+    expect(redoAvailable(sermon({ job: job("failed"), redo: { clipId: "6f1c2c1e-1d0a-4c43-9a7e-5c7f2c0b9a11" } }))).toBe(true);
+  });
+
+  test("hidden with no clips for this edit, while clips are being made, after a failed first Make clips, and mid-edit", () => {
     expect(redoAvailable(sermon({ revisions: [] }))).toBe(false);
     expect(redoAvailable(sermon({ revisions: [1] }))).toBe(false);
     expect(redoAvailable(sermon({ job: job("running") }))).toBe(false);

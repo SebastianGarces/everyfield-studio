@@ -298,6 +298,11 @@ export const ClipSummary = z.object({
   youtube: PostedVideo.nullable(),
   /** The latest Post to YouTube job for this clip, if one was started. */
   youtubeJob: JobSummary.nullable(),
+  /**
+   * A YouTube upload session was started and hasn't finished (it may still complete on YouTube, and a retry resumes it).
+   * Redo clips keeps such a clip, even when its upload job failed.
+   */
+  youtubeUploading: z.boolean(),
   /** The pastor changed it by hand (caption words, trim, title or post text): Redo clips keeps it. */
   handEdited: z.boolean(),
   /** The sermon's clip round it was made in; below `ClipsState.round` means a redo kept it. */

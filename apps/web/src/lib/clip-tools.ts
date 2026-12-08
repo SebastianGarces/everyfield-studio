@@ -12,11 +12,13 @@ export function clipTools(clip: Pick<ClipSummary, "status" | "editRevision">, se
 }
 
 /**
- * Whether the clips rail offers Redo clips: the current edit has clips, nothing is making clips, the last attempt didn't
- * fail (its Try again comes first), the edit is ready and speech-to-text is set up.
+ * Whether the clips rail offers Redo clips: the current edit has clips, nothing is making clips, the edit is ready and
+ * speech-to-text is set up. After a failed redo it stays, beside the failure's Try again: some failures repeat on every
+ * try (a removed clip, no new moment), and Redo clips asks afresh. After a failed first Make clips there are no clips.
  */
-export function redoAvailable(s: Pick<SermonDetail, "status" | "editRevision"> & { publishing: { clips: Pick<SermonDetail["publishing"]["clips"], "clips" | "job" | "transcriber"> } }) {
+export function redoAvailable(s: Pick<SermonDetail, "status" | "editRevision"> & { publishing: { clips: Pick<SermonDetail["publishing"]["clips"], "clips" | "job" | "transcriber" | "redo"> } }) {
   const c = s.publishing.clips;
   const busy = c.job?.status === "queued" || c.job?.status === "running";
-  return s.status === "ready" && Boolean(c.transcriber) && !busy && c.job?.status !== "failed" && c.clips.some((x) => x.editRevision === s.editRevision);
+  const failedFirst = c.job?.status === "failed" && !c.redo;
+  return s.status === "ready" && Boolean(c.transcriber) && !busy && !failedFirst && c.clips.some((x) => x.editRevision === s.editRevision);
 }

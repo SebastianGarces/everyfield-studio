@@ -92,8 +92,11 @@ function fakeModel(): AiBackend {
   };
 }
 
-/** Storage whose words-cache writes fail while `failing.on`: a redo that breaks after picking and writing copy. */
-const failing = { on: false };
+/**
+ * Storage that fails on purpose: words-cache writes while `failing.on` (a redo that breaks after picking its moments),
+ * and removing a reel file while `failing.remove` (a cleanup error after the swap).
+ */
+const failing = { on: false, remove: false };
 function flakyStorage(inner: MediaStorage): MediaStorage {
   return new Proxy(inner, {
     get(target, prop, receiver) {
@@ -101,6 +104,12 @@ function flakyStorage(inner: MediaStorage): MediaStorage {
         return (key: string, data: unknown) => {
           if (failing.on && key.includes("/work/words-")) throw new Error("disk full (test)");
           return (target.write as (k: string, d: unknown) => Promise<unknown>)(key, data);
+        };
+      }
+      if (prop === "remove") {
+        return (key: string) => {
+          if (failing.remove && key.includes("/reels/")) return Promise.reject(new Error("permission denied (test)"));
+          return target.remove(key);
         };
       }
       return Reflect.get(target, prop, receiver);
@@ -136,24 +145,38 @@ describe.skipIf(!tdb || !hasFfmpeg)("Redo clips (throwaway Postgres)", () => {
   const rows = async (sermonId: string) => db.select().from(clips).where(eq(clips.sermonId, sermonId));
   const jobsOf = async (sermonId: string, kind: string) => (await db.select().from(processingJobs).where(eq(processingJobs.sermonId, sermonId))).filter((j) => j.kind === kind);
   const byStart = (a: ClipSummary[]) => a.toSorted((x, y) => x.startSeconds - y.startSeconds);
+  /** A church and an already-edited sermon: a synthetic master of `seconds` at edit revision 1. */
+  const readySermon = async (slug: string, seconds: number) => {
+    const [church] = await db.insert(churches).values({ name: "Vertical Test Church", slug }).returning();
+    await db.insert(churchSettings).values({ churchId: church!.id });
+    const [s] = await db.insert(sermons).values({ churchId: church!.id, title: "Who Is Like the Lord?" }).returning();
+    const masterKey = sermonKey(church!.id, s!.id, "master-r1.mp4");
+    await run("ffmpeg", [
+      "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=16000",
+      "-t", String(seconds), "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", await storage.prepareWrite(masterKey),
+    ]);
+    await db.update(sermons).set({ status: "ready", editRevision: 1, masterStorageKey: masterKey, durationSeconds: seconds }).where(eq(sermons.id, s!.id));
+    return { church: church!, id: s!.id, masterKey };
+  };
+  /** First-time Make clips with the judge picking `count` moments from the start; the clips by start time. */
+  const makeFirst = async (id: string, count: number) => {
+    judge.from = 0;
+    judge.count = count;
+    expect((await send("POST", `/api/sermons/${id}/clips`, { editRevision: 1 })).status).toBe(202);
+    await work();
+    return byStart((await detail(id)).publishing.clips.clips);
+  };
 
   test(
     "AC:REDO-1 AC:REDO-2 AC:REDO-3 AC:REDO-4 AC:REDO-5 AC:REDO-6 AC:REDO-7 AC:REDO-8 redo replaces untouched clips from the current edit, keeps posted, scheduled and hand-edited ones, and a failed redo changes nothing",
     async () => {
-      const [church] = await db.insert(churches).values({ name: "Vertical Test Church", slug: "redo-test" }).returning();
-      await db.insert(churchSettings).values({ churchId: church!.id });
-      const [s] = await db.insert(sermons).values({ churchId: church!.id, title: "Who Is Like the Lord?" }).returning();
-      const id = s!.id;
       // An already-edited sermon: a 9-minute synthetic master at edit revision 1.
-      const masterKey = sermonKey(church!.id, id, "master-r1.mp4");
-      await run("ffmpeg", [
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=16000",
-        "-t", "540", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", await storage.prepareWrite(masterKey),
-      ]);
-      await db.update(sermons).set({ status: "ready", editRevision: 1, masterStorageKey: masterKey, durationSeconds: 540 }).where(eq(sermons.id, id));
+      const { church, id, masterKey } = await readySermon("redo-test", 540);
       const masterBefore = (await stat(storage.pathFor(masterKey))).mtimeMs;
 
       // First-time Make clips is as before: once per edit, a second click joins the same job.
+      judge.from = 0;
+      judge.count = 5;
       expect((await send("POST", `/api/sermons/${id}/clips`, { editRevision: 1 })).status).toBe(202);
       await work();
       expect((await send("POST", `/api/sermons/${id}/clips`, { editRevision: 1 })).status).toBe(200);
@@ -300,4 +323,73 @@ describe.skipIf(!tdb || !hasFfmpeg)("Redo clips (throwaway Postgres)", () => {
     },
     240_000,
   );
+  test("AC:REDO-8 (review S1) a redo that fails the same way on every try doesn't block the next redo", async () => {
+    const { id } = await readySermon("redo-s1", 300);
+    const [gone, other] = (await makeFirst(id, 3)) as [ClipSummary, ClipSummary, ClipSummary];
+    // Redo this one, then the pastor removes that clip before the redo runs: it fails for good, plainly.
+    expect((await send("POST", `/api/sermons/${id}/clips/redo`, { editRevision: 1, round: 0, clipId: gone.id })).status).toBe(202);
+    expect((await call(`/api/clips/${gone.id}`, { method: "DELETE" })).status).toBe(204);
+    await work();
+    let d = await detail(id);
+    expect(d.publishing.clips.job).toMatchObject({ status: "failed", lastError: "That clip was removed, so there was nothing to redo. Your clips are as they were." });
+    // Try again repeats it (the clip is gone) ...
+    expect((await send("POST", `/api/sermons/${id}/clips/redo`, { editRevision: 1, round: 0, clipId: gone.id })).status).toBe(404);
+    // ... but Redo clips is still offered, and works: it reuses the failed job for the same round.
+    expect(redoPlan(d.publishing.clips.clips, 1).replace.length).toBe(2);
+    judge.from = 0;
+    judge.count = 3;
+    const again = await send("POST", `/api/sermons/${id}/clips/redo`, { editRevision: 1, round: 0 });
+    expect(again.status).toBe(202);
+    expect(((await again.json()) as { job: { id: string } }).job.id).toBe(d.publishing.clips.job!.id);
+    await work();
+    d = await detail(id);
+    expect(d.publishing.clips).toMatchObject({ round: 1, redo: { clipId: null }, job: { status: "succeeded" } });
+    expect(d.publishing.clips.clips.map((c) => c.id)).not.toContain(other.id);
+    expect(d.publishing.clips.clips.filter((c) => c.round === 1).length).toBeGreaterThan(0);
+  });
+
+  test("AC:REDO-5 (review S2) a clip whose YouTube upload was interrupted is kept, with its upload job", async () => {
+    const { id } = await readySermon("redo-s2", 300);
+    const [interrupted] = (await makeFirst(id, 3)) as [ClipSummary, ClipSummary, ClipSummary];
+    // The upload session was saved, then the job failed: the video may exist on YouTube, and a retry would resume it.
+    await db.update(clips).set({ youtubeUploadUri: "https://upload.example/session/1", youtubeCaptionRevision: 0, youtubeTitle: interrupted.title }).where(eq(clips.id, interrupted.id));
+    const [upload] = await db
+      .insert(processingJobs)
+      .values({ sermonId: id, clipId: interrupted.id, kind: "clip_youtube_upload", status: "failed", idempotencyKey: `clip_youtube_upload:${interrupted.id}:c0`, payload: { clipId: interrupted.id }, lastError: "network" })
+      .returning();
+    const d = await detail(id);
+    const plan = redoPlan(d.publishing.clips.clips, 1);
+    expect(plan.keep.map((c) => c.id)).toEqual([interrupted.id]);
+    const before = (await rows(id)).find((c) => c.id === interrupted.id);
+    judge.from = 0;
+    judge.count = 3;
+    expect((await send("POST", `/api/sermons/${id}/clips/redo`, { editRevision: 1, round: 0 })).status).toBe(202);
+    await work();
+    expect((await detail(id)).publishing.clips).toMatchObject({ round: 1, job: { status: "succeeded" } });
+    expect((await rows(id)).find((c) => c.id === interrupted.id)).toEqual(before!);
+    expect((await db.select().from(processingJobs).where(eq(processingJobs.id, upload!.id)))[0]).toMatchObject({ status: "failed", clipId: interrupted.id });
+    // No new moment repeats it.
+    const fresh = (await rows(id)).filter((c) => c.round === 1);
+    expect(fresh.every((c) => c.endSeconds <= interrupted.startSeconds || c.startSeconds >= interrupted.endSeconds)).toBe(true);
+  });
+
+  test("AC:REDO-8 (review S4) once the new clips are in, a file-cleanup error is logged, not reported as a failed redo", async () => {
+    const { church, id } = await readySermon("redo-s4", 300);
+    const [first] = (await makeFirst(id, 3)) as [ClipSummary, ClipSummary, ClipSummary];
+    // A rendered file for a clip the redo replaces, which can't be removed.
+    const reelKey = sermonKey(church.id, id, `reels/${first.id}-c0.mp4`);
+    await storage.write(reelKey, "not really a video");
+    await db.update(clips).set({ storageKey: reelKey }).where(eq(clips.id, first.id));
+    failing.remove = true;
+    judge.from = 0;
+    judge.count = 3;
+    expect((await send("POST", `/api/sermons/${id}/clips/redo`, { editRevision: 1, round: 0 })).status).toBe(202);
+    await work();
+    failing.remove = false;
+    const d = await detail(id);
+    expect(d.publishing.clips.job).toMatchObject({ status: "succeeded", lastError: null, attempts: 1 });
+    expect(d.publishing.clips.round).toBe(1);
+    expect(d.publishing.clips.clips.map((c) => c.id)).not.toContain(first.id);
+    expect(await storage.exists(reelKey)).toBe(true); // left behind, logged
+  });
 });

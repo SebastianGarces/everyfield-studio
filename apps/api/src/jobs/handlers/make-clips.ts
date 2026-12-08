@@ -127,12 +127,15 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
 export const makeClips: JobKindHandler = {
   async run(job, ctx) {
     const payload = job.payload as unknown as MakeClipsPayload;
-    if (!payload.redo) return make(job, ctx);
-    // A redo changes nothing until its last step, so any failure leaves the old clips: say so, in plain words.
+    const swap = { committed: false };
+    if (!payload.redo) return make(job, ctx, swap);
+    // A redo changes nothing until its swap commits, so a failure before that leaves the old clips: say so, plainly.
     try {
-      return await make(job, ctx);
+      return await make(job, ctx, swap);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      // After the swap the new set is in: a later error must not claim the old clips stayed.
+      if (swap.committed) throw err;
       ctx.log("redo clips failed; the old clips stay", { error: message });
       if (err instanceof NonRetryableError) throw new NonRetryableError(`${message} ${REDO_KEPT}`, { cause: err });
       throw new Error(`The new clips couldn't be made. ${REDO_KEPT}`, { cause: err });
@@ -146,7 +149,11 @@ export const makeClips: JobKindHandler = {
  * replaces, saves the new ones and bumps the sermon's clip round. Posted, scheduled and hand-edited clips stay, and
  * no new moment overlaps one of them. A run whose round already landed changes nothing.
  */
-const make: JobKindHandler["run"] = async (job, { db, storage, step, signal, log, transcriber: findTranscriber, aligner: findAligner, ai: findBackend }) => {
+const make = async (
+  job: Parameters<JobKindHandler["run"]>[0],
+  { db, storage, step, signal, log, transcriber: findTranscriber, aligner: findAligner, ai: findBackend }: Parameters<JobKindHandler["run"]>[1],
+  swap: { committed: boolean },
+): Promise<Record<string, unknown>> => {
     const payload = job.payload as unknown as MakeClipsPayload;
     const redo = payload.redo ?? null;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
@@ -284,13 +291,19 @@ const make: JobKindHandler["run"] = async (job, { db, storage, step, signal, log
         if (locked.clipRound >= redo.round) {
           return tx.select().from(clips).where(and(eq(clips.sermonId, sermon.id), eq(clips.editRevision, payload.editRevision), eq(clips.round, redo.round)));
         }
-        // Checked again under the lock: a clip posted or edited while the redo ran stays.
-        const now = await clipsForRedo(tx, sermon.id);
+        // Checked again under the lock: a clip posted or edited while the redo ran stays. The candidate rows are locked
+        // first, so an edit or post landing now waits for the swap (and then finds its clip gone) instead of being lost.
+        if (replacing.length) await tx.select({ id: clips.id }).from(clips).where(inArray(clips.id, replacing.map((r) => r.id))).for("update");
+        const now = (await clipsForRedo(tx, sermon.id)).filter((c) => c.editRevision === payload.editRevision);
         const ids = now.filter((c) => replacing.some((r) => r.id === c.id) && replaceable(c, Boolean(redo.clipId))).map((c) => c.id);
+        // A new moment must not repeat a clip that stays, including one kept only since the redo started.
+        const stayingNow = now.filter((c) => !ids.includes(c.id));
+        const fresh = picked.map((c, i) => newRow(c, i, redo.round)).filter((r) => !stayingNow.some((k) => r.startSeconds < k.endSeconds && k.startSeconds < r.endSeconds));
+        if (!fresh.length) throw new NonRetryableError("Every moment Studio found repeats a clip you kept, so there was nothing new to make.");
         const gone = ids.length ? await tx.delete(clips).where(inArray(clips.id, ids)).returning({ storageKey: clips.storageKey }) : [];
         replaced = gone.length;
         for (const g of gone) if (g.storageKey) removed.push(g.storageKey);
-        const rows = await tx.insert(clips).values(picked.map((c, i) => newRow(c, i, redo.round))).returning();
+        const rows = await tx.insert(clips).values(fresh).returning();
         await tx.update(sermons).set({ clipRound: redo.round }).where(eq(sermons.id, sermon.id));
         for (const r of rows) await enqueueReel(tx, r);
         return rows;
@@ -308,7 +321,11 @@ const make: JobKindHandler["run"] = async (job, { db, storage, step, signal, log
       for (const r of rows) if (r.status === "pending") await enqueueReel(tx, r);
       return rows;
     });
-    for (const key of removed) await storage.remove(key);
+    swap.committed = Boolean(redo);
+    // Best effort: the swap is in, so a file that can't be removed is left behind and logged, not reported as a failure.
+    for (const key of removed) {
+      await storage.remove(key).catch((err) => log("couldn't remove a replaced clip's file", { key, error: err instanceof Error ? err.message : String(err) }));
+    }
     await step("pick_moments", "done", pickDetail(made.map((c) => c.endSeconds - c.startSeconds), saved.length ? null : chosen.note));
     if (copy) await step("write_copy", "done", capitalize(copy.note) + (copy.copy ? "" : ", so the usual titles stay") + correctedNote(corrected));
     else await step("write_copy", "skipped", saved.length ? null : "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)");

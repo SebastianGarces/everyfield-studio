@@ -98,7 +98,12 @@ export function ClipsRail({
               </p>
             </>
           )}
-          <p>Nothing changes until {asking.clip ? "the new clip is" : "the new clips are"} ready. Replaced clips can't be brought back.</p>
+          <p>
+            {asking.clip
+              ? "This clip stays until Studio has picked the new moment and written its text. Then it's replaced, and the new clip renders in its place."
+              : "Your clips stay until Studio has picked the new moments and written their text. Then the replaced clips go, and the new ones render in the list."}{" "}
+            Replaced clips can't be brought back.
+          </p>
         </ConfirmDelete>
       )}
 
@@ -143,7 +148,7 @@ export function ClipsRail({
             footer={
               <p className="text-xs text-muted">
                 {c.redo
-                  ? "Your clips stay as they are until the new ones are ready. You can keep working."
+                  ? "Your clips stay until the new moments and text are ready. Then the replaced clips go and the new ones render here. You can keep working."
                   : "Transcribing takes a few minutes for a full sermon. You can keep working; clips land here as they're made."}
               </p>
             }
