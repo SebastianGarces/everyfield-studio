@@ -17,5 +17,11 @@ at its first letter, instead of trusting whisper's guess of when it was said.
   times and the job log says `aligning a clip's words failed; using whisper's times for it`. Clips are always made.
 - **Uninstall:** delete `~/.cache/everyfield-studio/aligner`.
 
+**Speech that is not in the transcript.** Whisper leaves out stutters, false starts and fillers, and a clip's audio
+can begin before its first listed word. The alignment path may take, between two words, the word just said again
+(a stutter: the word stays on its first saying, when it is first heard) and then unlisted speech (at a cost, so
+words the model hears are never skipped). Without that, the nearest listed word was stretched over the extra
+speech, up to 0.5 s off (see `proof/caption-timing/README.md`).
+
 `align.py` reads `{wav, words}` JSON on stdin and writes each word's `{startSeconds, endSeconds}` (or null for a word
 with no letters, like "3") on stdout. `src/clips/aligner.ts` runs it; `src/clips/retime.ts` decides when.

@@ -8,6 +8,14 @@ A word with no letters the model knows (a number such as "3", or a symbol) comes
 The audio is turned into character probabilities in short chunks (memory stays flat for a 3-minute clip), then a
 Viterbi pass finds the one path through the words' characters, in order, that best fits them: each word's start is
 the first 20 ms frame of its first letter. Runs on the CPU, offline once the model is cached (HF_HOME).
+
+Speech that is not in the word list: the words come from whisper, which writes what the pastor meant, not every
+sound. It drops false starts ("and then the, um, the judge"), stutters ("the, the, the evidence") and fillers, and
+the audio can run past the first or last listed word. A path made only of the listed letters and blank has nowhere
+to put that speech, so it stretches or shifts the nearest listed word onto it. On the Dec 6 clips "then" was put on
+the false start's "the" (0.44 s late), "things" on the "this morning" before it (0.54 s early), and a stuttered "the"
+on whichever saying fit best. So the path may also take, between words, the word just said again (a stutter: the
+word stays on its first saying) and then unlisted speech; see align().
 """
 
 import json
@@ -22,6 +30,15 @@ MODEL = "facebook/wav2vec2-base-960h"
 RATE = 16000
 CHUNK_SECONDS = 20.0
 CONTEXT_SECONDS = 1.0  # audio either side of a chunk, so its edges are heard in context
+# Log-probability cost of one 20 ms frame of speech that is not in the word list, below the frame's likeliest token
+# (e^-2: about 1/7 as likely). A listed letter the model actually hears scores higher, so listed speech is not taken
+# as unlisted; speech no listed letter fits (log-probabilities of -5 to -15 a frame) is cheaper this way. On the Dec 6
+# clips (proof/caption-timing) 4.0 is too dear: a word is stretched over unlisted speech again ("singing" over "sing,
+# and our"). 1.0 is too cheap: a word moves onto an earlier saying the transcript doesn't have.
+UNLISTED_SPEECH_PENALTY = 2.0
+# Cost of one frame of a listed word's letters said again (a repeat), on top of the letter's own log-probability:
+# a repeat that sounds like the word costs less than unlisted speech, so a stutter keeps the word on its first saying.
+REPEAT_PENALTY = UNLISTED_SPEECH_PENALTY / 2
 
 
 def read_wav(path: str) -> np.ndarray:
@@ -50,35 +67,98 @@ def emissions(model, processor, audio: np.ndarray) -> tuple[np.ndarray, float]:
     return np.concatenate(out), stride / RATE
 
 
-def align(lp: np.ndarray, tokens: list[int], blank: int) -> list[int]:
-    """CTC Viterbi: for each token, the frame where it first appears on the best path (tokens in order)."""
-    T, N = lp.shape[0], len(tokens)
-    if N == 0 or T < N:
-        raise ValueError(f"cannot align {N} characters to {T} frames")
-    neg = -1e30
-    # trellis[t, j]: best score having emitted tokens[:j] by frame t (a frame either repeats the last state as
-    # blank/stay, or moves on to the next token).
-    trellis = np.full((T + 1, N + 1), neg, dtype=np.float32)
-    moved = np.zeros((T + 1, N + 1), dtype=bool)
-    trellis[0, 0] = 0.0
-    tok = np.asarray(tokens)
-    stay_blank = lp[:, blank]
+def align(lp: np.ndarray, words: list[list[int]], sep: int, blank: int) -> list[list[int]]:
+    """CTC Viterbi over the words' letters, in order: for each word, the frame each of its letters first appears on
+    the best path, then the frame of the separator after it (-1 after the last word).
+
+    Besides the listed letters and blank, the path may take, between two words:
+    - a stutter: the word just said, said again right away (its letters less REPEAT_PENALTY each, then a separator),
+      any number of times. "The, the, the evidence" keeps "the" on its first saying, when the viewer first hears it.
+    - then unlisted speech ("um", a false start, several words), each frame scored as its likeliest token other
+      than blank (a letter, or the separator between its words) less UNLISTED_SPEECH_PENALTY, up to the next word. A repeat can't follow unlisted speech: a word is not put on an
+      earlier, merely similar word ("this" for "things") with the real one counted as its repeat.
+    Unlisted speech may also come before the first word and after the last.
+    """
+    if not words:
+        raise ValueError("no words to align")
+    # States. 0: nothing said yet. Then the main chain, one state per listed token (a word's letters, a separator
+    # between words): state s emits tok[s - 1]. Then, for each word but the last, its repeat (a copy of its letters)
+    # and its unlisted-speech state.
+    tok: list[int] = []
+    prev: list[int] = []  # the state a step into this one comes from
+    starts: list[int] = []  # each word's first letter state
+    ends: list[int] = []  # each word's last letter state
+    for k, w in enumerate(words):
+        if k:
+            prev.append(len(tok))
+            tok.append(sep)
+        starts.append(len(tok) + 1)
+        for c in w:
+            prev.append(len(tok))
+            tok.append(c)
+        ends.append(len(tok))
+    n_main = len(tok) + 1
+    other = {}  # state -> its second predecessor
+    unlisted_states: list[int] = []
+    for k, w in enumerate(words[:-1]):
+        sep_state = ends[k] + 1
+        for i, c in enumerate(w):
+            prev.append(sep_state if i == 0 else len(tok))
+            tok.append(c)
+        other[sep_state] = len(tok)  # back to the separator after the repeat
+        prev.append(sep_state)
+        tok.append(blank)  # placeholder: unlisted speech is scored on its own
+        unlisted_states.append(len(tok))
+        other[starts[k + 1]] = len(tok)  # the next word may follow unlisted speech
+    S = len(tok) + 1
+    T = lp.shape[0]
+    if T < n_main - 1:
+        raise ValueError(f"cannot align {n_main - 1} characters to {T} frames")
+    tok_a = np.asarray([blank] + tok)
+    prev_a = np.asarray([0] + prev)
+    penalty = np.zeros(S, dtype=np.float32)
+    penalty[n_main:] = REPEAT_PENALTY
+    garbage = np.asarray(unlisted_states, dtype=np.int64)
+    ends_open = np.asarray([0, n_main - 1])  # before the first word, after the last
+    other_to = np.asarray(list(other.keys()), dtype=np.int64)
+    other_from = np.asarray(list(other.values()), dtype=np.int64)
+    other_of = dict(other)
+    neg = np.float32(-1e30)
+    score = np.full(S, neg, dtype=np.float32)
+    score[0] = 0.0
+    # how[t, s]: how state s was reached at frame t: 0 stayed, 1 stepped from prev_a[s], 2 from its second predecessor.
+    how = np.zeros((T, S), dtype=np.uint8)
+    unlisted = np.delete(lp, blank, axis=1).max(axis=1) - UNLISTED_SPEECH_PENALTY
     for t in range(T):
-        stay = trellis[t] + stay_blank[t]
-        stay[1:] = np.maximum(stay[1:], trellis[t, 1:] + lp[t, tok])  # held character
-        step = np.full(N + 1, neg, dtype=np.float32)
-        step[1:] = trellis[t, :-1] + lp[t, tok]
-        moved[t + 1] = step > stay
-        trellis[t + 1] = np.maximum(stay, step)
-    first = [0] * N
-    j = N
-    for t in range(T, 0, -1):
-        if j > 0 and moved[t, j]:
-            first[j - 1] = t - 1
-            j -= 1
-    if j != 0:
+        emit = lp[t, tok_a] - penalty
+        emit[garbage] = unlisted[t]
+        stay = np.maximum(score + lp[t, blank], score + emit)
+        stay[ends_open] = np.maximum(stay[ends_open], score[ends_open] + unlisted[t])
+        step = score[prev_a] + emit
+        step[0] = neg
+        alt = np.full(S, neg, dtype=np.float32)
+        alt[other_to] = score[other_from] + emit[other_to]
+        best = np.maximum(stay, np.maximum(step, alt))
+        how[t] = np.where(best == stay, 0, np.where(best == step, 1, 2))
+        score = best
+    if score[n_main - 1] <= neg / 2:
         raise ValueError("no alignment path")
-    return first
+    # Walk back from the end of the last word. Going back in time, the last entry into a state seen is its first.
+    first = np.zeros(n_main, dtype=np.int64)
+    s = n_main - 1
+    for t in range(T - 1, -1, -1):
+        h = how[t, s]
+        if h and s < n_main:
+            first[s] = t
+        if h == 1:
+            s = int(prev_a[s])
+        elif h == 2:
+            s = other_of[s]
+        if s == 0:
+            break
+    if s != 0:
+        raise ValueError("no alignment path")
+    return [[int(first[starts[k] + i]) for i in range(len(w))] + [int(first[ends[k] + 1]) if k + 1 < len(words) else -1] for k, w in enumerate(words)]
 
 
 def main() -> None:
@@ -91,28 +171,24 @@ def main() -> None:
     audio = read_wav(req["wav"])
     lp, frame = emissions(model, processor, audio)
 
-    tokens: list[int] = []
-    spans: list[tuple[int, int] | None] = []  # each word's [first, last] token index
+    words: list[list[int]] = []
+    listed: list[int | None] = []  # each word's index in `words`, or None for one with no letters
     for w in req["words"]:
         chars = [vocab[c] for c in w.upper() if c in vocab and c not in ("|",) and c.isprintable() and (c.isalpha() or c == "'")]
-        if not chars:
-            spans.append(None)
+        listed.append(len(words) if chars else None)
+        if chars:
+            words.append(chars)
+    frames = align(lp, words, sep, blank)
+    out = []
+    for k in listed:
+        if k is None:
+            out.append(None)
             continue
-        if tokens:
-            tokens.append(sep)
-        spans.append((len(tokens), len(tokens) + len(chars) - 1))
-        tokens.extend(chars)
-    first = align(lp, tokens, blank)
-    words = []
-    for k, span in enumerate(spans):
-        if span is None:
-            words.append(None)
-            continue
-        a, b = span
-        # A word ends where the next token (its separator) starts, or one frame after its last letter.
-        end_frame = first[b + 1] if b + 1 < len(first) else first[b] + 1
-        words.append({"startSeconds": round(first[a] * frame, 3), "endSeconds": round(max(first[b] + 1, end_frame) * frame, 3)})
-    json.dump({"model": MODEL, "words": words}, sys.stdout)
+        f = frames[k]
+        # A word ends where its separator starts, or one frame after its last letter.
+        end_frame = max(f[-2] + 1, f[-1])
+        out.append({"startSeconds": round(f[0] * frame, 3), "endSeconds": round(end_frame * frame, 3)})
+    json.dump({"model": MODEL, "words": out}, sys.stdout)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,25 @@ function speak(sentences: string[], gap = 0.6, from = 0): Word[] {
 /** The caption aligner, when `aligner:setup` was run on this computer (its test is skipped otherwise). */
 const installedAligner = await localAligner();
 
+/** Synthetic speech (macOS `say`, one word at a time) laid down at known start times with silence between. */
+async function saySpeech(texts: string[], dir: string): Promise<{ wav: string; starts: number[] }> {
+  const starts: number[] = [];
+  const parts: string[] = [];
+  let t = 0.5;
+  for (const [i, w] of texts.entries()) {
+    const aiff = join(dir, `${i}.aiff`);
+    await Bun.spawn(["say", "-o", aiff, w]).exited;
+    const wav = join(dir, `${i}.wav`);
+    await run("ffmpeg", ["-y", "-i", aiff, "-af", "silenceremove=start_periods=1:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_threshold=-45dB,areverse", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
+    starts.push(t);
+    parts.push(`[${i}:a]adelay=${Math.round(t * 1000)}:all=1[d${i}]`);
+    t += 0.25 + (await Bun.file(wav).arrayBuffer()).byteLength / 32000;
+  }
+  const wav = join(dir, "speech.wav");
+  await run("ffmpeg", ["-y", ...texts.flatMap((_, i) => ["-i", join(dir, `${i}.wav`)]), "-filter_complex", `${parts.join(";")};${texts.map((_, i) => `[d${i}]`).join("")}amix=inputs=${texts.length}:normalize=0`, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
+  return { wav, starts };
+}
+
 const filler = (n: number) =>
   Array.from({ length: n }, (_, i) => (i % 2 ? `and then we kept going with point number ${i} here.` : `We looked at point number ${i} of the passage today.`));
 
@@ -238,6 +257,30 @@ describe("caption re-timing keeps every clip whole (BUG-#43)", () => {
     });
   });
 
+  test("BUG-#47: each aligned time goes to the word it was found for, even when that word is also said just before the aligned stretch", async () => {
+    // "the" is said twice, 0.8 s apart, across the edge of the audio the aligner is asked about: the first is left
+    // out (too near the cut), the second is the first word it places. Its time must not go to the first "the".
+    const texts = "we saw that day how the judge just the the court is quiet again and he walks away from it all".split(" ");
+    const words: Word[] = texts.map((text, i) => ({ text, startSeconds: 20 + 0.4 * i, endSeconds: 20.3 + 0.4 * i }));
+    const clip = { startSeconds: 31.5, endSeconds: 52 };
+    await withMaster(async (master, dir) => {
+      const range = clip.startSeconds - 10; // 21.5: the aligned words start ALIGN_EDGE_SECONDS later, at 23.5
+      const inside = words.filter((w) => w.startSeconds >= range + ALIGN_EDGE_SECONDS && w.endSeconds <= clip.endSeconds + 10 - ALIGN_EDGE_SECONDS);
+      expect([inside[0]!.text, words[words.indexOf(inside[0]!) - 1]!.text]).toEqual(["the", "the"]);
+      // The aligner hears every word 0.25 s earlier than the transcript says.
+      const early = { name: "test aligner", align: async (_wav: string, asked: string[]) => {
+        expect(asked).toEqual(inside.map((w) => w.text));
+        return inside.map((w) => ({ startSeconds: w.startSeconds - 0.25 - range, endSeconds: w.endSeconds - 0.25 - range }));
+      } };
+      const out = await retimeClips(words, [clip], { master, aligner: early, masterSeconds: 120, workDir: dir, bounds: { lo: 0, hi: 120 } });
+      expect(out.methods).toEqual(["aligner"]);
+      for (const [i, w] of words.entries()) {
+        const moved = inside.includes(w);
+        expect({ i, start: out.words[i]!.startSeconds }).toEqual({ i, start: +(w.startSeconds - (moved ? 0.25 : 0)).toFixed(3) });
+      }
+    });
+  });
+
   test("BUG-#43: a re-padded window that would break the 30 s to 3:00 rule keeps the window it was picked with", async () => {
     // A clip just over 30 s whose speech the aligner finds 5% faster: re-padded, it would be under 30 s.
     const words = speak(Array.from({ length: 40 }, () => "and so it goes."), 0.35, 20);
@@ -261,28 +304,29 @@ describe("caption re-timing keeps every clip whole (BUG-#43)", () => {
   });
 
   test.skipIf(process.platform !== "darwin" || !installedAligner)("BUG-#43: the installed aligner puts every word within 0.2 s of where it starts, most within 20 ms (synthetic speech)", async () => {
-    // Synthetic speech: macOS \`say\`, one word at a time, laid down at known times with silence between.
     const dir = await mkdtemp(join(tmpdir(), "studio-aligner-"));
     try {
       const texts = ["Grace", "and", "peace", "to", "you", "today"];
-      const starts: number[] = [];
-      const parts: string[] = [];
-      let t = 0.5;
-      for (const [i, w] of texts.entries()) {
-        const aiff = join(dir, `${i}.aiff`);
-        await Bun.spawn(["say", "-o", aiff, w]).exited;
-        const wav = join(dir, `${i}.wav`);
-        await run("ffmpeg", ["-y", "-i", aiff, "-af", "silenceremove=start_periods=1:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_threshold=-45dB,areverse", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
-        starts.push(t);
-        parts.push(`[${i}:a]adelay=${Math.round(t * 1000)}:all=1[d${i}]`);
-        t += 0.25 + (await Bun.file(wav).arrayBuffer()).byteLength / 32000;
-      }
-      const speech = join(dir, "speech.wav");
-      await run("ffmpeg", ["-y", ...texts.flatMap((_, i) => ["-i", join(dir, `${i}.wav`)]), "-filter_complex", `${parts.join(";")};${texts.map((_, i) => `[d${i}]`).join("")}amix=inputs=${texts.length}:normalize=0`, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", speech]);
-      const found = await installedAligner!.align(speech, texts);
+      const { wav, starts } = await saySpeech(texts, dir);
+      const found = await installedAligner!.align(wav, texts);
       const errors = found.map((w, i) => Math.abs(w!.startSeconds - starts[i]!)).sort((a, b) => a - b);
       for (const e of errors) expect(e).toBeLessThanOrEqual(0.2);
       expect(errors[Math.floor(errors.length / 2)]!).toBeLessThanOrEqual(0.02);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test.skipIf(process.platform !== "darwin" || !installedAligner)("BUG-#47: speech the transcript left out (a lead-in, a repeated word, a filler) doesn't pull the words around it off time", async () => {
+    // Whisper writes what the pastor meant: it drops a stutter ("the, the"), a filler, and the clip's audio can start
+    // before its first listed word. Each listed word must still show within 0.2 s of when it is first said.
+    const dir = await mkdtemp(join(tmpdir(), "studio-aligner-"));
+    try {
+      const spoken = ["this", "morning", "things", "are", "the", "the", "judge", "said", "well", "nothing", "today"];
+      const listed = [2, 3, 4, 6, 7, 9, 10]; // "things are the judge said nothing today": not the lead-in, the second "the", "well"
+      const { wav, starts } = await saySpeech(spoken, dir);
+      const found = await installedAligner!.align(wav, listed.map((i) => spoken[i]!));
+      for (const [k, i] of listed.entries()) expect({ word: spoken[i], off: Math.abs(found[k]!.startSeconds - starts[i]!) <= 0.2 }).toEqual({ word: spoken[i], off: true });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

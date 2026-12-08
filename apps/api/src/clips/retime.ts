@@ -46,12 +46,19 @@ export function transferTimings(words: Word[], heard: Word[], range: { startSeco
   if (lo < 0) return words;
   let hi = words.findIndex((w) => w.startSeconds >= range.endSeconds);
   if (hi < 0) hi = words.length;
-  const span = words.slice(lo, hi);
-  const pairs = matchWords(span, heard);
-  if (pairs.length < 2) return words;
+  return applyTimings(words, matchWords(words.slice(lo, hi), heard).map(([i, j]) => [lo + i, heard[j]!] as const));
+}
+
+/**
+ * `words` with new times for the words in `timed` ([index into words, its new times], in order), between the first
+ * and last of them. A word in that stretch without new times is placed between its timed neighbours where its old
+ * time put it, proportionally. Words outside the stretch keep their times.
+ */
+export function applyTimings(words: Word[], timed: readonly (readonly [number, Word])[]): Word[] {
+  if (timed.length < 2) return words;
   const out = words.map((w) => ({ ...w }));
-  // Old time → new time, linear between matched word starts.
-  const anchors = pairs.map(([i, j]) => [span[i]!.startSeconds, heard[j]!.startSeconds] as const);
+  // Old time → new time, linear between timed word starts.
+  const anchors = timed.map(([i, t]) => [words[i]!.startSeconds, t.startSeconds] as const);
   const remap = (t: number) => {
     let k = 0;
     while (k < anchors.length - 2 && anchors[k + 1]![0] <= t) k++;
@@ -59,19 +66,19 @@ export function transferTimings(words: Word[], heard: Word[], range: { startSeco
     const [a1, b1] = anchors[k + 1]!;
     return a1 === a0 ? b0 : b0 + ((t - a0) * (b1 - b0)) / (a1 - a0);
   };
-  const first = pairs[0]![0];
-  const last = pairs.at(-1)![0];
-  const matched = new Map(pairs);
+  const first = timed[0]![0];
+  const last = timed.at(-1)![0];
+  const at = new Map(timed);
   for (let i = first; i <= last; i++) {
-    const w = out[lo + i]!;
-    const j = matched.get(i);
-    const start = j != null ? heard[j]!.startSeconds : remap(w.startSeconds);
-    const end = j != null ? heard[j]!.endSeconds : remap(w.endSeconds);
+    const w = out[i]!;
+    const t = at.get(i);
+    const start = t ? t.startSeconds : remap(w.startSeconds);
+    const end = t ? t.endSeconds : remap(w.endSeconds);
     w.startSeconds = round(start);
     w.endSeconds = round(Math.max(start + 0.02, end));
   }
   // Keep the words in order where the re-timed stretch meets the old one.
-  for (let i = Math.max(1, lo + first); i <= lo + last + 1 && i < out.length; i++) {
+  for (let i = Math.max(1, first); i <= last + 1 && i < out.length; i++) {
     const prev = out[i - 1]!;
     if (out[i]!.startSeconds < prev.startSeconds) out[i]!.startSeconds = prev.startSeconds;
     if (prev.endSeconds > out[i]!.startSeconds) prev.endSeconds = out[i]!.startSeconds;
@@ -153,7 +160,7 @@ export async function retimeClips(
       await run("ffmpeg", extractAudioArgs(opts.master, wav, range), { signal: opts.signal });
       if (opts.aligner) {
         try {
-          out = transferTimings(out, await alignedWords(opts.aligner, wav, out, range, opts.masterSeconds, opts.signal), range);
+          out = applyTimings(out, await alignedWords(opts.aligner, wav, out, range, opts.masterSeconds, opts.signal));
           method = "aligner";
         } catch (err) {
           opts.signal?.throwIfAborted();
@@ -205,19 +212,23 @@ const MIN_ALIGNED_SHARE = 0.8;
  */
 export const ALIGN_EDGE_SECONDS = 2;
 
-/** The words inside `range`, with the times the aligner found for them in the range's WAV (seconds of the master). */
-async function alignedWords(aligner: Aligner, wav: string, words: Word[], range: ClipWindow, masterSeconds: number, signal?: AbortSignal): Promise<Word[]> {
+/**
+ * The words inside `range` that the aligner placed in the range's WAV: [index into `words`, its times in seconds of
+ * the master]. The aligner answers word for word, in the order it was asked, so each time goes back to the very word
+ * it was found for; matching by text could hand it to another saying of the same word ("the", "we").
+ */
+async function alignedWords(aligner: Aligner, wav: string, words: Word[], range: ClipWindow, masterSeconds: number, signal?: AbortSignal): Promise<(readonly [number, Word])[]> {
   // Where the audio was cut out of a longer recording, the words stay ALIGN_EDGE_SECONDS inside the cut. At the
   // recording's own start or end there is no speech beyond it, so words listed up to ALIGN_EDGE_SECONDS past it
   // (their old times may be that far off) are spoken inside the audio and are aligned too.
   const lo = range.startSeconds > 0 ? range.startSeconds + ALIGN_EDGE_SECONDS : range.startSeconds - ALIGN_EDGE_SECONDS;
   const hi = range.endSeconds < masterSeconds - 0.05 ? range.endSeconds - ALIGN_EDGE_SECONDS : range.endSeconds + ALIGN_EDGE_SECONDS;
-  const inside = words.filter((w) => w.text.trim() && w.startSeconds >= lo && w.endSeconds <= hi);
+  const inside = words.flatMap((w, i) => (w.text.trim() && w.startSeconds >= lo && w.endSeconds <= hi ? [i] : []));
   if (inside.length === 0) throw new Error("no words to align in this clip");
-  const times = await aligner.align(wav, inside.map((w) => w.text.trim()), { signal });
-  const placed = inside.flatMap((w, i) => {
-    const t = times[i];
-    return t ? [{ text: w.text, startSeconds: t.startSeconds + range.startSeconds, endSeconds: t.endSeconds + range.startSeconds }] : [];
+  const times = await aligner.align(wav, inside.map((i) => words[i]!.text.trim()), { signal });
+  const placed = inside.flatMap((i, k) => {
+    const t = times[k];
+    return t ? [[i, { text: words[i]!.text, startSeconds: t.startSeconds + range.startSeconds, endSeconds: t.endSeconds + range.startSeconds }] as const] : [];
   });
   if (placed.length < MIN_ALIGNED_SHARE * inside.length) throw new Error(`the aligner placed only ${placed.length} of ${inside.length} words`);
   return placed;
