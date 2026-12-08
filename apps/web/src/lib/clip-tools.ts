@@ -22,3 +22,11 @@ export function redoAvailable(s: Pick<SermonDetail, "status" | "editRevision"> &
   const failedFirst = c.job?.status === "failed" && !c.redo;
   return s.status === "ready" && Boolean(c.transcriber) && !busy && !failedFirst && c.clips.some((x) => x.editRevision === s.editRevision);
 }
+
+/**
+ * Whether the clips rail offers Download share pack: at least one clip of the current edit has finished rendering.
+ * Clips still rendering wait for the next download; the pack's guide says how many were left out.
+ */
+export function sharePackAvailable(s: Pick<SermonDetail, "editRevision"> & { publishing: { clips: { clips: readonly Pick<ClipSummary, "editRevision" | "status" | "url">[] } } }) {
+  return s.publishing.clips.clips.some((c) => c.editRevision === s.editRevision && c.status === "ready" && c.url != null);
+}
