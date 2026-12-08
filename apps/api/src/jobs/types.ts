@@ -1,6 +1,7 @@
 import type { Db, ProcessingJob } from "@studio/db";
 import type { JobKind, StepStatus } from "@studio/shared";
 import type { AiBackendSource } from "../ai/model.ts";
+import type { AlignerSource } from "../clips/aligner.ts";
 import type { TranscriberSource } from "../edit/transcriber.ts";
 import type { YouTubeApi } from "../youtube/google.ts";
 import type { MediaStorage } from "../media/storage.ts";
@@ -13,6 +14,8 @@ export interface JobContext {
   youtube: YouTubeApi | null;
   /** Speech-to-text for clip captions (the local whisper.cpp unless a test supplies one). */
   transcriber: TranscriberSource;
+  /** Forced aligner for clip caption timing (the local wav2vec2 install, or none), unless a test supplies one. */
+  aligner: AlignerSource;
   /**
    * The language-model backend for the clip judge and publishing copy (null when off). The local Claude CLI unless a
    * test supplies one. Handlers wrap it with `metered()` so every call is recorded in `ai_usage`.

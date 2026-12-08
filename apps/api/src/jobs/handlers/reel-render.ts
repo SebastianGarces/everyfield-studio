@@ -3,7 +3,7 @@ import { CLIP_RULES, REEL_ASPECT } from "@studio/shared";
 import { and, eq } from "drizzle-orm";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { blankStripPng, CAPTION_STRIP, captionConcatList, captionFont, renderCaptionPng } from "../../clips/captions.ts";
+import { blankStripPng, CAPTION_STRIP, captionConcatList, captionFont, captionStates, renderCaptionPng } from "../../clips/captions.ts";
 import { cropWidth, type Framing, findFraming } from "../../clips/framing.ts";
 import { probe, reelArgs, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
@@ -60,17 +60,19 @@ export const reelRender: JobKindHandler = {
         const font = await captionFont().catch((err: Error) => {
           throw new NonRetryableError(err.message);
         });
+        // Each line grows a word at a time, each word on screen from when it is spoken.
+        const states = captionStates(lines);
         const files = await Promise.all(
-          lines.map(async (l, i) => {
-            const path = join(workDir, `cap-${String(i).padStart(3, "0")}.png`);
-            await Bun.write(path, renderCaptionPng(l.text, font));
+          states.map(async (st, i) => {
+            const path = join(workDir, `cap-${String(i).padStart(4, "0")}.png`);
+            await Bun.write(path, renderCaptionPng(st.text, font, st.shown));
             return path;
           }),
         );
         const blank = join(workDir, "blank.png");
         await Bun.write(blank, blankStripPng());
         const list = join(workDir, "captions.ffconcat");
-        await Bun.write(list, captionConcatList(lines, files, blank, duration));
+        await Bun.write(list, captionConcatList(states, files, blank, duration));
         captions = { list, top: CAPTION_STRIP.top };
       }
       await run(

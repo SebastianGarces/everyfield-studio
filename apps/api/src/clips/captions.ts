@@ -27,24 +27,37 @@ export async function captionFont(env: Record<string, string | undefined> = proc
 
 const escapeSvg = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-function stripSvg(lines: string[], fontSize: number): string {
+/**
+ * The strip, with words past the first `shown` laid out but not drawn, so a line keeps its place and size as its
+ * words appear one by one.
+ */
+function stripSvg(lines: string[], fontSize: number, shown = Infinity): string {
   const { width, height } = CAPTION_STRIP;
   const lineHeight = fontSize * 1.12;
   const firstBaseline = height / 2 - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.36;
+  let n = 0;
   const text = lines
-    .map(
-      (l, i) =>
+    .map((l, i) => {
+      const words = l
+        .split(" ")
+        .map((w, k) => `<tspan${n++ < shown ? "" : ' fill-opacity="0" stroke-opacity="0"'}>${k ? " " : ""}${escapeSvg(w)}</tspan>`)
+        .join("");
+      return (
         `<text x="${width / 2}" y="${(firstBaseline + i * lineHeight).toFixed(1)}" text-anchor="middle" font-family="Caption" font-weight="700" ` +
-        `font-size="${fontSize}" fill="#ffffff" stroke="#000000" stroke-width="${Math.round(fontSize * 0.16)}" stroke-linejoin="round" paint-order="stroke">${escapeSvg(l)}</text>`,
-    )
+        `font-size="${fontSize}" fill="#ffffff" stroke="#000000" stroke-width="${Math.round(fontSize * 0.16)}" stroke-linejoin="round" paint-order="stroke">${words}</text>`
+      );
+    })
     .join("");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${text}</svg>`;
 }
 
 const MAX_TEXT_WIDTH = CAPTION_STRIP.width - 120;
 
-/** One caption as a transparent PNG strip. Long text drops to two lines, then shrinks until it fits. */
-export function renderCaptionPng(text: string, fontPath: string): Uint8Array {
+/**
+ * One caption as a transparent PNG strip, with its first `shown` words drawn (all by default). Long text drops to
+ * two lines, then shrinks until it fits; the layout is chosen from the whole text, so every reveal step matches.
+ */
+export function renderCaptionPng(text: string, fontPath: string, shown = Infinity): Uint8Array {
   const opts = { font: { fontFiles: [fontPath], loadSystemFonts: false, defaultFontFamily: "Caption" } };
   const words = text.split(" ");
   const layouts: string[][] = [[text]];
@@ -54,12 +67,34 @@ export function renderCaptionPng(text: string, fontPath: string): Uint8Array {
   }
   for (const size of [92, 80, 68, 56]) {
     for (const lines of layouts) {
-      const r = new Resvg(stripSvg(lines, size), opts);
-      const box = r.getBBox();
-      if (!box || box.width <= MAX_TEXT_WIDTH) return r.render().asPng();
+      const box = new Resvg(stripSvg(lines, size), opts).getBBox();
+      if (!box || box.width <= MAX_TEXT_WIDTH) return new Resvg(stripSvg(lines, size, shown), opts).render().asPng();
     }
   }
-  return new Resvg(stripSvg(layouts.at(-1)!, 48), opts).render().asPng();
+  return new Resvg(stripSvg(layouts.at(-1)!, 48, shown), opts).render().asPng();
+}
+
+/** One image on screen: a caption line with its first `shown` words, from `startSeconds` to `endSeconds`. */
+export interface CaptionState {
+  text: string;
+  shown: number;
+  startSeconds: number;
+  endSeconds: number;
+}
+
+/**
+ * What the strip shows, in order: each line grows a word at a time, each word appearing when it is spoken. A line
+ * without word timings (made before they were kept, or edited to a different word count) shows whole, as before.
+ */
+export function captionStates(lines: CaptionLine[]): CaptionState[] {
+  return lines.flatMap((l) => {
+    const count = l.text.split(" ").length;
+    if (!l.words || l.words.length !== count) return [{ text: l.text, shown: count, startSeconds: l.startSeconds, endSeconds: l.endSeconds }];
+    const starts = l.words.map((w, k) => (k === 0 ? l.startSeconds : Math.min(Math.max(w, l.startSeconds), l.endSeconds)));
+    return starts
+      .map((start, k) => ({ text: l.text, shown: k + 1, startSeconds: start, endSeconds: starts[k + 1] ?? l.endSeconds }))
+      .filter((st) => st.endSeconds - st.startSeconds > 0.001 || st.shown === count);
+  });
 }
 
 export function blankStripPng(): Uint8Array {
@@ -71,7 +106,7 @@ export function blankStripPng(): Uint8Array {
  * An ffconcat list that shows each caption PNG for its time and a blank strip between them. Overlaid on the
  * clip it is one input and one overlay, however many captions there are.
  */
-export function captionConcatList(lines: CaptionLine[], files: string[], blank: string, durationSeconds: number): string {
+export function captionConcatList<T extends { startSeconds: number; endSeconds: number }>(lines: T[], files: string[], blank: string, durationSeconds: number): string {
   const out = ["ffconcat version 1.0"];
   let t = 0;
   const push = (file: string, d: number) => {

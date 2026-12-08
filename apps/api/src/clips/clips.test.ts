@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { captionConcatList, captionLines } from "./captions.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CAPTION_STRIP } from "@studio/shared";
+import { reelArgs, run } from "../media/ffmpeg.ts";
+import { blankStripPng, captionConcatList, captionFont, captionLines, captionStates, renderCaptionPng } from "./captions.ts";
+import { ALIGN_EDGE_SECONDS, retimeClips, transferTimings } from "./retime.ts";
+import { localAligner } from "./aligner.ts";
+import { windowBounds } from "./pick.ts";
 import { bestWindow, chooseFraming, motionColumns } from "./framing.ts";
 import { pickClips, snapToSentences, toSentences, type Word } from "./pick.ts";
 
@@ -16,6 +24,9 @@ function speak(sentences: string[], gap = 0.6, from = 0): Word[] {
   }
   return out;
 }
+
+/** The caption aligner, when `aligner:setup` was run on this computer (its test is skipped otherwise). */
+const installedAligner = await localAligner();
 
 const filler = (n: number) =>
   Array.from({ length: n }, (_, i) => (i % 2 ? `and then we kept going with point number ${i} here.` : `We looked at point number ${i} of the passage today.`));
@@ -122,6 +133,171 @@ describe("captions", () => {
   test("the concat list covers the whole clip, blank between captions", () => {
     const list = captionConcatList([{ startSeconds: 1, endSeconds: 2, text: "A" }], ["a.png"], "blank.png", 5);
     expect(list).toBe("ffconcat version 1.0\nfile 'blank.png'\nduration 1.000\nfile 'a.png'\nduration 1.000\nfile 'blank.png'\nduration 3.000\nfile 'blank.png'\n");
+  });
+});
+
+describe("caption timing (BUG-#43)", () => {
+  test("BUG-#43: each caption word appears on screen when it is spoken, not when its line starts", async () => {
+    // One line, four words spoken 0.5–0.7 s apart, in a clip cut 10 s into a synthetic master.
+    const spoken = [11.0, 11.5, 12.2, 12.6];
+    const words: Word[] = ["God", "is", "near", "today."].map((text, i) => ({ text, startSeconds: spoken[i]!, endSeconds: spoken[i]! + 0.35 }));
+    const lines = captionLines(words, 10, 14);
+    expect(lines.map((l) => l.text)).toEqual(["GOD IS NEAR TODAY."]);
+    const dir = await mkdtemp(join(tmpdir(), "studio-captions-"));
+    try {
+      const master = join(dir, "master.mp4");
+      await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=gray:s=1920x1080:r=30:d=15", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "15", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", master]);
+      const font = await captionFont();
+      const states = captionStates(lines);
+      const files = await Promise.all(states.map(async (st, i) => { const f = join(dir, `cap-${i}.png`); await Bun.write(f, renderCaptionPng(st.text, font, st.shown)); return f; }));
+      await Bun.write(join(dir, "blank.png"), blankStripPng());
+      await Bun.write(join(dir, "list.ffconcat"), captionConcatList(states, files, join(dir, "blank.png"), 4));
+      const reel = join(dir, "reel.mp4");
+      await run("ffmpeg", reelArgs({ input: master, output: reel, startSeconds: 10, endSeconds: 14, frame: { framing: "fit" }, captions: { list: join(dir, "list.ffconcat"), top: CAPTION_STRIP.top } }));
+      // How much white caption text each frame of the rendered reel shows in the caption strip.
+      const { stderr } = await run("ffmpeg", ["-i", reel, "-vf", `crop=1080:${CAPTION_STRIP.height}:0:${CAPTION_STRIP.top},format=gray,lut=y='if(gt(val,245),255,0)',signalstats,metadata=print:key=lavfi.signalstats.YAVG`, "-f", "null", "-"]);
+      const ink = [...stderr.matchAll(/pts_time:([\d.]+)[\s\S]*?YAVG=([\d.]+)/g)].map((m) => ({ t: Number(m[1]), white: Number(m[2]) }));
+      // Each time more text appears, in order: one step per word, each within a frame (1/30 s) after it is spoken.
+      const grows = ink.filter((f, i) => i > 0 && f.white > ink[i - 1]!.white + 0.3).map((f) => f.t);
+      expect(grows).toHaveLength(4);
+      grows.forEach((t, i) => {
+        expect(t).toBeGreaterThanOrEqual(spoken[i]! - 10 - 0.001);
+        expect(t).toBeLessThanOrEqual(spoken[i]! - 10 + 1 / 30 + 0.001);
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("BUG-#43: a clip's words take the timings heard in the clip's own audio, keeping the transcript's text", () => {
+    // The sermon-long transcript drifted 0.6 s late over this stretch; the clip heard on its own has it right,
+    // misheard one word ("naval", corrected to "navel" in the transcript) and missed another ("the").
+    const long = speak(["Look at the navel of the world today."], 0.6, 100).map((w, i) => (i >= 2 ? { ...w, startSeconds: w.startSeconds + 0.6, endSeconds: w.endSeconds + 0.6 } : w));
+    const truth = speak(["Look at the navel of the world today."], 0.6, 100);
+    const heard = truth.map((w) => (w.text === "navel" ? { ...w, text: "naval" } : w)).filter((w) => w.text !== "the");
+    const out = transferTimings(long, heard, { startSeconds: 99, endSeconds: 105 });
+    expect(out.map((w) => w.text)).toEqual(long.map((w) => w.text));
+    // Every word it heard is at the heard time; the two it did not are placed between their neighbours.
+    out.forEach((w, i) => {
+      if (w.text !== "navel" && w.text !== "the") expect(w.startSeconds).toBeCloseTo(truth[i]!.startSeconds, 3);
+    });
+    for (let i = 1; i < out.length; i++) expect(out[i]!.startSeconds).toBeGreaterThanOrEqual(out[i - 1]!.endSeconds);
+  });
+});
+
+describe("caption re-timing keeps every clip whole (BUG-#43)", () => {
+  // The sermon-long transcript has every word 0.6 s late; the clip heard on its own has them right.
+  const sentences = ["Before this one.", "First words of the clip here.", "Last words end it now.", "After the clip."];
+  const long = speak(sentences, 0.6, 20).map((w) => ({ ...w, startSeconds: w.startSeconds + 0.6, endSeconds: w.endSeconds + 0.6 }));
+  const truth = speak(sentences, 0.6, 20);
+  const picked = windowBounds(toSentences(long), 1, 2);
+  const withMaster = async (fn: (master: string, dir: string) => Promise<void>) => {
+    const dir = await mkdtemp(join(tmpdir(), "studio-retime-"));
+    try {
+      const master = join(dir, "master.wav");
+      await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "sine=f=220:r=16000:d=120", master]);
+      await fn(master, dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("BUG-#43: re-heard words 0.6 s earlier move the cut points, so the clip keeps its first and last word", async () => {
+    // Kept as picked, the window would now cut "First" off: the sermon-long times put it 0.6 s later than it is said.
+    expect(captionLines(truth, picked.startSeconds, picked.endSeconds)[0]!.text).not.toMatch(/^FIRST/);
+    await withMaster(async (master, dir) => {
+      const range = Math.max(0, picked.startSeconds - 10);
+      const listener = { name: "test", transcribe: async () => truth.map((w) => ({ ...w, startSeconds: w.startSeconds - range, endSeconds: w.endSeconds - range })) };
+      const out = await retimeClips(long, [picked], { master, transcriber: listener, masterSeconds: 120, workDir: dir, bounds: { lo: 0, hi: 60 } });
+      const [win] = out.windows;
+      const lines = captionLines(out.words, win!.startSeconds, win!.endSeconds);
+      expect(lines.map((l) => l.text).join(" ")).toBe("FIRST WORDS OF THE CLIP HERE. LAST WORDS END IT NOW.");
+      expect(lines[0]!.words![0]).toBeCloseTo(truth[3]!.startSeconds - win!.startSeconds, 3);
+      // Padded inside the pauses around it, never into "one." before or "After" behind.
+      expect(win!.startSeconds).toBeGreaterThan(truth[2]!.endSeconds);
+      expect(win!.endSeconds).toBeLessThan(truth[14]!.startSeconds);
+    });
+  });
+
+  test("BUG-#43: the aligner's times win; if it fails, whisper's are used and the failure is told", async () => {
+    await withMaster(async (master, dir) => {
+      const range = Math.max(0, picked.startSeconds - 10);
+      // The aligner puts every word 0.6 s earlier than the transcript, in the clip's own time; whisper hears them 0.3 s early.
+      const aligner = { name: "test aligner", align: async (_wav: string, texts: string[]) => texts.map((_, i) => ({ startSeconds: long.find((w) => w.text.trim() === texts[i])!.startSeconds - 0.6 - range, endSeconds: long.find((w) => w.text.trim() === texts[i])!.endSeconds - 0.6 - range })) };
+      const listener = { name: "test", transcribe: async () => long.map((w) => ({ ...w, startSeconds: w.startSeconds - 0.3 - range, endSeconds: w.endSeconds - 0.3 - range })) };
+      const bounds = { lo: 0, hi: 60 };
+      const aligned = await retimeClips(long, [picked], { master, aligner, transcriber: listener, masterSeconds: 120, workDir: dir, bounds });
+      expect(aligned.methods).toEqual(["aligner"]);
+      expect(aligned.words.find((w) => w.text === "First")!.startSeconds).toBeCloseTo(truth.find((w) => w.text === "First")!.startSeconds, 3);
+      const errors: string[] = [];
+      const broken = { name: "test aligner", align: async () => { throw new Error("aligner exited 1"); } };
+      const fallback = await retimeClips(long, [picked], { master, aligner: broken, transcriber: listener, masterSeconds: 120, workDir: dir, bounds, onError: (_e, m) => errors.push(m) });
+      expect(errors).toEqual(["aligner"]);
+      expect(fallback.methods).toEqual(["whisper"]);
+      expect(fallback.words.find((w) => w.text === "First")!.startSeconds).toBeCloseTo(long.find((w) => w.text === "First")!.startSeconds - 0.3, 3);
+    });
+  });
+
+  test("BUG-#43: a re-padded window that would break the 30 s to 3:00 rule keeps the window it was picked with", async () => {
+    // A clip just over 30 s whose speech the aligner finds 5% faster: re-padded, it would be under 30 s.
+    const words = speak(Array.from({ length: 40 }, () => "and so it goes."), 0.35, 20);
+    const ss = toSentences(words);
+    const j = ss.findIndex((x) => x.endSeconds - ss[1]!.startSeconds >= 30);
+    const win = windowBounds(ss, 1, j);
+    expect(win.endSeconds - win.startSeconds).toBeGreaterThanOrEqual(30);
+    expect(win.endSeconds - win.startSeconds).toBeLessThan(32);
+    await withMaster(async (master, dir) => {
+      const range = Math.max(0, win.startSeconds - 10);
+      const at = (t: number) => ss[1]!.startSeconds + (t - ss[1]!.startSeconds) * 0.95 - range;
+      const squeeze = { name: "test aligner", align: async (_wav: string, texts: string[]) => {
+        const inside = words.filter((w) => w.startSeconds >= range + ALIGN_EDGE_SECONDS && w.endSeconds <= win.endSeconds + 10 - ALIGN_EDGE_SECONDS);
+        expect(inside).toHaveLength(texts.length);
+        return inside.map((w) => ({ startSeconds: at(w.startSeconds), endSeconds: at(w.endSeconds) }));
+      } };
+      const out = await retimeClips(words, [win], { master, aligner: squeeze, masterSeconds: 120, workDir: dir, bounds: { lo: 0, hi: 60 } });
+      expect(out.methods).toEqual(["aligner"]);
+      expect(out.windows).toEqual([win]);
+    });
+  });
+
+  test.skipIf(process.platform !== "darwin" || !installedAligner)("BUG-#43: the installed aligner puts every word within 0.2 s of where it starts, most within 20 ms (synthetic speech)", async () => {
+    // Synthetic speech: macOS \`say\`, one word at a time, laid down at known times with silence between.
+    const dir = await mkdtemp(join(tmpdir(), "studio-aligner-"));
+    try {
+      const texts = ["Grace", "and", "peace", "to", "you", "today"];
+      const starts: number[] = [];
+      const parts: string[] = [];
+      let t = 0.5;
+      for (const [i, w] of texts.entries()) {
+        const aiff = join(dir, `${i}.aiff`);
+        await Bun.spawn(["say", "-o", aiff, w]).exited;
+        const wav = join(dir, `${i}.wav`);
+        await run("ffmpeg", ["-y", "-i", aiff, "-af", "silenceremove=start_periods=1:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_threshold=-45dB,areverse", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
+        starts.push(t);
+        parts.push(`[${i}:a]adelay=${Math.round(t * 1000)}:all=1[d${i}]`);
+        t += 0.25 + (await Bun.file(wav).arrayBuffer()).byteLength / 32000;
+      }
+      const speech = join(dir, "speech.wav");
+      await run("ffmpeg", ["-y", ...texts.flatMap((_, i) => ["-i", join(dir, `${i}.wav`)]), "-filter_complex", `${parts.join(";")};${texts.map((_, i) => `[d${i}]`).join("")}amix=inputs=${texts.length}:normalize=0`, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", speech]);
+      const found = await installedAligner!.align(speech, texts);
+      const errors = found.map((w, i) => Math.abs(w!.startSeconds - starts[i]!)).sort((a, b) => a - b);
+      for (const e of errors) expect(e).toBeLessThanOrEqual(0.2);
+      expect(errors[Math.floor(errors.length / 2)]!).toBeLessThanOrEqual(0.02);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("BUG-#43: a clip that cannot be heard again keeps the sermon-long times and is still made", async () => {
+    await withMaster(async (master, dir) => {
+      const errors: unknown[] = [];
+      const deaf = { name: "test", transcribe: async () => { throw new Error("whisper-cli exited 1"); } };
+      const out = await retimeClips(long, [picked], { master, transcriber: deaf, masterSeconds: 120, workDir: dir, bounds: { lo: 0, hi: 60 }, onError: (e) => errors.push(e) });
+      expect(out.methods).toEqual(["sermon-long"]);
+      expect(errors).toHaveLength(1);
+      expect(out.words).toEqual(long);
+      expect(out.windows).toEqual([picked]);
+    });
   });
 });
 

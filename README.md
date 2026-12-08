@@ -60,6 +60,13 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   **Trim** on a clip previews a new start and end live from the edited master (the clip's 9:16 crop as CSS, the
   captions it will get) on a zoomable timeline; only Save renders. It reads the words Make clips cached, so it needs
   no transcriber of its own.
+- **Caption timing (optional, recommended):** a local forced aligner puts each caption word on its first letter
+  (wav2vec2 CTC, `facebook/wav2vec2-base-960h`). Install it once, for your user only (no sudo, nothing global):
+  `bun run --filter @studio/api aligner:setup`. It needs `uv`, makes a virtualenv and
+  downloads about 360 MB of model plus about 540 MB of Python packages (torch) into
+  `~/.cache/everyfield-studio/aligner` (or `STUDIO_ALIGNER_HOME`); the first run takes about a minute. The API logs
+  `caption aligner: …` at startup. Without it, Make clips times captions with whisper (several times less precise) and
+  says so; a clip whose alignment fails falls back to whisper for that clip and logs it. See `apps/api/aligner/`.
 - **AI (on when the Claude Code CLI is installed):** Make clips uses the local Claude Code CLI (`claude -p`, your
   signed-in subscription; `ANTHROPIC_API_KEY` is never passed to it) twice. `STUDIO_AI=off` turns it off; without the
   CLI, the rule picker chooses and titles come from the sermon. `bun test` never runs the real CLI unless

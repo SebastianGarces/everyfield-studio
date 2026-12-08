@@ -1,4 +1,5 @@
 import { describeLocalAi } from "./ai/model.ts";
+import { describeLocalAligner } from "./clips/aligner.ts";
 import { describeLocalTranscriber } from "./edit/transcriber.ts";
 import { createDb } from "@studio/db";
 import { hostname } from "node:os";
@@ -24,6 +25,7 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
 const workerId = `${hostname()}:${process.pid}`;
 console.log(`studio worker ${workerId} polling (media: ${env.mediaDir})`);
 console.log(await describeLocalTranscriber());
+console.log(await describeLocalAligner());
 console.log(await describeLocalAi());
 await runWorker({ db, storage, handlers, workerId, youtube: await startYouTube(db), signal: controller.signal });
 await close();

@@ -10,6 +10,7 @@ import { toSentences, usableWords, type Word } from "../../clips/pick.ts";
 import { extractAudioArgs, run } from "../../media/ffmpeg.ts";
 import { type MediaStorage, sermonKey } from "../../media/storage.ts";
 import { alignWordsToAudio, WORD_ALIGNMENT } from "../../clips/align.ts";
+import { retimeClips } from "../../clips/retime.ts";
 import { readWavLevels } from "../../edit/analysis.ts";
 import type { TranscriberSource } from "../../edit/transcriber.ts";
 import { enqueueJob } from "../queue.ts";
@@ -117,7 +118,7 @@ export function enqueueReel(db: Db | DbTx, clip: { id: string; sermonId: string;
  * after the clips were saved does not ask the judge again.
  */
 export const makeClips: JobKindHandler = {
-  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, ai: findBackend }) {
+  async run(job, { db, storage, step, signal, log, transcriber: findTranscriber, aligner: findAligner, ai: findBackend }) {
     const payload = job.payload as unknown as MakeClipsPayload;
     const [sermon] = await db.select().from(sermons).where(eq(sermons.id, job.sermonId));
     if (!sermon) throw new NonRetryableError(`sermon ${job.sermonId} not found`);
@@ -154,11 +155,40 @@ export const makeClips: JobKindHandler = {
       onError: (err) => log("clip judge failed; using rule picks", { error: err instanceof Error ? err.message : String(err) }),
     });
     if (chosen.problems.length) log("clip judge answers had problems", { problems: chosen.problems, by: chosen.by });
-    const picked = chosen.picks;
+    let picked = chosen.picks;
     if (picked.length === 0 && !saved.length) {
       throw new NonRetryableError(`No stretch of ${formatClipLength(CLIP_RULES.minSeconds)} to ${formatClipLength(CLIP_RULES.maxSeconds)} of speech that starts and ends on a full sentence was found.`);
     }
 
+    // Each new clip's words re-timed from its own audio: the sermon-long transcript's word times drift (see retime.ts).
+    let timedWords = words;
+    if (picked.length && !saved.length && sermon.masterStorageKey) {
+      const aligner = await findAligner().catch(() => null);
+      const listener = aligner ? await findTranscriber().catch(() => null) : await findTranscriber();
+      if (aligner || listener) {
+        await step("pick_moments", "running", `Timing the captions to each clip with ${aligner?.name ?? listener!.name}`);
+        const workDir = (await storage.prepareWrite(key("work/x"))).replace(/\/x$/, "");
+        const retimed = await retimeClips(words, picked, {
+          master: storage.pathFor(sermon.masterStorageKey),
+          masterSeconds: sermon.durationSeconds ?? Infinity,
+          aligner,
+          transcriber: listener,
+          workDir,
+          bounds: { lo: range.withinStartSeconds, hi: range.withinEndSeconds },
+          signal,
+          onError: (err, method) =>
+            log(method === "aligner" ? "aligning a clip's words failed; using whisper's times for it" : "re-hearing a clip failed; it keeps the sermon-long word times", {
+              error: err instanceof Error ? err.message : String(err),
+            }),
+        });
+        log("clip word timing", { methods: retimed.methods });
+        timedWords = retimed.words;
+        // Cut points padded around the re-timed first and last word, so no clip loses either.
+        picked = picked.map((p, i) => ({ ...p, ...retimed.windows[i]! }));
+        const cache: CachedWords = { transcriber: transcriberName, words: timedWords, alignment: WORD_ALIGNMENT };
+        await storage.write(wordsKey(sermon.churchId, sermon.id, payload.editRevision), JSON.stringify(cache));
+      }
+    }
     // Clip copy, before saving, so each clip row is written once with its final title and caption.
     let copy: CopyResult<ClipCopy> | null = null;
     if (model && picked.length) {
@@ -178,12 +208,12 @@ export const makeClips: JobKindHandler = {
     }
     const clipCopy = (i: number) => copy?.copy?.clips.get(`clip${i + 1}`);
     // Misheard words the copy call named (and the rules accepted) are fixed before captions are built.
-    let captionWords = words;
+    let captionWords = timedWords;
     let corrected: { heard: string; meant: string }[] = [];
     if (copy?.copy) {
       if (copy.copy.refusedCorrections.length) log("caption corrections refused", { refused: copy.copy.refusedCorrections });
       const fixes = picked.map((c, i) => ({ startSeconds: c.startSeconds, endSeconds: c.endSeconds, corrections: clipCopy(i)?.corrections ?? [] }));
-      const out = await correctWords(storage, sermon, payload.editRevision, { words, transcriber: transcriberName }, fixes);
+      const out = await correctWords(storage, sermon, payload.editRevision, { words: timedWords, transcriber: transcriberName }, fixes);
       captionWords = out.words;
       corrected = out.changed;
       if (corrected.length) log("caption words corrected", { corrected });
