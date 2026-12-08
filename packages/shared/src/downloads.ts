@@ -6,8 +6,9 @@
 /** A file name for a sermon download: "take-god-seriously-2026-12-06.mp4". Letters, digits, dots and dashes only. */
 export function downloadName(title: string, preachedOn: string | null, ext: "mp4" | "mp3"): string {
   const base = title
-    .toLowerCase()
     .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "") // "é" → "e", not a dash
+    .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 80)
