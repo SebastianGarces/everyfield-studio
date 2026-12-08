@@ -250,7 +250,12 @@ export const SermonDetail = SermonSummary.extend({
 export type SermonDetail = z.infer<typeof SermonDetail>;
 
 /** One caption on screen, in seconds from the start of the clip. */
-export const CaptionLine = z.object({ startSeconds: z.number(), endSeconds: z.number(), text: z.string() });
+/**
+ * One on-screen caption line. `words`: when each word of `text` is spoken (seconds of the clip, one per word), so
+ * the render reveals each word as it is said instead of showing the whole line at its first word. Lines made
+ * before word timings were kept, or whose text was edited to a different word count, show whole.
+ */
+export const CaptionLine = z.object({ startSeconds: z.number(), endSeconds: z.number(), text: z.string(), words: z.array(z.number()).optional() });
 export type CaptionLine = z.infer<typeof CaptionLine>;
 
 /**

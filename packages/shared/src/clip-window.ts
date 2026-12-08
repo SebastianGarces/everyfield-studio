@@ -98,7 +98,9 @@ export function captionLines(words: Word[], clipStartSeconds: number, clipEndSec
     let end = g.at(-1)!.endSeconds - clipStartSeconds;
     const nextStart = groups[i + 1] ? groups[i + 1]![0]!.startSeconds - clipStartSeconds : duration;
     end = Math.min(Math.max(end, start + MIN_ON_SCREEN), nextStart, duration);
-    return { startSeconds: round(start), endSeconds: round(end), text: displayText(g.map((w) => w.text.trim()).join(" ")) };
+    // One start per displayed word (a word whose text holds a space shows as two, both at its start).
+    const words = g.flatMap((w) => w.text.trim().split(/\s+/).map(() => round(Math.max(start, w.startSeconds - clipStartSeconds))));
+    return { startSeconds: round(start), endSeconds: round(end), text: displayText(g.map((w) => w.text.trim()).join(" ")), words };
   });
 }
 

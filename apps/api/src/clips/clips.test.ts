@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { captionConcatList, captionLines } from "./captions.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CAPTION_STRIP } from "@studio/shared";
+import { reelArgs, run } from "../media/ffmpeg.ts";
+import { blankStripPng, captionConcatList, captionFont, captionLines, captionStates, renderCaptionPng } from "./captions.ts";
+import { transferTimings } from "./retime.ts";
 import { bestWindow, chooseFraming, motionColumns } from "./framing.ts";
 import { pickClips, snapToSentences, toSentences, type Word } from "./pick.ts";
 
@@ -122,6 +128,55 @@ describe("captions", () => {
   test("the concat list covers the whole clip, blank between captions", () => {
     const list = captionConcatList([{ startSeconds: 1, endSeconds: 2, text: "A" }], ["a.png"], "blank.png", 5);
     expect(list).toBe("ffconcat version 1.0\nfile 'blank.png'\nduration 1.000\nfile 'a.png'\nduration 1.000\nfile 'blank.png'\nduration 3.000\nfile 'blank.png'\n");
+  });
+});
+
+describe("caption timing (BUG-#43)", () => {
+  test("BUG-#43: each caption word appears on screen when it is spoken, not when its line starts", async () => {
+    // One line, four words spoken 0.5–0.7 s apart, in a clip cut 10 s into a synthetic master.
+    const spoken = [11.0, 11.5, 12.2, 12.6];
+    const words: Word[] = ["God", "is", "near", "today."].map((text, i) => ({ text, startSeconds: spoken[i]!, endSeconds: spoken[i]! + 0.35 }));
+    const lines = captionLines(words, 10, 14);
+    expect(lines.map((l) => l.text)).toEqual(["GOD IS NEAR TODAY."]);
+    const dir = await mkdtemp(join(tmpdir(), "studio-captions-"));
+    try {
+      const master = join(dir, "master.mp4");
+      await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=gray:s=1920x1080:r=30:d=15", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "15", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", master]);
+      const font = await captionFont();
+      const states = captionStates(lines);
+      const files = await Promise.all(states.map(async (st, i) => { const f = join(dir, `cap-${i}.png`); await Bun.write(f, renderCaptionPng(st.text, font, st.shown)); return f; }));
+      await Bun.write(join(dir, "blank.png"), blankStripPng());
+      await Bun.write(join(dir, "list.ffconcat"), captionConcatList(states, files, join(dir, "blank.png"), 4));
+      const reel = join(dir, "reel.mp4");
+      await run("ffmpeg", reelArgs({ input: master, output: reel, startSeconds: 10, endSeconds: 14, frame: { framing: "fit" }, captions: { list: join(dir, "list.ffconcat"), top: CAPTION_STRIP.top } }));
+      // How much white caption text each frame of the rendered reel shows in the caption strip.
+      const { stderr } = await run("ffmpeg", ["-i", reel, "-vf", `crop=1080:${CAPTION_STRIP.height}:0:${CAPTION_STRIP.top},format=gray,lut=y='if(gt(val,245),255,0)',signalstats,metadata=print:key=lavfi.signalstats.YAVG`, "-f", "null", "-"]);
+      const ink = [...stderr.matchAll(/pts_time:([\d.]+)[\s\S]*?YAVG=([\d.]+)/g)].map((m) => ({ t: Number(m[1]), white: Number(m[2]) }));
+      // Each time more text appears, in order: one step per word, each within a frame (1/30 s) after it is spoken.
+      const grows = ink.filter((f, i) => i > 0 && f.white > ink[i - 1]!.white + 0.3).map((f) => f.t);
+      expect(grows).toHaveLength(4);
+      grows.forEach((t, i) => {
+        expect(t).toBeGreaterThanOrEqual(spoken[i]! - 10 - 0.001);
+        expect(t).toBeLessThanOrEqual(spoken[i]! - 10 + 1 / 30 + 0.001);
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("BUG-#43: a clip's words take the timings heard in the clip's own audio, keeping the transcript's text", () => {
+    // The sermon-long transcript drifted 0.6 s late over this stretch; the clip heard on its own has it right,
+    // misheard one word ("naval", corrected to "navel" in the transcript) and missed another ("the").
+    const long = speak(["Look at the navel of the world today."], 0.6, 100).map((w, i) => (i >= 2 ? { ...w, startSeconds: w.startSeconds + 0.6, endSeconds: w.endSeconds + 0.6 } : w));
+    const truth = speak(["Look at the navel of the world today."], 0.6, 100);
+    const heard = truth.map((w) => (w.text === "navel" ? { ...w, text: "naval" } : w)).filter((w) => w.text !== "the");
+    const out = transferTimings(long, heard, { startSeconds: 99, endSeconds: 105 });
+    expect(out.map((w) => w.text)).toEqual(long.map((w) => w.text));
+    // Every word it heard is at the heard time; the two it did not are placed between their neighbours.
+    out.forEach((w, i) => {
+      if (w.text !== "navel" && w.text !== "the") expect(w.startSeconds).toBeCloseTo(truth[i]!.startSeconds, 3);
+    });
+    for (let i = 1; i < out.length; i++) expect(out[i]!.startSeconds).toBeGreaterThanOrEqual(out[i - 1]!.endSeconds);
   });
 });
 
