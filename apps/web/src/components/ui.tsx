@@ -243,15 +243,15 @@ export function JobProgress({
 }
 
 function StepGlyph({ status }: { status: StepStatus }) {
-  if (status === "done") return <span className="mt-0.5 grid size-4 place-items-center rounded-full bg-ember text-canvas"><Icon name="check" className="size-3" /></span>;
-  if (status === "failed") return <span className="mt-0.5 grid size-4 place-items-center rounded-full bg-danger text-canvas"><Icon name="x" className="size-3" /></span>;
+  if (status === "done") return <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-ember text-canvas"><Icon name="check" className="size-3" /></span>;
+  if (status === "failed") return <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-danger text-canvas"><Icon name="x" className="size-3" /></span>;
   if (status === "running")
     return (
-      <span aria-hidden className="relative mt-0.5 grid size-4 place-items-center">
+      <span aria-hidden className="relative mt-0.5 grid size-4 shrink-0 place-items-center">
         <span className="absolute inset-0 rounded-full border-2 border-white/15 border-t-brand motion-safe:animate-spin" />
       </span>
     );
-  return <span aria-hidden className={`mt-0.5 size-4 rounded-full border ${status === "skipped" ? "border-dashed border-faint" : "border-white/15"}`} />;
+  return <span aria-hidden className={`mt-0.5 size-4 shrink-0 rounded-full border ${status === "skipped" ? "border-dashed border-faint" : "border-white/15"}`} />;
 }
 
 /** One line for a small job in a panel: a spinner, the step, its detail, and how long it has run. */
