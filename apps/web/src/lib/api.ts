@@ -117,6 +117,11 @@ export function makeClips(sermonId: string, editRevision: number) {
   return request(`/api/sermons/${sermonId}/clips`, JobResponse, { method: "POST", body: JSON.stringify({ editRevision }) });
 }
 
+/** Redo clips (no `clipId`) or Redo this one, from the clip round the page shows. */
+export function redoClips(sermonId: string, editRevision: number, round: number, clipId?: string) {
+  return request(`/api/sermons/${sermonId}/clips/redo`, JobResponse, { method: "POST", body: JSON.stringify({ editRevision, round, clipId }) });
+}
+
 export function writeYouTubeCopy(sermonId: string, editRevision: number) {
   return request(`/api/sermons/${sermonId}/youtube/copy`, JobResponse, { method: "POST", body: JSON.stringify({ editRevision }) });
 }

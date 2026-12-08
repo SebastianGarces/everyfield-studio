@@ -106,6 +106,13 @@
       "when": 1796595896273,
       "tag": "0014_pause_review",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796763060487,
+      "tag": "0015_redo_clips",
+      "breakpoints": true
     }
   ]
 }

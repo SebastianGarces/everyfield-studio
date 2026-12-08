@@ -1,7 +1,8 @@
-import { churches, type Clip, clips, type Db, processingJobs, type Sermon, sermons, youtubeConnections, churchSettings } from "@studio/db";
+import { churches, type Clip, clips, type Db, type DbTx, processingJobs, type Sermon, sermons, youtubeConnections, churchSettings } from "@studio/db";
 import {
   captionLines,
   checkWindow,
+  RedoClipsInput,
   type ClipSummary,
   EditCaptionsInput,
   EditClipPostInput,
@@ -20,8 +21,9 @@ import {
   type Word,
   WriteYouTubeCopyInput,
 } from "@studio/shared";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { displayText } from "../clips/captions.ts";
+import { replaceable } from "../clips/redo.ts";
 import type { TranscriberSource } from "../edit/transcriber.ts";
 import { error, json, readJson } from "../http.ts";
 import { enqueueReel, type MakeClipsPayload, wordsKey } from "../jobs/handlers/make-clips.ts";
@@ -37,6 +39,8 @@ import { feedUrl, podcastJobKey } from "./podcast.ts";
 import { mediaPath, toJobSummary } from "./sermons.ts";
 
 export const makeClipsJobKey = (sermonId: string, revision: number) => `make_clips:${sermonId}:r${revision}`;
+/** One redo per clip round: a double click, a stale tab or Try again lands on the same job. */
+export const redoClipsJobKey = (sermonId: string, revision: number, round: number) => `make_clips:${sermonId}:r${revision}:redo${round}`;
 export const youtubeJobKey = (sermonId: string, revision: number) => `youtube_upload:${sermonId}:r${revision}`;
 export const clipYouTubeJobKey = (clipId: string, captionRevision: number) => `clip_youtube_upload:${clipId}:c${captionRevision}`;
 
@@ -71,6 +75,9 @@ export function toClipSummary(c: Clip, youtubeJob: JobSummary | null = null): Cl
     cropX: c.cropX,
     youtube: c.youtubeVideoId && !c.youtubeUploadUri ? postedVideo(c.youtubeVideoId, c.youtubeTitle ?? c.title, c) : null,
     youtubeJob,
+    youtubeUploading: c.youtubeUploadUri != null,
+    handEdited: c.handEditedAt != null,
+    round: c.round,
   };
 }
 
@@ -135,11 +142,15 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
     .where(and(eq(processingJobs.sermonId, s.id), eq(processingJobs.kind, "clip_youtube_upload")))
     .orderBy(asc(processingJobs.createdAt));
   for (const j of clipJobRows) clipJobs.set(String(j.payload.clipId), toJobSummary(j));
+  const clipsJob = rev ? await latestMakeClipsJob(db, s.id, rev) : null;
+  const redo = clipsJob ? (clipsJob.payload as unknown as MakeClipsPayload).redo : undefined;
   return {
     clips: {
       transcriber: transcriber?.name ?? null,
-      job: rev ? await jobByKey(db, makeClipsJobKey(s.id, rev)) : null,
+      job: clipsJob ? toJobSummary(clipsJob) : null,
       clips: clipRows.map((c) => toClipSummary(c, clipJobs.get(c.id) ?? null)),
+      round: s.clipRound,
+      redo: redo ? { clipId: redo.clipId ?? null } : null,
     },
     youtube: {
       configured: deps.youtube != null,
@@ -180,6 +191,30 @@ export async function publishingState(deps: PublishingDeps, s: Sermon): Promise<
   };
 }
 
+/** The newest Make clips job of one edit revision: the first Make clips, or the latest redo of it. */
+async function latestMakeClipsJob(db: Db | DbTx, sermonId: string, revision: number) {
+  const rows = await db
+    .select()
+    .from(processingJobs)
+    .where(and(eq(processingJobs.sermonId, sermonId), eq(processingJobs.kind, "make_clips")))
+    .orderBy(desc(processingJobs.createdAt));
+  return rows.find((j) => (j.payload as unknown as MakeClipsPayload).editRevision === revision) ?? null;
+}
+
+/** The clips of one sermon as Redo clips judges them, with each clip's latest Post to YouTube job. */
+export async function clipsForRedo(db: Db | DbTx, sermonId: string): Promise<ClipSummary[]> {
+  const [rows, jobs] = await Promise.all([
+    db.select().from(clips).where(eq(clips.sermonId, sermonId)),
+    db
+      .select()
+      .from(processingJobs)
+      .where(and(eq(processingJobs.sermonId, sermonId), eq(processingJobs.kind, "clip_youtube_upload")))
+      .orderBy(asc(processingJobs.createdAt)),
+  ]);
+  const latest = new Map(jobs.map((j) => [String(j.payload.clipId), toJobSummary(j)]));
+  return rows.map((c) => toClipSummary(c, latest.get(c.id) ?? null));
+}
+
 async function readySermon(db: Db, sermonId: string, editRevision: number): Promise<Sermon | Response> {
   const [s] = await db.select().from(sermons).where(eq(sermons.id, sermonId));
   if (!s) return error(404, "sermon not found");
@@ -203,6 +238,43 @@ export async function makeClipsRoute(deps: PublishingDeps, sermonId: string, req
     sermonId,
     kind: "make_clips",
     idempotencyKey: makeClipsJobKey(sermonId, s.editRevision),
+    payload: { ...payload },
+    maxAttempts: 2,
+    steps: pendingSteps("make_clips"),
+  });
+  return json({ job: toJobSummary(job) }, { status: created ? 202 : 200 });
+}
+
+/**
+ * `POST /api/sermons/:id/clips/redo`: the confirmed Redo clips, or Redo this one (`clipId`). Queues a make_clips
+ * job for the next clip round of the current edit; the job makes the new clips first and swaps them in at the end,
+ * so nothing changes until it lands and a failed redo leaves the old clips. Posted, scheduled and hand-edited clips
+ * are kept (`clipKeep`); Redo this one replaces just the one clip, edited or not, but never a posted or scheduled one.
+ */
+export async function redoClipsRoute(deps: PublishingDeps, sermonId: string, req: Request): Promise<Response> {
+  const { db } = deps;
+  const input = await readJson(req, RedoClipsInput);
+  if (!input.ok) return input.response;
+  const s = await readySermon(db, sermonId, input.data.editRevision);
+  if (s instanceof Response) return s;
+  if (!(await deps.transcriber())) {
+    return error(409, "Clips need speech-to-text for their captions, and none is set up on this computer.");
+  }
+  const current = (await clipsForRedo(db, sermonId)).filter((c) => c.editRevision === s.editRevision);
+  if (!current.length) return error(409, "This edit has no clips yet. Make clips first.");
+  const one = input.data.clipId ? current.find((c) => c.id === input.data.clipId) : undefined;
+  if (input.data.clipId) {
+    if (!one) return error(404, "That clip is gone. Reload the page.");
+    if (!replaceable(one, true)) return error(409, "This clip is posted or scheduled on YouTube, so Studio leaves it as it is.");
+  }
+  // A tab from before a redo landed would count the wrong clips: it reloads first.
+  if (input.data.round !== s.clipRound) return error(409, "The clips changed since this page loaded. Reload and try again.");
+  const round = s.clipRound + 1;
+  const payload: MakeClipsPayload = { editRevision: s.editRevision, redo: { round, ...(one ? { clipId: one.id } : {}) } };
+  const { job, created } = await enqueueOrRetry(db, {
+    sermonId,
+    kind: "make_clips",
+    idempotencyKey: redoClipsJobKey(sermonId, s.editRevision, round),
     payload: { ...payload },
     maxAttempts: 2,
     steps: pendingSteps("make_clips"),
@@ -250,7 +322,7 @@ export async function editCaptions(db: Db, clipId: string, req: Request): Promis
     if (captions.every((l, i) => l.text === c.captions[i]!.text)) return json(toClipSummary(c));
     const [next] = await tx
       .update(clips)
-      .set({ captions, captionRevision: c.captionRevision + 1, status: "pending", lastError: null })
+      .set({ captions, captionRevision: c.captionRevision + 1, status: "pending", lastError: null, handEditedAt: new Date() })
       .where(eq(clips.id, c.id))
       .returning();
     await enqueueReel(tx, next!);
@@ -290,6 +362,7 @@ export async function trimClip(db: Db, storage: MediaStorage, clipId: string, re
         captionRevision: c.captionRevision + 1,
         status: "pending",
         lastError: null,
+        handEditedAt: new Date(),
       })
       .where(eq(clips.id, c.id))
       .returning();
@@ -368,9 +441,10 @@ export async function waveformRoute(db: Db, storage: MediaStorage, sermonId: str
 export async function editClipPost(db: Db, clipId: string, req: Request): Promise<Response> {
   const input = await readJson(req, EditClipPostInput);
   if (!input.ok) return input.response;
+  const post = { title: input.data.title, socialCaption: input.data.socialCaption || null };
   const [c] = await db
     .update(clips)
-    .set({ title: input.data.title, socialCaption: input.data.socialCaption || null })
+    .set({ ...post, handEditedAt: sql`CASE WHEN ${clips.title} IS DISTINCT FROM ${post.title} OR ${clips.socialCaption} IS DISTINCT FROM ${post.socialCaption} THEN now() ELSE ${clips.handEditedAt} END` })
     .where(eq(clips.id, clipId))
     .returning();
   return c ? json(toClipSummary(c)) : error(404, "clip not found");
@@ -443,7 +517,9 @@ export async function postClipYouTube(deps: PublishingDeps, clipId: string, req:
   const unconfirmed = await confirmFirstPublicPost(db, conn, input.data);
   if (unconfirmed) return unconfirmed;
   const { title, description, visibility, publishAt } = input.data;
-  await db.update(clips).set({ title, socialCaption: description.trim() || null }).where(eq(clips.id, clip.id));
+  const socialCaption = description.trim() || null;
+  const changed = title !== clip.title || socialCaption !== clip.socialCaption;
+  await db.update(clips).set({ title, socialCaption, ...(changed ? { handEditedAt: new Date() } : {}) }).where(eq(clips.id, clip.id));
   const payload: ClipYouTubeUploadPayload = { clipId: clip.id, captionRevision: clip.captionRevision, title, description, visibility, publishAt };
   const { job, created } = await enqueueOrRetry(db, {
     sermonId: clip.sermonId,

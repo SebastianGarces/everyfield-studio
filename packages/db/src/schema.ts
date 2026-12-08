@@ -112,6 +112,11 @@ export const sermons = pgTable(
      * no longer current is superseded and never overwrites a newer result.
      */
     editRevision: integer("edit_revision").notNull().default(0),
+    /**
+     * Bumped by each finished Redo clips (or Redo this one). A redo job carries the round it makes; a second run of
+     * a round that already landed changes nothing. Clips remember the round they were made in (`clips.round`).
+     */
+    clipRound: integer("clip_round").notNull().default(0),
     /** Where the sermon sits in the raw recording (seconds). What the next render uses; nudges change these. */
     sermonStartSeconds: doublePrecision("sermon_start_seconds"),
     sermonEndSeconds: doublePrecision("sermon_end_seconds"),
@@ -190,6 +195,13 @@ export const clips = pgTable(
     /** Post text with hashtags for Instagram/TikTok/Shorts: AI-written, then the pastor's edits. */
     socialCaption: text("social_caption"),
     captionRevision: integer("caption_revision").notNull().default(0),
+    /** The sermon's `clipRound` when Make clips or Redo made this clip. Older than the sermon's round: kept by a redo. */
+    round: integer("round").notNull().default(0),
+    /**
+     * When the pastor last changed the clip by hand (caption words, trim, title or post text). Redo clips keeps
+     * such a clip ("Kept (edited)"); null for a clip as Studio made it.
+     */
+    handEditedAt: timestamp("hand_edited_at", { withTimezone: true }),
     /** Found once per clip from where the motion is (null until the first render), kept across caption fixes. */
     framing: clipFraming("framing"),
     /** Left edge of the steady 9:16 crop in master pixels, when `framing` is `crop`. */

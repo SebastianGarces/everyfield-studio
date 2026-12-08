@@ -1,8 +1,9 @@
-import { CLIP_RULES, CLIP_STEPS, formatClipLength, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
+import { CLIP_RULES, CLIP_STEPS, clipKeep, formatClipLength, KEEP_LABELS, redoConfirmLine, redoPlan, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { editCaptions, editClipPost, makeClips, postClipYouTube, removeClip } from "../lib/api";
-import { clipTools } from "../lib/clip-tools";
+import { editCaptions, editClipPost, makeClips, postClipYouTube, redoClips, removeClip } from "../lib/api";
+import { ConfirmDelete } from "./confirm-delete";
+import { clipTools, redoAvailable } from "../lib/clip-tools";
 import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
 import { PlaybackClock } from "./playback-clock";
@@ -35,12 +36,21 @@ export function ClipsRail({
   const c = s.publishing.clips;
   const refresh = useRefresh(s.id);
   const make = useMutation({ mutationFn: () => makeClips(s.id, s.editRevision), onSettled: refresh });
+  // Redo clips (no clip) or Redo this one: confirmed first, nothing changes until the new clips land.
+  const [asking, setAsking] = useState<{ clip: ClipSummary | null } | null>(null);
+  const redo = useMutation({
+    mutationFn: (clipId: string | undefined) => redoClips(s.id, s.editRevision, c.round, clipId),
+    onSuccess: () => setAsking(null),
+    onSettled: refresh,
+  });
+  const plan = redoPlan(c.clips, s.editRevision);
   const current = c.clips.filter((x) => x.editRevision === s.editRevision);
   const earlier = c.clips.filter((x) => x.editRevision !== s.editRevision);
   const running = isRunning(c.job);
   const made = c.job?.status === "succeeded";
   const disabled = s.status !== "ready";
   const pickedBy = made ? c.job?.steps.find((x) => x.key === "pick_moments")?.detail : null;
+  const canRedo = redoAvailable(s);
 
   return (
     <section aria-labelledby="clips-heading" data-testid="clips-card" className="space-y-3">
@@ -48,8 +58,54 @@ export function ClipsRail({
         <h2 id="clips-heading" className="text-sm font-semibold">
           Vertical clips
         </h2>
-        {current.length > 0 && <span className="text-xs text-faint tabular-nums">{current.length} for this edit</span>}
+        <div className="flex items-center gap-2">
+          {current.length > 0 && <span className="text-xs text-faint tabular-nums">{current.length} for this edit</span>}
+          {canRedo && (
+            <button type="button" className="btn-ghost px-2.5 py-1 text-xs" onClick={() => setAsking({ clip: null })} data-testid="redo-clips">
+              <Icon name="loop" className="size-3.5" />
+              Redo clips
+            </button>
+          )}
+        </div>
       </div>
+      {asking && (
+        <ConfirmDelete
+          title={asking.clip ? "Redo this clip?" : "Redo clips?"}
+          confirmLabel={asking.clip ? "Replace this clip" : plan.replace.length ? `Replace ${plan.replace.length === 1 ? "1 clip" : `${plan.replace.length} clips`}` : "Make new clips"}
+          pendingLabel="Starting…"
+          pending={redo.isPending}
+          error={redo.error}
+          onConfirm={() => redo.mutate(asking.clip?.id)}
+          onClose={() => {
+            setAsking(null);
+            redo.reset();
+          }}
+          testId="redo-clips-dialog"
+        >
+          {asking.clip ? (
+            <>
+              <p className="font-medium text-ink">Replace “{asking.clip.title}”. Your other clips stay as they are.</p>
+              <p>Studio makes one new clip near this moment from the current edit, with new captions, a new title and new post text. Your changes to this clip are replaced.</p>
+            </>
+          ) : (
+            <>
+              <p className="font-medium text-ink" data-testid="redo-clips-counts">
+                {redoConfirmLine(plan.replace.length, plan.keep.length)}
+              </p>
+              <p>
+                Studio picks new moments from the current edit (the sermon isn't edited again) and writes new captions, titles and post text. Clips on YouTube, scheduled
+                there, or changed by you stay as they are.
+              </p>
+            </>
+          )}
+          <p>
+            {asking.clip
+              ? "This clip stays until Studio has picked the new moment and written its text. Then it's replaced, and the new clip renders in its place."
+              : "Your clips stay until Studio has picked the new moments and written their text. Then the replaced clips go, and the new ones render in the list."}{" "}
+            Replaced clips can't be brought back.
+          </p>
+        </ConfirmDelete>
+      )}
 
       {!c.transcriber ? (
         <div className="note-warn" data-testid="clips-no-transcriber">
@@ -81,7 +137,7 @@ export function ClipsRail({
       {running && c.job && (
         <>
           <JobProgress
-            title="Making clips"
+            title={c.redo ? (c.redo.clipId ? "Redoing a clip" : "Making new clips") : "Making clips"}
             defs={CLIP_STEPS}
             steps={c.job.steps}
             status={c.job.status}
@@ -89,7 +145,13 @@ export function ClipsRail({
             attempts={c.job.attempts}
             lastError={c.job.lastError}
             testId="clips-progress"
-            footer={<p className="text-xs text-muted">Transcribing takes a few minutes for a full sermon. You can keep working; clips land here as they're made.</p>}
+            footer={
+              <p className="text-xs text-muted">
+                {c.redo
+                  ? "Your clips stay until the new moments and text are ready. Then the replaced clips go and the new ones render here. You can keep working."
+                  : "Transcribing takes a few minutes for a full sermon. You can keep working; clips land here as they're made."}
+              </p>
+            }
           />
           {current.length === 0 && (
             <ul aria-hidden className="space-y-1">
@@ -100,14 +162,30 @@ export function ClipsRail({
           )}
         </>
       )}
-      {c.job?.status === "failed" && <Failure job={c.job} retryLabel="Try again" busy={make.isPending} onRetry={() => make.mutate()} />}
+      {c.job?.status === "failed" && (
+        <Failure
+          job={c.job}
+          retryLabel="Try again"
+          busy={make.isPending || redo.isPending}
+          onRetry={() => (c.redo ? redo.mutate(c.redo.clipId ?? undefined) : make.mutate())}
+        />
+      )}
       <ErrorNote error={make.error} />
+      {!asking && <ErrorNote error={redo.error} />}
       {made && current.length === 0 && <p className="note-muted">You removed every clip from this edit.</p>}
 
       {current.length > 0 && (
         <ul className="space-y-1" data-testid="clip-grid">
           {current.map((clip, i) => (
-            <ClipRow key={clip.id} clip={clip} index={i} selected={clip.id === selectedId} onSelect={() => onSelect(clip.id)} />
+            <ClipRow
+              key={clip.id}
+              clip={clip}
+              index={i}
+              selected={clip.id === selectedId}
+              onSelect={() => onSelect(clip.id)}
+              round={c.round}
+              onRedo={canRedo ? () => setAsking({ clip }) : undefined}
+            />
           ))}
         </ul>
       )}
@@ -146,10 +224,31 @@ function GhostRow({ seed }: { seed: string }) {
   );
 }
 
-function ClipRow({ clip, index, selected, onSelect }: { clip: ClipSummary; index: number; selected: boolean; onSelect: () => void }) {
+/**
+ * One clip in the rail. Posted, posting and scheduled clips say so; after a redo, a clip it kept because the pastor
+ * changed it reads "Kept (edited)" and offers Redo this one (`onRedo`).
+ */
+function ClipRow({
+  clip,
+  index,
+  selected,
+  onSelect,
+  round,
+  onRedo,
+}: {
+  clip: ClipSummary;
+  index: number;
+  selected: boolean;
+  onSelect: () => void;
+  round?: number;
+  onRedo?: () => void;
+}) {
   const rendering = isRendering(clip);
+  const keep = clipKeep(clip);
+  const keptEdited = keep === "edited" && round != null && clip.round < round;
+  const label = keep && (keep !== "edited" || keptEdited) ? KEEP_LABELS[keep] : null;
   return (
-    <li data-testid="clip" data-status={clip.status}>
+    <li data-testid="clip" data-status={clip.status} data-keep={label ? keep : undefined}>
       <button
         type="button"
         onClick={onSelect}
@@ -175,8 +274,19 @@ function ClipRow({ clip, index, selected, onSelect }: { clip: ClipSummary; index
             {rendering && <span className="text-brand"> · rendering</span>}
             {clip.status === "failed" && <span className="text-danger"> · didn't render</span>}
           </span>
+          {label && (
+            <span className="mt-1 inline-flex rounded-full bg-white/[0.07] px-2 py-0.5 text-[11px] font-medium text-muted ring-1 ring-line ring-inset" data-testid="clip-keep">
+              {label}
+            </span>
+          )}
         </span>
       </button>
+      {keptEdited && onRedo && (
+        <button type="button" className="btn-ghost mb-1 ml-12 px-2 py-0.5 text-xs" onClick={onRedo} data-testid="clip-redo-one">
+          <Icon name="loop" className="size-3" />
+          Redo this one
+        </button>
+      )}
     </li>
   );
 }

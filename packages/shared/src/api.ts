@@ -298,12 +298,28 @@ export const ClipSummary = z.object({
   youtube: PostedVideo.nullable(),
   /** The latest Post to YouTube job for this clip, if one was started. */
   youtubeJob: JobSummary.nullable(),
+  /**
+   * A YouTube upload session was started and hasn't finished (it may still complete on YouTube, and a retry resumes it).
+   * Redo clips keeps such a clip, even when its upload job failed.
+   */
+  youtubeUploading: z.boolean(),
+  /** The pastor changed it by hand (caption words, trim, title or post text): Redo clips keeps it. */
+  handEdited: z.boolean(),
+  /** The sermon's clip round it was made in; below `ClipsState.round` means a redo kept it. */
+  round: z.number().int(),
 });
 export type ClipSummary = z.infer<typeof ClipSummary>;
 
 /** `POST /api/sermons/:id/clips`: pick and render clips from the edit the user is looking at. */
 export const MakeClipsInput = z.object({ editRevision: z.number().int().positive() });
 export type MakeClipsInput = z.infer<typeof MakeClipsInput>;
+
+/**
+ * `POST /api/sermons/:id/clips/redo`: the confirmed Redo clips (no `clipId`) or Redo this one (`clipId`). `round` is
+ * the clip round the page showed: a stale tab or a double click joins the redo already started.
+ */
+export const RedoClipsInput = z.object({ editRevision: z.number().int().positive(), round: z.number().int().nonnegative(), clipId: z.string().uuid().optional() });
+export type RedoClipsInput = z.infer<typeof RedoClipsInput>;
 
 /** `POST /api/sermons/:id/youtube/copy`: the Write with AI click; (re)writes the suggested title and description. */
 export const WriteYouTubeCopyInput = z.object({ editRevision: z.number().int().positive() });
@@ -353,8 +369,13 @@ export type YouTubeSuggestion = z.infer<typeof YouTubeSuggestion>;
 export const ClipsState = z.object({
   /** The local speech-to-text this machine runs, or null: clips need it for captions. */
   transcriber: z.string().nullable(),
+  /** The latest Make clips job for the current edit: the first one, or the latest redo. */
   job: JobSummary.nullable(),
   clips: z.array(ClipSummary),
+  /** The sermon's clip round: how many redos have landed. */
+  round: z.number().int(),
+  /** When `job` is a redo: which one (`clipId` for Redo this one), so Try again asks for the same thing. */
+  redo: z.object({ clipId: z.string().uuid().nullable() }).nullable(),
 });
 export type ClipsState = z.infer<typeof ClipsState>;
 
