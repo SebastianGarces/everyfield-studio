@@ -134,6 +134,13 @@
       "when": 1796850220864,
       "tag": "0018_logo_options",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796852351915,
+      "tag": "0019_highlight_color",
+      "breakpoints": true
     }
   ]
 }

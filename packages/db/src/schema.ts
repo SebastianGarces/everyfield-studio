@@ -110,6 +110,8 @@ export const churchSettings = pgTable("church_settings", {
   /** Where the logo sits and how big; Make clips copies both onto each new clip (like placement). Null: top left, small. */
   logoPosition: logoPosition("logo_position"),
   logoSize: logoSize("logo_size"),
+  /** The spoken word's highlight: "main" (the main brand colour) or a hex colour. Null: "main". Copied onto new clips. */
+  highlightColor: text("highlight_color"),
   /** A font from the bundled list for every style; null keeps each style's own font. */
   brandFont: brandFont("brand_font"),
   /** Who is speaking, on the On air lower third. A sermon's `speakerOverride` replaces it; both empty hides the name line. */
@@ -260,6 +262,8 @@ export const clips = pgTable(
      */
     logoPosition: logoPosition("logo_position"),
     logoSize: logoSize("logo_size"),
+    /** The highlight colour, copied from the church's at Make clips like the logo's. Null: follows the church's. */
+    highlightColor: text("highlight_color"),
     /** The scripture extra: off, a corner tag or a card. The reference is AI-suggested at Make clips; the pastor edits it. */
     scriptureDisplay: scriptureDisplay("scripture_display").notNull().default("off"),
     scriptureReference: text("scripture_reference"),

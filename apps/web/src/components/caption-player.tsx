@@ -19,6 +19,8 @@ export interface PreviewLook {
   scripture: LookInputs["scripture"];
   /** The logo's position and size as the clip will have them (the clip's own, or Branding's unsaved choice). */
   logo: ClipLook["logo"];
+  /** The spoken word's highlight ("main" or a hex) as the clip will have it: the clip's own, or Branding's unsaved one. */
+  highlight: string | null;
   /** Unsaved branding from Settings > Branding; omitted uses the church's saved branding. */
   brand?: Partial<LookInputs["brand"]>;
   /** Unsaved speaker names (the sermon's in the picker, the church's in Branding); omitted uses the saved ones. */
@@ -38,6 +40,8 @@ export function previewProps(p: CaptionPreview, look: PreviewLook): { style: Cap
     churchPlacement: b.captionPlacement,
     clipLogo: look.logo,
     churchLogo: { position: b.logoPosition, size: b.logoSize },
+    clipHighlight: look.highlight,
+    churchHighlight: b.highlightColor,
     scripture: look.scripture,
     lines: p.lines,
     title: p.title,

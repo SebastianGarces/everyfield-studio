@@ -201,9 +201,9 @@ describe("brand colours and the contrast fix", () => {
     // The pastor is told.
     expect(resolveColors("CaptionsOnly", { colors: ["#ffffff"] }).spokenText).toBe("#ffd43b");
     expect(resolveColors("CaptionsOnly", { colors: ["#ffffff"] }).notes).toContain(
-      "Your brand color is too close to white, grey or black to stand out on the spoken word, so it uses the style's yellow.",
+      "Your highlight color is too close to white, grey or black to stand out on the spoken word, so it uses the style's yellow.",
     );
-    expect(resolveColors("OnAir", { colors: ["#fff59d"] }).notes).toContain("We deepened your brand color on the spoken word so it stands out from the white words around it.");
+    expect(resolveColors("OnAir", { colors: ["#fff59d"] }).notes).toContain("We deepened your highlight color on the spoken word, same hue, so it stands out from the white words around it.");
   });
 
   test("AC:brand-contrast a dark brand colour on the spoken word is lightened to read against its black outline", () => {
@@ -222,7 +222,7 @@ describe("brand colours and the contrast fix", () => {
       for (const p of [c.titleBox, c.spokenBox, c.nameBlock, c.scripture]) expect(contrastRatio(p.text, p.background)).toBeGreaterThanOrEqual(MIN_CONTRAST);
       expect(c.accent).toBe("#f2c14e");
     }
-    expect(resolveColors("Bold", { colors: ["#1b2a6b"] }).notes).toEqual(["We lightened your brand color on the spoken word so it stands out from its outline."]);
+    expect(resolveColors("Bold", { colors: ["#1b2a6b"] }).notes).toEqual(["We lightened your highlight color on the spoken word, same hue, so it stands out from its outline."]);
     const pink = resolveColors("KaraokeBanner", { colors: ["#e0457b"] });
     expect(pink.notes.every((n) => n.startsWith("We darkened the panel behind your"))).toBe(true);
     // No brand: the style's own look, and no notes.
@@ -246,7 +246,7 @@ describe("default look: Captions only", () => {
     const dark = resolveColors("CaptionsOnly", { colors: ["#1b2a6b"] });
     expect(dark.spokenText).not.toBe("#1b2a6b");
     expect(contrastRatio(dark.spokenText, "#000000")).toBeGreaterThanOrEqual(MIN_CONTRAST);
-    expect(dark.notes).toEqual(["We lightened your brand color on the spoken word so it stands out from its outline."]);
+    expect(dark.notes).toEqual(["We lightened your highlight color on the spoken word, same hue, so it stands out from its outline."]);
   });
 });
 
@@ -259,6 +259,8 @@ const look = (o: Partial<LookInputs> = {}): LookInputs => ({
   churchPlacement: null,
   clipLogo: { position: null, size: null },
   churchLogo: { position: null, size: null },
+  clipHighlight: null,
+  churchHighlight: null,
   scripture: { display: "off", reference: null, text: null },
   lines: [],
   title: "Who is like the Lord?",

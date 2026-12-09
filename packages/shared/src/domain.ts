@@ -240,6 +240,15 @@ export const LogoPosition = z.enum(LOGO_POSITIONS);
 export type LogoPosition = z.infer<typeof LogoPosition>;
 export const DEFAULT_LOGO_POSITION: LogoPosition = "topLeft";
 
+/**
+ * The spoken word's highlight colour (Settings > Branding): `main` follows the church's main brand colour (the
+ * default), or a hex colour of its own (one of the brand colours, or a custom one). Made readable when drawn
+ * (@studio/captions `fixSpokenText`, which keeps its hue).
+ */
+export const HIGHLIGHT_MAIN = "main";
+export const HighlightColor = z.union([z.literal(HIGHLIGHT_MAIN), z.string().trim().regex(/^#[0-9a-f]{6}$/i, "Use a hex color like #1d4ed8.").transform((c) => c.toLowerCase())]);
+export type HighlightColor = z.infer<typeof HighlightColor>;
+
 export const LOGO_SIZES = ["small", "medium", "large"] as const;
 export const LogoSize = z.enum(LOGO_SIZES);
 export type LogoSize = z.infer<typeof LogoSize>;

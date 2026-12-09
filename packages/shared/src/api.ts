@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AiFeature, BRANDING_RULES, BrandFontId, CaptionPlacement, CaptionStyleId, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, LogoPosition, LogoSize, OrderConfidence, RECORDING_PARTS, ScriptureDisplay, SermonStatus, StepStatus, YouTubeConnectProblem, YouTubeVisibility } from "./domain.ts";
+import { AiFeature, BRANDING_RULES, BrandFontId, CaptionPlacement, CaptionStyleId, CLIP_FRAMINGS, ClipStatus, HighlightColor, JobKind, JobStatus, LogoPosition, LogoSize, OrderConfidence, RECORDING_PARTS, ScriptureDisplay, SermonStatus, StepStatus, YouTubeConnectProblem, YouTubeVisibility } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -293,6 +293,8 @@ export const ClipLook = z.object({
    * they follow the church's until their look is saved, which copies the church's onto them.
    */
   logo: z.object({ position: LogoPosition.nullable(), size: LogoSize.nullable() }),
+  /** The spoken word's highlight ("main" or a hex), copied at Make clips. Null: made before it existed, follows the church's. */
+  highlight: z.string().nullable(),
   scripture: ClipScripture,
   /** The shorter overlay title, used only when the title can't fit on 2 lines. Null when there is none yet. */
   shortTitle: z.string().nullable(),
@@ -392,6 +394,8 @@ export const ChurchBranding = z.object({
   /** Where the logo sits and how big on new clips; Make clips copies both onto each (null: top left, small). */
   logoPosition: LogoPosition.nullable(),
   logoSize: LogoSize.nullable(),
+  /** The spoken word's highlight on new clips: "main" (the main brand colour) or a hex. Null: "main". */
+  highlightColor: z.string().nullable(),
   /** The church's latest finished clip, to preview styles on; null before any clip is made. */
   previewClipId: z.string().uuid().nullable(),
 });
@@ -425,6 +429,8 @@ export const SaveBrandingInput = z.object({
   /** The logo's position and size, copied onto clips made from now on, like placement. Left out: unchanged. */
   logoPosition: LogoPosition.optional(),
   logoSize: LogoSize.optional(),
+  /** The highlight colour, copied onto clips made from now on. Left out: unchanged. */
+  highlightColor: HighlightColor.optional(),
   speakerName: z
     .string()
     .trim()

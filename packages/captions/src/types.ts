@@ -47,6 +47,11 @@ export interface Brand {
   /** Where the logo sits (default top left) and how big (default small); layout.ts `logoLayout` has the rules. */
   logoPosition?: LogoPosition;
   logoSize?: LogoSize;
+  /**
+   * The spoken word's highlight colour (hex): on the spoken word's text or box. Omitted: the main colour, `colors[0]`.
+   * Made readable when drawn, keeping its hue (`fixSpokenText`).
+   */
+  highlight?: string;
   /** A font from the bundled list. Omitted: each style keeps its own font. */
   font?: BrandFontId;
 }

@@ -51,8 +51,8 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
 
   const look: PreviewLook = useMemo(
     // The logo's position and size are Branding's: the clip's own, which Save keeps.
-    () => ({ style, showTitle, placement, logo: clip.look.logo, scripture: { display, reference: reference || null, text: verse || null }, sermonSpeaker: speaker.trim() || null }),
-    [style, showTitle, placement, clip.look.logo, display, reference, verse, speaker],
+    () => ({ style, showTitle, placement, logo: clip.look.logo, highlight: clip.look.highlight, scripture: { display, reference: reference || null, text: verse || null }, sermonSpeaker: speaker.trim() || null }),
+    [style, showTitle, placement, clip.look.logo, clip.look.highlight, display, reference, verse, speaker],
   );
   const titleOn = showTitle ?? CAPTION_STYLES[style].titleByDefault;
   const needsReference = display !== "off" && !reference.trim();

@@ -155,7 +155,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       expect(first.clips.length).toBeGreaterThanOrEqual(2);
       const [a, b] = first.clips;
       // No style picked yet: new clips start as Captions only, with the AI's overlay title and scripture (off).
-      expect(a!.look).toEqual({ style: "CaptionsOnly", showTitle: null, placement: "center", logo: { position: "topLeft", size: "small" }, scripture: { display: "off", reference: "Micah 6:8", text: "do justice, love mercy, and walk humbly" }, shortTitle: "What God Wants" });
+      expect(a!.look).toEqual({ style: "CaptionsOnly", showTitle: null, placement: "center", logo: { position: "topLeft", size: "small" }, highlight: "main", scripture: { display: "off", reference: "Micah 6:8", text: "do justice, love mercy, and walk humbly" }, shortTitle: "What God Wants" });
 
       const setDefault = await look(a!, { scope: "church", style: "Glow", showTitle: true });
       expect(setDefault.status).toBe(202);
@@ -329,6 +329,40 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       // Saved again unchanged: nothing renders.
       expect((await look(b!, { captionRevision: (await row(b!.id)).captionRevision })).status).toBe(200);
       expect(await reelJobs(b!.id)).toBe(2);
+    },
+    180_000,
+  );
+
+  test(
+    "AC:highlight the highlight colour: Branding saves it without re-rendering any clip; Make clips copies it; the picker keeps the clip's own",
+    async () => {
+      const ch = await church("styles-highlight");
+      const { clips: made } = await sermonWithClips(ch.id);
+      const a = made[0]!;
+      const row = async (id: string) => (await db.select().from(clips).where(eq(clips.id, id)))[0]!;
+      expect(await (await call(`/api/churches/${ch.id}/branding`)).json()).toMatchObject({ highlightColor: null });
+      expect(made.map((c) => c.look.highlight)).toEqual(made.map(() => "main"));
+
+      const body = { colors: ["#1a1c25", "#ff5231"], font: null, logoOn: false, speakerName: null };
+      expect((await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "orange" })).status).toBe(422);
+      expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "#FF5231" })).json()).toMatchObject({ highlightColor: "#ff5231" });
+      expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, body)).json()).toMatchObject({ highlightColor: "#ff5231" });
+      // Clips already made keep theirs: nothing renders, nothing is a hand edit.
+      expect([(await row(a.id)).highlightColor, (await row(a.id)).handEditedAt, await reelJobs(a.id)]).toEqual(["main", null, 1]);
+      const pv = (await (await call(`/api/clips/${a.id}/caption-preview`)).json()) as CaptionPreview;
+      expect([pv.look.highlight, pv.branding.highlightColor]).toEqual(["main", "#ff5231"]);
+      // New clips start with it.
+      const next = await sermonWithClips(ch.id);
+      expect(next.clips.map((c) => c.look.highlight)).toEqual(next.clips.map(() => "#ff5231"));
+      // The picker's Save keeps the clip's own.
+      expect((await look(a, {})).status).toBe(200);
+      expect([(await row(a.id)).highlightColor, await reelJobs(a.id)]).toEqual(["main", 1]);
+      // A clip made before highlights existed takes the church's on its first Save, and renders once for it.
+      await db.update(clips).set({ highlightColor: null }).where(eq(clips.id, a.id));
+      expect((await look(a, { captionRevision: (await row(a.id)).captionRevision })).status).toBe(202);
+      expect([(await row(a.id)).highlightColor, (await row(a.id)).handEditedAt, await reelJobs(a.id)]).toEqual(["#ff5231", null, 2]);
+      // Back to the main colour: "main" is accepted too.
+      expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "main" })).json()).toMatchObject({ highlightColor: "main" });
     },
     180_000,
   );

@@ -1,5 +1,5 @@
-import { CAPTION_STYLES, resolveColors } from "@studio/captions";
-import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, DEFAULT_CAPTION_PLACEMENT, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, type BrandFontId, type CaptionPlacement, type CaptionPreview, type ChurchBranding, type LogoPosition, type LogoSize, type SaveBrandingInput } from "@studio/shared";
+import { CAPTION_STYLES, fixSpokenText, resolveColors } from "@studio/captions";
+import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, DEFAULT_CAPTION_PLACEMENT, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, HIGHLIGHT_MAIN, type BrandFontId, type CaptionPlacement, type CaptionPreview, type ChurchBranding, type LogoPosition, type LogoSize, type SaveBrandingInput } from "@studio/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
@@ -56,6 +56,8 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   const savedLogoSize = saved.logoSize ?? DEFAULT_LOGO_SIZE;
   const [logoPosition, setLogoPosition] = useState<LogoPosition>(savedLogoPosition);
   const [logoSize, setLogoSize] = useState<LogoSize>(savedLogoSize);
+  const savedHighlight = saved.highlightColor ?? HIGHLIGHT_MAIN;
+  const [highlight, setHighlight] = useState<string>(savedHighlight);
   // The logo as it will be after Save: the saved one, none, or an upload staged on the server until Save.
   const [logo, setLogo] = useState<{ url: string | null; change: SaveBrandingInput["logo"] }>({ url: saved.logoUrl, change: "keep" });
   const file = useRef<HTMLInputElement>(null);
@@ -76,7 +78,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
     setLogoOn(false);
   };
   const save = useMutation({
-    mutationFn: () => saveBranding(saved.churchId, { colors, font, logo: logo.change, logoOn, captionPlacement: placement, logoPosition, logoSize, speakerName: speaker.trim() || null }),
+    mutationFn: () => saveBranding(saved.churchId, { colors, font, logo: logo.change, logoOn, captionPlacement: placement, logoPosition, logoSize, highlightColor: highlight, speakerName: speaker.trim() || null }),
     onSuccess: async (b) => {
       setLogo({ url: b.logoUrl, change: "keep" });
       setLogoOn(b.logoOn);
@@ -85,9 +87,13 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   });
 
   const validColors = colors.filter((c) => /^#[0-9a-f]{6}$/i.test(c));
-  const dirty = logo.change !== "keep" || JSON.stringify([validColors, font, logoOn, placement, logoPosition, logoSize, speaker.trim() || null]) !==
-      JSON.stringify([saved.colors, saved.font, saved.logoOn, savedPlacement, savedLogoPosition, savedLogoSize, saved.speakerName]);
-  const notes = useMemo(() => [...new Set(CAPTION_STYLE_IDS.flatMap((id) => resolveColors(id, { colors: validColors }).notes))], [validColors.join()]);
+  const dirty = logo.change !== "keep" || JSON.stringify([validColors, font, logoOn, placement, logoPosition, logoSize, highlight, speaker.trim() || null]) !==
+      JSON.stringify([saved.colors, saved.font, saved.logoOn, savedPlacement, savedLogoPosition, savedLogoSize, savedHighlight, saved.speakerName]);
+  const highlightHex = highlight === HIGHLIGHT_MAIN ? undefined : highlight;
+  const notes = useMemo(
+    () => [...new Set(CAPTION_STYLE_IDS.flatMap((id) => resolveColors(id, { colors: validColors, highlight: highlightHex }).notes))],
+    [validColors.join(), highlightHex],
+  );
   const brand = useMemo(() => ({ colors: validColors, font, logo: logo.url, logoOn: logoOn && Boolean(logo.url) }), [validColors.join(), font, logo.url, logoOn]);
 
   return (
@@ -193,6 +199,8 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
           )}
         </section>
 
+        <HighlightSection value={highlight} onChange={setHighlight} colors={validColors} />
+
         <section aria-labelledby="brand-font" className="panel p-4">
           <label>
             <span id="brand-font" className="text-sm font-semibold">
@@ -236,7 +244,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
           Preview on your clip
         </h2>
         <p className="mb-3 text-xs text-faint text-pretty">Every style with these settings, before you save.</p>
-        {saved.previewClipId ? <BrandPreview clipId={saved.previewClipId} brand={brand} placement={placement} logo={{ position: logoPosition, size: logoSize }} churchSpeaker={speaker.trim() || null} churchStyle={saved.captionStyle ?? "CaptionsOnly"} /> : <p className="note-muted">Make clips from a sermon to preview your branding on your own footage.</p>}
+        {saved.previewClipId ? <BrandPreview clipId={saved.previewClipId} brand={brand} placement={placement} logo={{ position: logoPosition, size: logoSize }} highlight={highlight} churchSpeaker={speaker.trim() || null} churchStyle={saved.captionStyle ?? "CaptionsOnly"} /> : <p className="note-muted">Make clips from a sermon to preview your branding on your own footage.</p>}
       </section>
 
       <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-canvas/90 px-4 py-3 backdrop-blur md:left-56 sm:px-8">
@@ -254,7 +262,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   );
 }
 
-function BrandPreview({ clipId, brand, placement, logo, churchSpeaker, churchStyle }: { clipId: string; brand: PreviewLook["brand"]; placement: CaptionPlacement; logo: PreviewLook["logo"]; churchSpeaker: string | null; churchStyle: string }) {
+function BrandPreview({ clipId, brand, placement, logo, highlight, churchSpeaker, churchStyle }: { clipId: string; brand: PreviewLook["brand"]; placement: CaptionPlacement; logo: PreviewLook["logo"]; highlight: string; churchSpeaker: string | null; churchStyle: string }) {
   const preview = useQuery(captionPreviewQuery(clipId, 0));
   if (preview.error) return <ErrorNote error={preview.error} />;
   if (!preview.data) return <div className="shimmer aspect-[9/16] w-40 rounded-xl bg-surface" />;
@@ -266,12 +274,91 @@ function BrandPreview({ clipId, brand, placement, logo, churchSpeaker, churchSty
       {CAPTION_STYLE_IDS.map((id) => (
         <li key={id} className="min-w-0">
           <span className="relative block aspect-[9/16] overflow-hidden rounded-xl bg-black ring-1 ring-line">
-            <LazyStylePlayer preview={p} look={{ style: id, showTitle: null, placement, logo, scripture: { display: "off", reference: null, text: null }, brand, churchSpeaker }} playing label={`${CAPTION_STYLES[id].label} with your branding`} />
+            <LazyStylePlayer preview={p} look={{ style: id, showTitle: null, placement, logo, highlight, scripture: { display: "off", reference: null, text: null }, brand, churchSpeaker }} playing label={`${CAPTION_STYLES[id].label} with your branding`} />
           </span>
           <span className="mt-1.5 block text-sm font-medium text-pretty">{CAPTION_STYLES[id].label}</span>
           {id === churchStyle && <span className="text-xs text-faint">Church default</span>}
         </li>
       ))}
     </ul>
+  );
+}
+
+const HEX6 = /^#[0-9a-f]{6}$/i;
+const COLOR_NAMES = ["Main color", "Second color", "Third color"] as const;
+/** The styles' own spoken-word yellow, used when there is no brand colour or the pick has no hue to keep. */
+const STYLE_YELLOW = "#ffd43b";
+
+/**
+ * The spoken word's highlight: the main brand colour (default), another brand colour, or a custom one. Shows the
+ * colour the video actually uses, and says so in a line when it had to be lightened or deepened to read.
+ */
+function HighlightSection({ value, onChange, colors }: { value: string; onChange: (v: string) => void; colors: string[] }) {
+  const picked = value === HIGHLIGHT_MAIN ? colors[0] : value;
+  const used = picked ? fixSpokenText(picked, STYLE_YELLOW) : { color: STYLE_YELLOW, changed: false, reason: undefined };
+  const isBrand = value === HIGHLIGHT_MAIN || colors.slice(1).includes(value);
+  const [mode, setMode] = useState<"brand" | "custom">(isBrand ? "brand" : "custom");
+  const [custom, setCustom] = useState(!isBrand && HEX6.test(value) ? value : "#4fc3f7");
+  const pickBrand = (v: string) => {
+    setMode("brand");
+    onChange(v);
+  };
+  const chip = (key: string, label: string, swatch: string | undefined, on: boolean, pick: () => void) => (
+    <button
+      key={key}
+      type="button"
+      role="radio"
+      aria-checked={on}
+      onClick={pick}
+      className={`flex items-center gap-2 rounded-full py-1 pr-3 pl-1 text-sm ring-1 transition-colors duration-150 ring-inset ${on ? "bg-cream text-black ring-cream" : "text-muted ring-line hover:text-ink"}`}
+      data-testid={`brand-highlight-${key}`}
+    >
+      <span aria-hidden className="size-6 rounded-full ring-1 ring-black/20" style={{ background: swatch ?? STYLE_YELLOW }} />
+      {label}
+    </button>
+  );
+  return (
+    <section aria-labelledby="brand-highlight" className="panel p-4">
+      <h2 id="brand-highlight" className="text-sm font-semibold">
+        Highlight color
+      </h2>
+      <p className="mt-1 text-xs text-faint text-pretty">The spoken word, as it's said. New clips start with it; clips already made keep theirs.</p>
+      <div role="radiogroup" aria-label="Highlight color" className="mt-3 flex flex-wrap gap-2">
+        {chip("main", colors[0] ? "Main color" : "Style's yellow", colors[0], mode === "brand" && value === HIGHLIGHT_MAIN, () => pickBrand(HIGHLIGHT_MAIN))}
+        {colors.slice(1).map((c, i) => chip(`color-${i + 1}`, COLOR_NAMES[i + 1]!, c, mode === "brand" && value === c, () => pickBrand(c)))}
+        {chip("custom", "Custom", custom, mode === "custom", () => {
+          setMode("custom");
+          onChange(custom);
+        })}
+      </div>
+      {mode === "custom" && (
+        <label className="mt-3 flex items-center gap-2 text-sm">
+          <input
+            type="color"
+            value={custom}
+            onChange={(e) => {
+              setCustom(e.target.value);
+              onChange(e.target.value);
+            }}
+            aria-label="Custom highlight color"
+            className="size-9 shrink-0 cursor-pointer rounded-lg border-0 bg-transparent p-0"
+            data-testid="brand-highlight-custom-input"
+          />
+          <span className="font-mono text-xs text-faint">{custom}</span>
+        </label>
+      )}
+      <p className="mt-3 flex items-center gap-2 text-xs text-faint" data-testid="brand-highlight-used">
+        <span aria-hidden className="size-4 shrink-0 rounded ring-1 ring-black/20" style={{ background: used.color }} />
+        <span className="text-pretty">
+          On your clips: <span className="font-mono">{used.color}</span>
+          {used.changed &&
+            (used.reason === "grey"
+              ? ". Your pick is too close to white, grey or black to stand out, so the style's yellow is used."
+              : used.reason === "tooDark"
+                ? `. Lightened from ${picked} (same hue) so it reads against the dark outline.`
+                : `. Deepened from ${picked} (same hue) so it stands out from the white words.`)}
+        </span>
+      </p>
+    </section>
   );
 }

@@ -61,6 +61,7 @@ export async function toChurchBranding(db: Db | DbTx, churchId: string): Promise
     captionPlacement: s?.captionPlacement ?? null,
     logoPosition: s?.logoPosition ?? null,
     logoSize: s?.logoSize ?? null,
+    highlightColor: s?.highlightColor ?? null,
     previewClipId: await previewClipId(db, churchId),
   };
 }
@@ -71,6 +72,7 @@ export function toClipLook(c: Clip): ClipLook {
     showTitle: c.showTitle,
     placement: c.captionPlacement,
     logo: { position: c.logoPosition, size: c.logoSize },
+    highlight: c.highlightColor,
     scripture: { display: c.scriptureDisplay, reference: c.scriptureReference, text: c.scriptureText },
     // A short title written for an earlier title doesn't shorten this one.
     shortTitle: c.shortTitle && c.shortTitleFor === c.title ? c.shortTitle : null,
@@ -117,6 +119,8 @@ export async function lookInputs(
     churchPlacement: s?.captionPlacement ?? null,
     clipLogo: look.logo,
     churchLogo: { position: s?.logoPosition ?? null, size: s?.logoSize ?? null },
+    clipHighlight: look.highlight,
+    churchHighlight: s?.highlightColor ?? null,
     scripture: look.scripture,
     lines: await styledLines(storage, clip, sermon),
     title: clip.title,

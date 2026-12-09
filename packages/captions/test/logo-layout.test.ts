@@ -140,6 +140,8 @@ describe("logo choice on a clip", () => {
     churchPlacement: null,
     clipLogo: { position: null, size: null },
     churchLogo: { position: null, size: null },
+    clipHighlight: null,
+    churchHighlight: null,
     scripture: { display: "off", reference: null, text: null },
     lines: [],
     title: "Who is like the Lord?",
