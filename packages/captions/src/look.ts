@@ -1,4 +1,4 @@
-import { type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId, DEFAULT_CAPTION_PLACEMENT, type ScriptureDisplay } from "@studio/shared";
+import { type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId, DEFAULT_CAPTION_PLACEMENT, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, type LogoPosition, type LogoSize, type ScriptureDisplay } from "@studio/shared";
 import { DEFAULT_CAPTION_STYLE } from "./styles.ts";
 import type { CaptionStyleProps, Scripture } from "./types.ts";
 
@@ -18,6 +18,12 @@ export interface LookInputs {
   /** Centred or clear of the app buttons: the clip's (copied from the church's at Make clips), else the church's, else centred. */
   clipPlacement: CaptionPlacement | null;
   churchPlacement: CaptionPlacement | null;
+  /**
+   * The logo's position and size: the clip's (copied from the church's at Make clips), else the church's, else top
+   * left and small. Like placement, a clip made before these existed has none.
+   */
+  clipLogo: { position: LogoPosition | null; size: LogoSize | null };
+  churchLogo: { position: LogoPosition | null; size: LogoSize | null };
   scripture: { display: ScriptureDisplay; reference: string | null; text: string | null };
   lines: CaptionLine[];
   title: string;
@@ -46,7 +52,13 @@ export function captionLook(i: LookInputs): { style: CaptionStyleId; props: Capt
         name: i.brand.name,
         ...(i.brand.colors.length ? { colors: i.brand.colors } : {}),
         ...(i.brand.font ? { font: i.brand.font } : {}),
-        ...(logo ? { logo } : {}),
+        ...(logo
+          ? {
+              logo,
+              logoPosition: i.clipLogo.position ?? i.churchLogo.position ?? DEFAULT_LOGO_POSITION,
+              logoSize: i.clipLogo.size ?? i.churchLogo.size ?? DEFAULT_LOGO_SIZE,
+            }
+          : {}),
       },
       scripture: scriptureFor(i.scripture, i.durationSeconds),
       placement: i.clipPlacement ?? i.churchPlacement ?? DEFAULT_CAPTION_PLACEMENT,

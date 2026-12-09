@@ -8,7 +8,7 @@
  * <out-dir>/<label>.json: per case, the ink box (alpha > 48, near-black shadow and stroke pixels ignored) and its
  * horizontal centre minus 540.
  */
-import { CAPTION_STYLE_IDS, CAPTION_STYLES, type CaptionLayerProps, type CaptionStyleId, REGIONS, regionsFor } from "@studio/captions";
+import { CAPTION_STYLE_IDS, CAPTION_STYLES, type CaptionLayerProps, type CaptionStyleId, logoLayout, REGIONS, regionsFor } from "@studio/captions";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captionBundle } from "../src/clips/remotion-captions.ts";
@@ -91,10 +91,10 @@ for (const id of CAPTION_STYLE_IDS) {
     const composition = await selectComposition({ serveUrl, id, inputProps });
     const output = join(dir, `${id}-${c.name}.png`);
     await renderStill({ serveUrl, composition, inputProps, frame: frameFor(id, c), output, imageFormat: "png" });
-    // Captions: their region's band (either placement's regions share it). Title: above the lower-left stack, right
-    // of the logo when there is one.
+    // Captions: their region's band (either placement's regions share it). Title: above the lower-left stack, under
+    // the logo when there is one (it sits above the title, never beside it).
     const caps = regionsFor(c.tag).captions;
-    const parts = { captions: await inkBoxes(output, caps.top, caps.bottom), title: await inkBoxes(output, REGIONS.title.top, REGIONS.lowerLeft.top, c.logo ? REGIONS.logo.right + 1 : 0) };
+    const parts = { captions: await inkBoxes(output, caps.top, caps.bottom), title: await inkBoxes(output, c.logo ? logoLayout({ aspect: 300 / 120, placement, hasTag: c.tag, hasLowerThird: false }).titleTop : REGIONS.title.top, REGIONS.lowerLeft.top) };
     for (const [part, boxes] of Object.entries(parts) as [Row["part"], Awaited<ReturnType<typeof inkBoxes>>][]) {
       const off = (b: { left: number; right: number }) => (b.left + b.right) / 2 - 540;
       // Captions: the light box (their outlines and shadows are symmetric anyway). Title: whichever box is nearer the

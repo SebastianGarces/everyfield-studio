@@ -1,6 +1,6 @@
 import { captionLook, type CaptionLayerProps, type LookInputs } from "@studio/captions";
 import { CaptionLayer } from "@studio/captions/layer";
-import type { CaptionPlacement, CaptionPreview, CaptionStyleId } from "@studio/shared";
+import type { CaptionPlacement, CaptionPreview, CaptionStyleId, ClipLook } from "@studio/shared";
 import { Player, type PlayerRef } from "@remotion/player";
 import { useEffect, useMemo, useRef } from "react";
 import { AbsoluteFill, Html5Video } from "remotion";
@@ -17,6 +17,8 @@ export interface PreviewLook {
   /** Centred or clear of the app buttons, as the clip will have it (the picker's choice, or Branding's unsaved one). */
   placement: CaptionPlacement;
   scripture: LookInputs["scripture"];
+  /** The logo's position and size as the clip will have them (the clip's own, or Branding's unsaved choice). */
+  logo: ClipLook["logo"];
   /** Unsaved branding from Settings > Branding; omitted uses the church's saved branding. */
   brand?: Partial<LookInputs["brand"]>;
   /** Unsaved speaker names (the sermon's in the picker, the church's in Branding); omitted uses the saved ones. */
@@ -34,6 +36,8 @@ export function previewProps(p: CaptionPreview, look: PreviewLook): { style: Cap
     churchShowTitle: b.captionShowTitle,
     clipPlacement: look.placement,
     churchPlacement: b.captionPlacement,
+    clipLogo: look.logo,
+    churchLogo: { position: b.logoPosition, size: b.logoSize },
     scripture: look.scripture,
     lines: p.lines,
     title: p.title,

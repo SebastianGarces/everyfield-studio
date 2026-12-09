@@ -3,7 +3,7 @@ import type React from "react";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { continueRender, delayRender, Img, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { type ResolvedColors, resolveColors } from "../brand.ts";
-import { type Box, boxWidth, layoutCaption, REGIONS, regionsFor, titleBox } from "../layout.ts";
+import { type Box, boxWidth, layoutCaption, logoLayout, REGIONS, regionsFor, titleBox } from "../layout.ts";
 import { SPRINGS } from "../motion.ts";
 import { titleShown } from "../styles.ts";
 import { CAPTION_STYLES } from "../styles.ts";
@@ -26,7 +26,7 @@ export interface StyleContext {
    * Where the lower-left stack, captions and scripture tag go on this clip (they move up when the tag is on; the
    * captions' width follows `props.placement`), and the title block's edges.
    */
-  regions: { lowerLeft: Box; captions: Box; tag: Box; title: { left: number; right: number } };
+  regions: { lowerLeft: Box; captions: Box; tag: Box; title: { left: number; right: number; top: number }; logo: (Box & { ink: LogoInk }) | null };
   /** The church's font, or the style's own `fallback`. */
   font: (fallback: FontFace) => FontFace;
 }
@@ -34,24 +34,124 @@ export interface StyleContext {
 const Ctx = createContext<StyleContext | null>(null);
 
 export const StyleProvider: React.FC<{ id: CaptionStyleId; props: CaptionLayerProps; children: React.ReactNode }> = ({ id, props, children }) => {
-  const value = useMemo<StyleContext>(
-    () => ({
+  const logoSrc = nonBlank(props.brand?.logo) ? props.brand!.logo! : null;
+  const ink = useLogoInk(logoSrc);
+  const value = useMemo<StyleContext>(() => {
+    const hasTag = props.scripture?.display === "tag" && nonBlank(props.scripture.reference);
+    const box = titleBox(props.placement);
+    // The logo is laid out once its size is known; until then (one load, held by delayRender) nothing is drawn.
+    const logo =
+      logoSrc && ink
+        ? logoLayout({
+            position: props.brand?.logoPosition,
+            size: props.brand?.logoSize,
+            aspect: ink.aspect,
+            placement: props.placement,
+            hasTag,
+            hasLowerThird: id === "OnAir" && (nonBlank(props.speaker) || nonBlank(props.brand?.name)),
+          })
+        : null;
+    return {
       id,
       props,
       timeline: buildTimeline(props.lines, props.fps),
       colors: resolveColors(id, props.brand),
-      hasLogo: nonBlank(props.brand?.logo),
+      hasLogo: logoSrc != null,
       hasTitle: titleShown(id, props),
       regions: {
-        ...regionsFor(props.scripture?.display === "tag" && nonBlank(props.scripture.reference), props.placement),
-        title: titleBox(nonBlank(props.brand?.logo), props.placement),
+        ...regionsFor(hasTag, props.placement),
+        title: { ...box, top: logo?.titleTop ?? REGIONS.title.top },
+        logo: logo && ink ? { ...logo.logo, ink } : null,
       },
       font: (fallback) => (props.brand?.font ? FONTS[props.brand.font] : fallback),
-    }),
-    [id, props],
-  );
+    };
+  }, [id, props, logoSrc, ink]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 };
+
+/**
+ * The visible part of a logo: the box around its non-transparent pixels, as fractions of the image, and that box's
+ * width / height. Church logos often come with wide transparent margins (a 600 x 600 PNG whose mark fills the middle
+ * half), which made the mark look small for the room it was given; the logo is drawn by this box instead.
+ */
+export interface LogoInk {
+  aspect: number;
+  /** The visible box within the image, 0..1. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const FULL_IMAGE = { x: 0, y: 0, w: 1, h: 1 };
+
+/** Scan an image's alpha for its visible box. Null if the canvas can't be read (a cross-origin image). */
+function inkBox(img: HTMLImageElement): Omit<LogoInk, "aspect"> | null {
+  const side = 256;
+  const k = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.max(1, Math.round(img.naturalWidth * k));
+  const h = Math.max(1, Math.round(img.naturalHeight * k));
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    const px = ctx.getImageData(0, 0, w, h).data;
+    let x0 = w;
+    let y0 = h;
+    let x1 = -1;
+    let y1 = -1;
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++)
+        if (px[(y * w + x) * 4 + 3]! > 8) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+    // Fully transparent: draw the whole image (there's nothing to trim to).
+    if (x1 < 0) return FULL_IMAGE;
+    return { x: x0 / w, y: y0 / h, w: (x1 + 1 - x0) / w, h: (y1 + 1 - y0) / h };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The logo's visible box, read by loading it once (the render holds the frame with delayRender meanwhile). Null while
+ * loading, and for no logo. A logo that fails to load counts as a square with no margins, so the render never hangs.
+ */
+function useLogoInk(src: string | null): LogoInk | null {
+  const [state, setState] = useState<{ src: string; ink: LogoInk } | null>(null);
+  useEffect(() => {
+    if (!src) return;
+    let done = false;
+    const handle = delayRender("logo size");
+    const finish = (ink: LogoInk) => {
+      if (done) return;
+      done = true;
+      setState({ src, ink });
+      continueRender(handle);
+    };
+    const img = new Image();
+    img.onload = () => {
+      if (!(img.naturalWidth > 0 && img.naturalHeight > 0)) return finish({ aspect: 1, ...FULL_IMAGE });
+      const box = inkBox(img) ?? FULL_IMAGE;
+      finish({ aspect: (box.w * img.naturalWidth) / (box.h * img.naturalHeight), ...box });
+    };
+    img.onerror = () => finish({ aspect: 1, ...FULL_IMAGE });
+    img.src = src;
+    return () => {
+      if (!done) {
+        done = true;
+        continueRender(handle);
+      }
+    };
+  }, [src]);
+  return src && state?.src === src ? state.ink : null;
+}
 
 export function useStyle(): StyleContext {
   const c = useContext(Ctx);
@@ -109,10 +209,10 @@ export function useTitleFit(o: { font: FontFace; weight: number; width: number; 
   }, [hasTitle, props.title, props.shortTitle, o.width]);
 }
 
-/** Left edge and width of the title block (layout.ts `titleBox`: centred on the frame, or clear of the buttons). */
-export function useTitleBox(): { left: number; width: number } {
-  const { left, right } = useStyle().regions.title;
-  return { left, width: right - left };
+/** Left edge, top and width of the title block (layout.ts `titleBox`, under a top logo: `logoLayout`). */
+export function useTitleBox(): { left: number; top: number; width: number } {
+  const { left, right, top } = useStyle().regions.title;
+  return { left, top, width: right - left };
 }
 
 /** Darken the top and bottom bands where text sits. Not text, so it may leave the safe zone; off in check mode. */
@@ -127,14 +227,20 @@ export const Scrims: React.FC<{ top?: number; bottom?: number }> = ({ top = 0.45
   );
 };
 
-/** The church logo: top-left, small, slightly see-through (spec). The title sits to its right. */
+/**
+ * The church logo, slightly see-through: its visible part (transparent margins trimmed) drawn at exactly the rectangle
+ * `logoLayout` gives it (the same aspect ratio, sized by the church's Logo size), where its Logo position says.
+ */
 export const Logo: React.FC = () => {
-  const { props, hasLogo } = useStyle();
-  if (!hasLogo) return null;
-  const r = REGIONS.logo;
+  const { props, regions } = useStyle();
+  const r = regions.logo;
+  if (!r) return null;
+  // The image scaled so its visible box fills `r` exactly; its transparent margins fall outside and are clipped.
+  const width = boxWidth(r) / r.ink.w;
+  const height = (r.bottom - r.top) / r.ink.h;
   return (
-    <div style={{ position: "absolute", left: r.left, top: r.top, width: boxWidth(r), height: r.bottom - r.top, display: "flex", alignItems: "flex-start", justifyContent: "flex-start" }}>
-      <Img src={props.brand!.logo!} style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain", opacity: 0.85 }} />
+    <div style={{ position: "absolute", left: r.left, top: r.top, width: boxWidth(r), height: r.bottom - r.top, overflow: "hidden", opacity: 0.85 }}>
+      <Img src={props.brand!.logo!} style={{ position: "absolute", left: -r.ink.x * width, top: -r.ink.y * height, width, height, maxWidth: "none" }} />
     </div>
   );
 };
@@ -199,15 +305,15 @@ export const ScriptureTag: React.FC<{ font: FontFace }> = ({ font }) => {
 };
 
 /**
- * The top block every style shares: title (the style draws it) and the scripture card under it, right of the logo.
- * Without a title the card sits at the top on its own.
+ * The top block every style shares: the logo, then the title (the style draws it) and the scripture card under it.
+ * A top logo pushes the block down under it, never beside it. Without a title the card sits there on its own.
  */
 export const TopBlock: React.FC<{ children?: React.ReactNode; cardFont: FontFace; align?: "stretch" | "center" }> = ({ children, cardFont, align = "stretch" }) => {
-  const { left, width } = useTitleBox();
+  const { left, top, width } = useTitleBox();
   return (
     <>
       <Logo />
-      <div style={{ position: "absolute", top: REGIONS.title.top, left, width, display: "flex", flexDirection: "column", alignItems: align === "center" ? "center" : "stretch" }}>
+      <div style={{ position: "absolute", top, left, width, display: "flex", flexDirection: "column", alignItems: align === "center" ? "center" : "stretch" }}>
         {children}
         <ScriptureCard font={cardFont} />
       </div>

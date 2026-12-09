@@ -106,13 +106,11 @@ describe("safe zone", () => {
     expect(SAFE_ZONE.right).toBeLessThanOrEqual(880);
   });
 
-  test("AC:safe-zone every layout region sits inside its placement's safe zone, and the title never overlaps the logo", () => {
+  test("AC:safe-zone every layout region sits inside its placement's safe zone", () => {
     for (const placement of ["center", "clearButtons"] as const) {
       const zone = SAFE_ZONES[placement];
-      const title = (logo: boolean) => ({ ...REGIONS.title, ...titleBox(logo, placement) });
-      const regions = { ...regionsFor(false, placement), ...regionsFor(true, placement), logo: REGIONS.logo, title: title(false), titleWithLogo: title(true) };
+      const regions = { ...regionsFor(false, placement), ...regionsFor(true, placement), title: { ...REGIONS.title, ...titleBox(placement) } };
       for (const [name, r] of Object.entries(regions)) expect({ placement, name, inside: inside(r, zone) }).toEqual({ placement, name, inside: true });
-      expect(titleBox(true, placement).left).toBeGreaterThanOrEqual(REGIONS.logo.right);
     }
     // Clear of the buttons: nothing reaches the Reels/Shorts button column.
     expect(SAFE_ZONES.clearButtons).toEqual(SAFE_ZONE);
@@ -122,13 +120,13 @@ describe("safe zone", () => {
   test("AC:placement centred captions and title are symmetric about the frame's centre line; clear of the buttons, they end before it", () => {
     const mid = (b: { left: number; right: number }) => (b.left + b.right) / 2;
     for (const tag of [false, true]) expect(mid(regionsFor(tag, "center").captions)).toBe(FRAME.width / 2);
-    for (const logo of [false, true]) expect(mid(titleBox(logo, "center"))).toBe(FRAME.width / 2);
+    expect(mid(titleBox("center"))).toBe(FRAME.width / 2);
     expect(mid(SAFE_ZONES.center)).toBe(FRAME.width / 2);
     expect(regionsFor(false, "clearButtons").captions.right).toBeLessThan(SAFE_ZONE.right);
-    expect(titleBox(false, "clearButtons").right).toBeLessThan(SAFE_ZONE.right);
+    expect(titleBox("clearButtons").right).toBeLessThan(SAFE_ZONE.right);
     // Centred is the default.
     expect(regionsFor(false)).toEqual(regionsFor(false, "center"));
-    expect(titleBox(false)).toEqual(titleBox(false, "center"));
+    expect(titleBox()).toEqual(titleBox("center"));
   });
 
   test("AC:safe-zone the scripture corner tag sits lower left, inside the safe zone, and never meets the captions", () => {
@@ -259,6 +257,8 @@ const look = (o: Partial<LookInputs> = {}): LookInputs => ({
   churchShowTitle: null,
   clipPlacement: null,
   churchPlacement: null,
+  clipLogo: { position: null, size: null },
+  churchLogo: { position: null, size: null },
   scripture: { display: "off", reference: null, text: null },
   lines: [],
   title: "Who is like the Lord?",
@@ -297,7 +297,7 @@ describe("a clip's look from stored settings (captionLook)", () => {
 
   test("AC:branding the logo is drawn only while it is on; colours and font pass through", () => {
     const brand = { name: "Grace", colors: ["#1d4ed8", "#f59e0b"], font: "Poppins" as const, logo: "data:image/png;base64,AAAA", logoOn: true };
-    expect(captionLook(look({ brand })).props.brand).toEqual({ name: "Grace", colors: ["#1d4ed8", "#f59e0b"], font: "Poppins", logo: "data:image/png;base64,AAAA" });
+    expect(captionLook(look({ brand })).props.brand).toEqual({ name: "Grace", colors: ["#1d4ed8", "#f59e0b"], font: "Poppins", logo: "data:image/png;base64,AAAA", logoPosition: "topLeft", logoSize: "small" });
     expect(captionLook(look({ brand: { ...brand, logoOn: false } })).props.brand?.logo).toBeUndefined();
   });
 

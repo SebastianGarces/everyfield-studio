@@ -231,6 +231,20 @@ export const CaptionPlacement = z.enum(CAPTION_PLACEMENTS);
 export type CaptionPlacement = z.infer<typeof CaptionPlacement>;
 export const DEFAULT_CAPTION_PLACEMENT: CaptionPlacement = "center";
 
+/**
+ * Where the church's logo sits on a clip, and how big (Settings > Branding; owner ask, Dec 9, 2026). The geometry and
+ * the collision rules live in @studio/captions `logoLayout`. Defaults: top left, small (the look clips had before).
+ */
+export const LOGO_POSITIONS = ["topLeft", "topCenter", "topRight", "bottomLeft", "bottomRight"] as const;
+export const LogoPosition = z.enum(LOGO_POSITIONS);
+export type LogoPosition = z.infer<typeof LogoPosition>;
+export const DEFAULT_LOGO_POSITION: LogoPosition = "topLeft";
+
+export const LOGO_SIZES = ["small", "medium", "large"] as const;
+export const LogoSize = z.enum(LOGO_SIZES);
+export type LogoSize = z.infer<typeof LogoSize>;
+export const DEFAULT_LOGO_SIZE: LogoSize = "small";
+
 /** The fonts Studio bundles for captions; a church may pick one (Branding). Unpicked: each style keeps its own. */
 export const BRAND_FONT_IDS = ["Montserrat", "Poppins", "Inter", "Anton", "Playfair"] as const;
 export const BrandFontId = z.enum(BRAND_FONT_IDS);

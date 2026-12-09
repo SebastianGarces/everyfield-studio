@@ -1,4 +1,4 @@
-import { AI_FEATURES, BRAND_FONT_IDS, BUMPER_POSITIONS, CAPTION_PLACEMENTS, CAPTION_STYLE_IDS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SCRIPTURE_DISPLAYS, SERMON_STATUSES, YOUTUBE_VISIBILITIES } from "@studio/shared";
+import { AI_FEATURES, BRAND_FONT_IDS, BUMPER_POSITIONS, CAPTION_PLACEMENTS, CAPTION_STYLE_IDS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, LOGO_POSITIONS, LOGO_SIZES, SCRIPTURE_DISPLAYS, SERMON_STATUSES, YOUTUBE_VISIBILITIES } from "@studio/shared";
 import { sql } from "drizzle-orm";
 import type { CaptionLine, EditReport, JobStep, StartPick, TimelineRegion, YouTubeConnectProblem, YouTubeSuggestion } from "@studio/shared";
 import {
@@ -30,6 +30,8 @@ export const captionStyle = pgEnum("caption_style", CAPTION_STYLE_IDS);
 export const brandFont = pgEnum("brand_font", BRAND_FONT_IDS);
 export const scriptureDisplay = pgEnum("scripture_display", SCRIPTURE_DISPLAYS);
 export const captionPlacement = pgEnum("caption_placement", CAPTION_PLACEMENTS);
+export const logoPosition = pgEnum("logo_position", LOGO_POSITIONS);
+export const logoSize = pgEnum("logo_size", LOGO_SIZES);
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () =>
@@ -101,10 +103,13 @@ export const churchSettings = pgTable("church_settings", {
   captionPlacement: captionPlacement("caption_placement"),
   /** Brand colours, 1 to 3 hex values: main (banners, boxes, spoken word), second (accents), third (saved for later). */
   brandColors: text("brand_colors").array().notNull().default(sql`'{}'::text[]`),
-  /** The church's logo: a PNG in media storage, scaled down on upload. Drawn top-left on clips while `brandLogoOn`. */
+  /** The church's logo: a PNG in media storage, scaled down on upload. Drawn on clips while `brandLogoOn`, where `logoPosition` says. */
   brandLogoKey: text("brand_logo_key"),
   /** Off until a logo is uploaded; the pastor can then turn it off and on. */
   brandLogoOn: boolean("brand_logo_on").notNull().default(false),
+  /** Where the logo sits and how big; Make clips copies both onto each new clip (like placement). Null: top left, small. */
+  logoPosition: logoPosition("logo_position"),
+  logoSize: logoSize("logo_size"),
   /** A font from the bundled list for every style; null keeps each style's own font. */
   brandFont: brandFont("brand_font"),
   /** Who is speaking, on the On air lower third. A sermon's `speakerOverride` replaces it; both empty hides the name line. */
@@ -248,6 +253,13 @@ export const clips = pgTable(
      * Save sets it. Null only on clips made before placement existed: they follow the church's (else centred).
      */
     captionPlacement: captionPlacement("caption_placement"),
+    /**
+     * The logo's position and size. Make clips copies the church's here (like placement), so a later Branding change
+     * never moves the logo on a clip already made. Null only on clips made before these existed: they follow the
+     * church's until the clip's look is saved, which copies the church's onto it.
+     */
+    logoPosition: logoPosition("logo_position"),
+    logoSize: logoSize("logo_size"),
     /** The scripture extra: off, a corner tag or a card. The reference is AI-suggested at Make clips; the pastor edits it. */
     scriptureDisplay: scriptureDisplay("scripture_display").notNull().default("off"),
     scriptureReference: text("scripture_reference"),

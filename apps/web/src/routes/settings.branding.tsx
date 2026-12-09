@@ -1,11 +1,11 @@
 import { CAPTION_STYLES, resolveColors } from "@studio/captions";
-import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, DEFAULT_CAPTION_PLACEMENT, type BrandFontId, type CaptionPlacement, type CaptionPreview, type ChurchBranding, type SaveBrandingInput } from "@studio/shared";
+import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, DEFAULT_CAPTION_PLACEMENT, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, type BrandFontId, type CaptionPlacement, type CaptionPreview, type ChurchBranding, type LogoPosition, type LogoSize, type SaveBrandingInput } from "@studio/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
 import type { PreviewLook } from "../components/caption-player";
 import { ErrorNote } from "../components/publishing";
-import { PLACEMENT_OPTIONS, placementNote, Segmented } from "../components/segmented";
+import { LOGO_SIZE_OPTIONS, LogoPositionPicker, logoPositionNote, PLACEMENT_OPTIONS, placementNote, Segmented } from "../components/segmented";
 import { Switch } from "../components/style-picker";
 import { LazyStylePlayer } from "../components/style-player";
 import { Icon } from "../components/ui";
@@ -52,6 +52,10 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   const [speaker, setSpeaker] = useState(saved.speakerName ?? "");
   const savedPlacement = saved.captionPlacement ?? DEFAULT_CAPTION_PLACEMENT;
   const [placement, setPlacement] = useState<CaptionPlacement>(savedPlacement);
+  const savedLogoPosition = saved.logoPosition ?? DEFAULT_LOGO_POSITION;
+  const savedLogoSize = saved.logoSize ?? DEFAULT_LOGO_SIZE;
+  const [logoPosition, setLogoPosition] = useState<LogoPosition>(savedLogoPosition);
+  const [logoSize, setLogoSize] = useState<LogoSize>(savedLogoSize);
   // The logo as it will be after Save: the saved one, none, or an upload staged on the server until Save.
   const [logo, setLogo] = useState<{ url: string | null; change: SaveBrandingInput["logo"] }>({ url: saved.logoUrl, change: "keep" });
   const file = useRef<HTMLInputElement>(null);
@@ -72,7 +76,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
     setLogoOn(false);
   };
   const save = useMutation({
-    mutationFn: () => saveBranding(saved.churchId, { colors, font, logo: logo.change, logoOn, captionPlacement: placement, speakerName: speaker.trim() || null }),
+    mutationFn: () => saveBranding(saved.churchId, { colors, font, logo: logo.change, logoOn, captionPlacement: placement, logoPosition, logoSize, speakerName: speaker.trim() || null }),
     onSuccess: async (b) => {
       setLogo({ url: b.logoUrl, change: "keep" });
       setLogoOn(b.logoOn);
@@ -81,7 +85,8 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   });
 
   const validColors = colors.filter((c) => /^#[0-9a-f]{6}$/i.test(c));
-  const dirty = logo.change !== "keep" || JSON.stringify([validColors, font, logoOn, placement, speaker.trim() || null]) !== JSON.stringify([saved.colors, saved.font, saved.logoOn, savedPlacement, saved.speakerName]);
+  const dirty = logo.change !== "keep" || JSON.stringify([validColors, font, logoOn, placement, logoPosition, logoSize, speaker.trim() || null]) !==
+      JSON.stringify([saved.colors, saved.font, saved.logoOn, savedPlacement, savedLogoPosition, savedLogoSize, saved.speakerName]);
   const notes = useMemo(() => [...new Set(CAPTION_STYLE_IDS.flatMap((id) => resolveColors(id, { colors: validColors }).notes))], [validColors.join()]);
   const brand = useMemo(() => ({ colors: validColors, font, logo: logo.url, logoOn: logoOn && Boolean(logo.url) }), [validColors.join(), font, logo.url, logoOn]);
 
@@ -92,7 +97,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
           <h2 id="brand-logo" className="text-sm font-semibold">
             Logo
           </h2>
-          <p className="mt-1 text-xs text-faint text-pretty">A PNG with a transparent background. A white version reads best on video. It sits small in the top-left corner.</p>
+          <p className="mt-1 text-xs text-faint text-pretty">A PNG with a transparent background. A white version reads best on video.</p>
           <div className="mt-3 flex items-center gap-3">
             <div className="grid h-16 w-28 shrink-0 place-items-center overflow-hidden rounded-lg bg-[repeating-conic-gradient(#2a2a2e_0%_25%,#1d1d1f_0%_50%)] bg-[length:12px_12px] ring-1 ring-line">
               {logo.url ? <img src={logo.url} alt="Your logo" className="max-h-full max-w-full object-contain p-1.5" data-testid="brand-logo-img" /> : <span className="text-xs text-faint">No logo</span>}
@@ -126,6 +131,24 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
               Show the logo on clips
               <Switch checked={logoOn} onChange={setLogoOn} testId="brand-logo-on" />
             </label>
+          )}
+          {logo.url && logoOn && (
+            <div className="mt-3 space-y-3 border-t border-line pt-3" data-testid="brand-logo-layout">
+              <div>
+                <p className="text-sm">Position</p>
+                <p className="mt-0.5 text-xs text-faint text-pretty">{logoPositionNote(logoPosition)}</p>
+                <div className="mt-2">
+                  <LogoPositionPicker value={logoPosition} onChange={setLogoPosition} testId="brand-logo-position" />
+                </div>
+              </div>
+              <div>
+                <p className="text-sm">Size</p>
+                <div className="mt-2">
+                  <Segmented label="Logo size" value={logoSize} options={LOGO_SIZE_OPTIONS} onChange={setLogoSize} testId="brand-logo-size" />
+                </div>
+              </div>
+              <p className="text-xs text-faint text-pretty">New clips start with these; clips already made keep theirs.</p>
+            </div>
           )}
           {logo.change !== "keep" && (
             <p className="mt-2 text-xs text-faint text-pretty" data-testid="brand-logo-unsaved">
@@ -212,7 +235,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
           Preview on your clip
         </h2>
         <p className="mb-3 text-xs text-faint text-pretty">Every style with these settings, before you save.</p>
-        {saved.previewClipId ? <BrandPreview clipId={saved.previewClipId} brand={brand} placement={placement} churchSpeaker={speaker.trim() || null} churchStyle={saved.captionStyle ?? "CaptionsOnly"} /> : <p className="note-muted">Make clips from a sermon to preview your branding on your own footage.</p>}
+        {saved.previewClipId ? <BrandPreview clipId={saved.previewClipId} brand={brand} placement={placement} logo={{ position: logoPosition, size: logoSize }} churchSpeaker={speaker.trim() || null} churchStyle={saved.captionStyle ?? "CaptionsOnly"} /> : <p className="note-muted">Make clips from a sermon to preview your branding on your own footage.</p>}
       </section>
 
       <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-canvas/90 px-4 py-3 backdrop-blur md:left-56 sm:px-8">
@@ -230,7 +253,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   );
 }
 
-function BrandPreview({ clipId, brand, placement, churchSpeaker, churchStyle }: { clipId: string; brand: PreviewLook["brand"]; placement: CaptionPlacement; churchSpeaker: string | null; churchStyle: string }) {
+function BrandPreview({ clipId, brand, placement, logo, churchSpeaker, churchStyle }: { clipId: string; brand: PreviewLook["brand"]; placement: CaptionPlacement; logo: PreviewLook["logo"]; churchSpeaker: string | null; churchStyle: string }) {
   const preview = useQuery(captionPreviewQuery(clipId, 0));
   if (preview.error) return <ErrorNote error={preview.error} />;
   if (!preview.data) return <div className="shimmer aspect-[9/16] w-40 rounded-xl bg-surface" />;
@@ -240,7 +263,7 @@ function BrandPreview({ clipId, brand, placement, churchSpeaker, churchStyle }: 
       {CAPTION_STYLE_IDS.map((id) => (
         <li key={id} className="w-[38vw] max-w-44 shrink-0 snap-start sm:w-auto sm:max-w-none">
           <span className="relative block aspect-[9/16] overflow-hidden rounded-xl bg-black ring-1 ring-line">
-            <LazyStylePlayer preview={p} look={{ style: id, showTitle: null, placement, scripture: { display: "off", reference: null, text: null }, brand, churchSpeaker }} playing label={`${CAPTION_STYLES[id].label} with your branding`} />
+            <LazyStylePlayer preview={p} look={{ style: id, showTitle: null, placement, logo, scripture: { display: "off", reference: null, text: null }, brand, churchSpeaker }} playing label={`${CAPTION_STYLES[id].label} with your branding`} />
           </span>
           <span className="mt-1.5 block text-sm font-medium text-pretty">{CAPTION_STYLES[id].label}</span>
           {id === churchStyle && <span className="text-xs text-faint">Church default</span>}

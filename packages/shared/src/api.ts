@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AiFeature, BRANDING_RULES, BrandFontId, CaptionPlacement, CaptionStyleId, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, ScriptureDisplay, SermonStatus, StepStatus, YouTubeConnectProblem, YouTubeVisibility } from "./domain.ts";
+import { AiFeature, BRANDING_RULES, BrandFontId, CaptionPlacement, CaptionStyleId, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, LogoPosition, LogoSize, OrderConfidence, RECORDING_PARTS, ScriptureDisplay, SermonStatus, StepStatus, YouTubeConnectProblem, YouTubeVisibility } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -288,6 +288,11 @@ export const ClipLook = z.object({
    * made before placement existed: they follow the church's (else centred) until their look is saved.
    */
   placement: CaptionPlacement.nullable(),
+  /**
+   * The logo's position and size (Branding's, copied at Make clips). Null only on clips made before these existed:
+   * they follow the church's until their look is saved, which copies the church's onto them.
+   */
+  logo: z.object({ position: LogoPosition.nullable(), size: LogoSize.nullable() }),
   scripture: ClipScripture,
   /** The shorter overlay title, used only when the title can't fit on 2 lines. Null when there is none yet. */
   shortTitle: z.string().nullable(),
@@ -384,6 +389,9 @@ export const ChurchBranding = z.object({
   captionShowTitle: z.boolean().nullable(),
   /** Where new clips put captions and title; Make clips copies it onto each (null: none picked, so centred). */
   captionPlacement: CaptionPlacement.nullable(),
+  /** Where the logo sits and how big on new clips; Make clips copies both onto each (null: top left, small). */
+  logoPosition: LogoPosition.nullable(),
+  logoSize: LogoSize.nullable(),
   /** The church's latest finished clip, to preview styles on; null before any clip is made. */
   previewClipId: z.string().uuid().nullable(),
 });
@@ -414,6 +422,9 @@ export const SaveBrandingInput = z.object({
   logoOn: z.boolean(),
   /** The church's caption placement, copied onto clips made from now on (clips already made keep theirs). Left out: unchanged. */
   captionPlacement: CaptionPlacement.optional(),
+  /** The logo's position and size, copied onto clips made from now on, like placement. Left out: unchanged. */
+  logoPosition: LogoPosition.optional(),
+  logoSize: LogoSize.optional(),
   speakerName: z
     .string()
     .trim()
