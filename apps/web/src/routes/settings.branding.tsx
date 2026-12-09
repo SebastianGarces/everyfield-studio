@@ -58,7 +58,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
     await queryClient.invalidateQueries({ queryKey: ["studio", "caption-preview"] });
   };
   const upload = useMutation({
-    mutationFn: (f: File) => uploadLogo(saved.churchId, f),
+    mutationFn: (f: File) => uploadLogo(saved.churchId, f, typeof logo.change === "object" ? logo.change.upload : undefined),
     onSuccess: (u) => {
       setLogo({ url: u.logoUrl, change: { upload: u.upload } });
       setLogoOn(true);

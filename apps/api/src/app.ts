@@ -16,7 +16,7 @@ import { aiUsageRoute } from "./routes/ai-usage.ts";
 import { deleteChurch, deleteSermon, getChurch } from "./routes/delete.ts";
 import { audioDownload } from "./routes/downloads.ts";
 import { sharePackDownload } from "./routes/share-pack.ts";
-import { captionPreview, getBranding, plainClip, saveBranding, saveClipLook, saveSpeaker, uploadLogo } from "./routes/caption-style.ts";
+import { captionPreview, getBranding, plainClip, saveBranding, saveClipLook, uploadLogo } from "./routes/caption-style.ts";
 import { joinUploads, orderUploads, putUpload } from "./routes/uploads.ts";
 
 export interface AppDeps {
@@ -110,7 +110,6 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 4 && parts[3] === "thumbnail" && m === "PUT") return uploadThumbnail(deps, id, req);
       if (parts.length === 4 && parts[3] === "thumbnail" && m === "DELETE") return removeThumbnail(deps, id);
       if (parts.length === 4 && parts[3] === "podcast" && m === "POST") return publishPodcast(deps.db, id, req);
-      if (parts.length === 4 && parts[3] === "speaker" && m === "PUT") return saveSpeaker(deps.db, id, req);
     }
 
     if (parts[0] === "api" && parts[1] === "clips" && parts[2] && UUID_RE.test(parts[2])) {

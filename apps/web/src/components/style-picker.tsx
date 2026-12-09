@@ -2,7 +2,7 @@ import { CAPTION_STYLES } from "@studio/captions";
 import { BRANDING_RULES, CAPTION_STYLE_IDS, isClipOnlyStyle, type CaptionPreview, type CaptionStyleId, type ClipSummary, type ScriptureDisplay, type SermonDetail } from "@studio/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { captionPreviewQuery, saveClipLook, saveSpeaker } from "../lib/api";
+import { captionPreviewQuery, saveClipLook } from "../lib/api";
 import type { PreviewLook } from "./caption-player";
 import { ErrorNote, useRefresh } from "./publishing";
 import { LazyStylePlayer } from "./style-player";
@@ -56,16 +56,16 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
   const clipOnly = isClipOnlyStyle(style);
 
   const save = useMutation({
-    mutationFn: async (scope: "clip" | "church") => {
-      if ((speaker.trim() || null) !== (preview.sermonSpeaker ?? null)) await saveSpeaker(sermon.id, speaker.trim() || null);
-      return saveClipLook(clip.id, {
+    // The speaker goes in the same request, so a stale-tab 409 on the look leaves it unchanged too.
+    mutationFn: (scope: "clip" | "church") =>
+      saveClipLook(clip.id, {
         captionRevision: clip.captionRevision,
         scope,
         style,
         showTitle,
         scripture: { display, reference: reference.trim() || null, text: verse.trim() || null },
-      });
-    },
+        ...((speaker.trim() || null) !== (preview.sermonSpeaker ?? null) ? { sermonSpeaker: speaker.trim() || null } : {}),
+      }),
     onSuccess: () => onSaved(),
     onSettled: async () => {
       // The speaker is the sermon's: every clip's preview of this sermon picks it up.

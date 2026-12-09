@@ -7,9 +7,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { churches, churchSettings, clips, processingJobs, sermons } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
-import type { CaptionPreview, ChurchBranding, ClipSummary, LogoUpload, SermonDetail } from "@studio/shared";
-import { eq } from "drizzle-orm";
-import { mkdtemp, rm } from "node:fs/promises";
+import { BRANDING_RULES, type CaptionPreview, type ChurchBranding, type ClipSummary, type LogoUpload, type SermonDetail } from "@studio/shared";
+import { eq, sql } from "drizzle-orm";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
@@ -141,6 +141,10 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       showTitle: o.showTitle ?? null,
       scripture: o.scripture ?? { display: "off", reference: null, text: null },
     });
+  /** The picker's Save with the clip's look unchanged and a new sermon speaker (what the speaker field sends). */
+  const saveSpeaker = (c: ClipSummary, speaker: string | null, captionRevision = c.captionRevision) =>
+    send("PUT", `/api/clips/${c.id}/look`, { captionRevision, scope: "clip", style: c.look.style, showTitle: c.look.showTitle, scripture: c.look.scripture, sermonSpeaker: speaker });
+  const speakerOverride = async (sermonId: string) => (await db.select({ s: sermons.speakerOverride }).from(sermons).where(eq(sermons.id, sermonId)))[0]!.s;
 
   test(
     "AC:church-default AC:clip-only-style Set as church default changes only new clips (and this one); Use for this clip only leaves the church default",
@@ -237,11 +241,21 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       // Logo: PNG only, validated, scaled down, stored under the church. Staged until Save (criterion 5).
       const png = join(mediaDir, "logo.png");
       await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=white@0.0:s=1200x400,format=rgba,drawbox=x=100:y=100:w=1000:h=200:color=white:t=fill", "-frames:v", "1", png]);
-      const put = (body: BodyInit, type: string) => call(`/api/churches/${ch.id}/branding/logo`, { method: "PUT", headers: { "content-type": type }, body });
+      const put = (body: BodyInit, type: string, query = "") => call(`/api/churches/${ch.id}/branding/logo${query}`, { method: "PUT", headers: { "content-type": type }, body });
       expect((await put("not a png", "image/jpeg")).status).toBe(415);
       expect((await put("not a png", "image/png")).status).toBe(422);
+      // Capped by pixels as well as bytes: a tiny file that decodes to a huge image is refused before ffmpeg reads it.
+      const huge = join(mediaDir, "huge.png");
+      await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=black:s=4001x16", "-frames:v", "1", huge]);
+      expect((await Bun.file(huge).arrayBuffer()).byteLength).toBeLessThan(BRANDING_RULES.logoMaxBytes);
+      const tooWide = await put(Bun.file(huge), "image/png");
+      expect(tooWide.status).toBe(413);
+      expect(((await tooWide.json()) as { error: string }).error).toMatch(/4001 × 16 pixels/);
       const replaced = (await (await put(Bun.file(png), "image/png")).json()) as LogoUpload;
-      const up = await put(Bun.file(png), "image/png");
+      // A second tab's staged upload: another tab's Save must not wipe it.
+      const otherTab = (await (await put(Bun.file(png), "image/png")).json()) as LogoUpload;
+      // Replaced on this page before Save: the page names its earlier upload, which goes.
+      const up = await put(Bun.file(png), "image/png", `?replaces=${replaced.upload}`);
       expect(up.status).toBe(200);
       const staged = (await up.json()) as LogoUpload;
       expect(staged.logoUrl).toMatch(new RegExp(`^/media/churches/${ch.id}/brand/pending-[0-9a-f-]+\\.png$`));
@@ -261,7 +275,14 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       expect(withLogo.logoUrl).toMatch(new RegExp(`^/media/churches/${ch.id}/brand/logo-[0-9a-f-]+\\.png$`));
       expect((await call(staged.logoUrl)).status).toBe(404);
       expect((await call(replaced.logoUrl)).status).toBe(404);
-      const served = await call(withLogo.logoUrl!);
+      expect((await call(otherTab.logoUrl)).status).toBe(200);
+      // The other tab can still save its logo.
+      const second = await send("PUT", `/api/churches/${ch.id}/branding`, { ...brandingNow, logo: { upload: otherTab.upload }, logoOn: true });
+      expect(second.status).toBe(200);
+      const fromOtherTab = (await second.json()) as ChurchBranding;
+      expect(fromOtherTab.logoUrl).not.toBe(withLogo.logoUrl);
+      expect((await call(withLogo.logoUrl!)).status).toBe(404);
+      const served = await call(fromOtherTab.logoUrl!);
       expect(served.status).toBe(200);
       const stored = join(mediaDir, "logo-check.png");
       await Bun.write(stored, await served.arrayBuffer());
@@ -271,15 +292,22 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       // The sermon's own speaker overrides the church's, without touching its preacher (the podcast and YouTube copy).
       await db.update(sermons).set({ preacher: "Rev. Sam Doe" }).where(eq(sermons.id, sermonId));
       const preacher = async () => (await db.select({ p: sermons.preacher }).from(sermons).where(eq(sermons.id, sermonId)))[0]!.p;
-      expect(await (await send("PUT", `/api/sermons/${sermonId}/speaker`, { speaker: "Pastor Ana" })).json()).toEqual({ speaker: "Pastor Ana" });
+      // A stale tab's Save gets a 409 and changes nothing, the speaker included (it saves in the look's transaction).
+      expect((await saveSpeaker(made[0]!, "Pastor Ana", made[0]!.captionRevision + 1)).status).toBe(409);
+      expect(await speakerOverride(sermonId)).toBeNull();
+      const named = await saveSpeaker(made[0]!, "  Pastor Ana  ");
+      expect(named.status).toBe(200);
+      expect(await speakerOverride(sermonId)).toBe("Pastor Ana");
+      expect(await reelJobs(made[0]!.id)).toBe(1);
       expect(await preacher()).toBe("Rev. Sam Doe");
       const pv = (await (await call(`/api/clips/${made[0]!.id}/caption-preview`)).json()) as CaptionPreview;
       expect(pv).toMatchObject({ sermonSpeaker: "Pastor Ana", churchSpeaker: "Pastor Ben", title: made[0]!.title });
-      expect(pv.branding.logoUrl).toBe(withLogo.logoUrl);
+      expect(pv.branding.logoUrl).toBe(fromOtherTab.logoUrl);
       expect(pv.lines.length).toBeGreaterThan(0);
       expect(pv.fps).toBe(10);
       // Cleared: the church's name is used again, and the preacher still stays.
-      expect(await (await send("PUT", `/api/sermons/${sermonId}/speaker`, { speaker: "  " })).json()).toEqual({ speaker: null });
+      expect((await saveSpeaker(made[0]!, "  ")).status).toBe(200);
+      expect(await speakerOverride(sermonId)).toBeNull();
       expect(await preacher()).toBe("Rev. Sam Doe");
       const cleared = (await (await call(`/api/clips/${made[0]!.id}/caption-preview`)).json()) as CaptionPreview;
       expect({ sermon: cleared.sermonSpeaker, church: cleared.churchSpeaker }).toEqual({ sermon: null, church: "Pastor Ben" });
@@ -297,7 +325,23 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       // Logo removed on Save: nothing stays on disk.
       const removed = (await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...brandingNow, logo: "remove", logoOn: true })).json()) as ChurchBranding;
       expect(removed).toMatchObject({ logoUrl: null, logoOn: false });
-      expect((await call(withLogo.logoUrl!)).status).toBe(404);
+      expect((await call(fromOtherTab.logoUrl!)).status).toBe(404);
+
+      // A Save whose database write fails leaves no logo file behind, and the upload stays staged for a retry.
+      const retry = (await (await put(Bun.file(png), "image/png")).json()) as LogoUpload;
+      await db.execute(sql`CREATE FUNCTION fail_branding() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'branding write failed'; END $$`);
+      await db.execute(sql`CREATE TRIGGER fail_branding BEFORE UPDATE ON church_settings FOR EACH ROW WHEN (NEW.speaker_name = 'FAIL') EXECUTE FUNCTION fail_branding()`);
+      try {
+        const failed = await send("PUT", `/api/churches/${ch.id}/branding`, { ...brandingNow, speakerName: "FAIL", logo: { upload: retry.upload }, logoOn: true });
+        expect(failed.status).toBe(500);
+      } finally {
+        await db.execute(sql`DROP TRIGGER fail_branding ON church_settings`);
+        await db.execute(sql`DROP FUNCTION fail_branding()`);
+      }
+      const brandFiles = await readdir(join(mediaDir, "churches", ch.id, "brand"));
+      expect(brandFiles.filter((f) => f.startsWith("logo-"))).toEqual([]);
+      expect((await call(retry.logoUrl)).status).toBe(200);
+      expect((await send("PUT", `/api/churches/${ch.id}/branding`, { ...brandingNow, logo: { upload: retry.upload }, logoOn: true })).status).toBe(200);
     },
     120_000,
   );
