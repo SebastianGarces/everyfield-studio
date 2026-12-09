@@ -1,0 +1,134 @@
+/**
+ * The Remotion branch of reel-render, end to end through the real handler: a short synthetic clip (ffmpeg lavfi), a
+ * throwaway database, STUDIO_CAPTION_RENDERER=remotion. Checks the wiring the unit tests cannot: the props reach the
+ * layer, the layer has one frame per clip frame, words appear on their frame in the encoded reel, sound stays in sync,
+ * and a clip with nothing to draw skips the layer. Skips when Postgres or ffmpeg is missing; STUDIO_REQUIRE_DB=1
+ * makes a missing database fail.
+ */
+import { afterAll, describe, expect, test } from "bun:test";
+import { churches, churchSettings, clips, processingJobs, sermons } from "@studio/db";
+import { createTestDatabase } from "@studio/db/testing";
+import { REGIONS } from "@studio/captions";
+import { eq } from "drizzle-orm";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setCaptionPropsSource } from "../src/clips/remotion-captions.ts";
+import { reelRender } from "../src/jobs/handlers/reel-render.ts";
+import { probe, run } from "../src/media/ffmpeg.ts";
+import { createLocalStorage, sermonKey } from "../src/media/storage.ts";
+
+const tdb = await createTestDatabase();
+const hasFfmpeg = Bun.which("ffmpeg") !== null && Bun.which("ffprobe") !== null;
+const mediaDir = await mkdtemp(join(tmpdir(), "studio-reel-remotion-"));
+const saved = { renderer: process.env.STUDIO_CAPTION_RENDERER, style: process.env.STUDIO_CAPTION_STYLE };
+afterAll(async () => {
+  process.env.STUDIO_CAPTION_RENDERER = saved.renderer;
+  process.env.STUDIO_CAPTION_STYLE = saved.style;
+  setCaptionPropsSource(async () => ({}));
+  await tdb?.drop();
+  await rm(mediaDir, { recursive: true, force: true });
+});
+
+const FPS = 30000 / 1001;
+const frameOf = (s: number) => Math.round(s * FPS);
+
+/** Mean absolute difference of the caption region between two frames of an mp4 (0..255). */
+async function captionDiff(path: string, a: number, b: number): Promise<number> {
+  const r = REGIONS.captions;
+  const crop = `crop=${r.right - r.left}:${r.bottom - r.top}:${r.left}:${r.top}`;
+  const buf = await new Response(
+    Bun.spawn(["ffmpeg", "-v", "error", "-i", path, "-vf", `select='eq(n\\,${a})+eq(n\\,${b})',${crop},format=gray`, "-fps_mode", "vfr", "-f", "rawvideo", "-"], { stdout: "pipe" }).stdout,
+  ).bytes();
+  const n = buf.length / 2;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += Math.abs(buf[i]! - buf[n + i]!);
+  return sum / n;
+}
+
+describe.skipIf(!tdb || !hasFfmpeg)("reel-render with the Remotion caption renderer", () => {
+  const db = tdb!.db;
+  const storage = createLocalStorage(join(mediaDir, "media"), "http://studio.test/media");
+
+  async function renderClip(captions: { text: string; startSeconds: number; endSeconds: number; words: number[] }[], title: string) {
+    const [church] = await db.insert(churches).values({ name: "Test Church", slug: `t-${crypto.randomUUID()}` }).returning();
+    await db.insert(churchSettings).values({ churchId: church!.id });
+    const [s] = await db.insert(sermons).values({ churchId: church!.id, title: "Test sermon", preacher: "Pastor Example" }).returning();
+    const masterKey = sermonKey(church!.id, s!.id, "master-r1.mp4");
+    // A 32 s 640x360 test pattern (small, so ffmpeg is quick; reels must be 30 s or more) with a tone, at the NTSC rate sermons usually come in.
+    await run("ffmpeg", [
+      "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30000/1001",
+      "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+      "-t", "32", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", await storage.prepareWrite(masterKey),
+    ]);
+    await db.update(sermons).set({ status: "ready", editRevision: 1, masterStorageKey: masterKey }).where(eq(sermons.id, s!.id));
+    const [c] = await db
+      .insert(clips)
+      .values({ sermonId: s!.id, title, startSeconds: 0.5, endSeconds: 31, editRevision: 1, captions, framing: "crop", cropX: 219 })
+      .returning();
+    const [job] = await db.insert(processingJobs).values({ kind: "reel_render", sermonId: s!.id, clipId: c!.id, payload: { captionRevision: 0 }, idempotencyKey: `t-${c!.id}` }).returning();
+    const steps: string[] = [];
+    const result = await reelRender.run(job!, {
+      db,
+      storage,
+      log: () => {},
+      youtube: null,
+      transcriber: null as never,
+      aligner: null as never,
+      ai: null as never,
+      step: async (_k, _s, detail) => {
+        if (detail) steps.push(detail);
+      },
+      signal: new AbortController().signal,
+    });
+    return { path: storage.pathFor((result as { key: string }).key), steps };
+  }
+
+  test(
+    "AC:caption-timing the layer is drawn and overlaid: each word appears on its frame, one layer frame per clip frame, sound in sync",
+    async () => {
+      process.env.STUDIO_CAPTION_RENDERER = "remotion";
+      process.env.STUDIO_CAPTION_STYLE = "Bold";
+      setCaptionPropsSource(async () => ({ brand: { colors: ["#e63946"] } }));
+      const words = [0.5, 0.9, 1.4, 2.2, 2.9];
+      const { path, steps } = await renderClip([{ text: "GRACE IS A FREE GIFT", startSeconds: 0.5, endSeconds: 3.6, words }], "A Test Title");
+      expect(steps).toContain("captions");
+      const p = await probe(path);
+      expect(p.video?.width).toBe(1080);
+      expect(p.video?.height).toBe(1920);
+      const frames = Number(
+        Bun.spawnSync(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", path]).stdout.toString().trim(),
+      );
+      expect(Math.abs(frames - frameOf(30.5))).toBeLessThanOrEqual(1);
+      // Each word start changes the caption region on its frame, and the frame before it is unchanged from the one
+      // before that (the background test pattern moves, so compare against its own motion).
+      for (const w of words) {
+        const f = frameOf(w);
+        const on = await captionDiff(path, f - 1, f);
+        const before = await captionDiff(path, f - 2, f - 1);
+        expect({ w, changedOnItsFrame: on > before + 1 }).toEqual({ w, changedOnItsFrame: true });
+      }
+      const streams = JSON.parse(
+        Bun.spawnSync(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time,duration", "-of", "json", path]).stdout.toString(),
+      ).streams as { codec_type: string; start_time: string; duration: string }[];
+      const v = streams.find((x) => x.codec_type === "video")!;
+      const a = streams.find((x) => x.codec_type === "audio")!;
+      expect(Math.abs(Number(v.start_time) - Number(a.start_time))).toBeLessThan(0.03);
+      expect(Math.abs(Number(v.duration) - Number(a.duration))).toBeLessThan(0.1);
+    },
+    300_000,
+  );
+
+  test(
+    "a clip with nothing to draw (no captions, title off in the default look) skips the layer",
+    async () => {
+      process.env.STUDIO_CAPTION_RENDERER = "remotion";
+      process.env.STUDIO_CAPTION_STYLE = "";
+      setCaptionPropsSource(async () => ({}));
+      const { path, steps } = await renderClip([], "A Title The Default Look Hides");
+      expect(steps).not.toContain("captions");
+      expect((await probe(path)).video?.height).toBe(1920);
+    },
+    300_000,
+  );
+});

@@ -3,8 +3,10 @@
  *  1. The title wraps to at most 2 lines and is never cut with "…".
  *  2. Try the style's sizes, largest first; then keep shrinking, down to `FLOOR_RATIO` of the style's smallest size.
  *  3. Still too long: do the same with `shortTitle` (supplied by the editor, or later an AI suggestion).
- *  4. Neither fits: the shorter of the two, at the floor size, on as many lines as it needs (3 or more). Nothing is
- *     cut and nothing overflows the width; `fit` says "overflow" so the caller can warn.
+ *  4. Neither fits: the shorter of the two keeps shrinking, down to `CLAMP_RATIO` of the smallest size, until it fits
+ *     on 2 lines (`fit` "shrunk").
+ *  5. Still too long: the first 2 lines at that smallest size, ending on a whole word, with no "…" (`fit` "clamped",
+ *     so the caller can warn). A title never takes 3 or more lines; the full title stays in the post text.
  *
  * Measuring is injected so this runs in Bun tests with a fake metric and in Remotion with real font metrics.
  */
@@ -25,17 +27,20 @@ export interface TitleFit {
   fontSize: number;
   lines: string[];
   /** Which text was used, and whether it fit within `maxLines`. */
-  fit: "title" | "shortTitle" | "overflow";
+  fit: "title" | "shortTitle" | "shrunk" | "clamped";
   text: string;
 }
 
 /** How far below the style's smallest size a title may shrink before falling back to the short title. */
 export const FLOOR_RATIO = 0.7;
 
-/** The style's sizes, then about 6% steps down to the floor. */
-export function sizeLadder(sizes: number[]): number[] {
+/** The last resort before clamping: this share of the style's smallest size. */
+export const CLAMP_RATIO = 0.5;
+
+/** The style's sizes, then about 6% steps down to the floor (`ratio` of the smallest size). */
+export function sizeLadder(sizes: number[], ratio = FLOOR_RATIO): number[] {
   const min = sizes.at(-1)!;
-  const floor = Math.round(min * FLOOR_RATIO);
+  const floor = Math.round(min * ratio);
   const out = [...sizes];
   let s = min;
   while (s > floor) {
@@ -74,9 +79,9 @@ function balance(lines: string[], fontSize: number, maxWidth: number, measure: M
   return best;
 }
 
-function tryFit(text: string, o: TitleFitOptions, measure: Measure): { fontSize: number; lines: string[] } | null {
+function tryFit(text: string, o: TitleFitOptions, measure: Measure, ratio = FLOOR_RATIO): { fontSize: number; lines: string[] } | null {
   const maxLines = o.maxLines ?? 2;
-  for (const fontSize of sizeLadder(o.sizes)) {
+  for (const fontSize of sizeLadder(o.sizes, ratio)) {
     const lines = wrap(text, fontSize, o.maxWidth, measure);
     if (lines.length <= maxLines && lines.every((l) => measure(l, fontSize) <= o.maxWidth)) {
       return { fontSize, lines: o.balance ? balance(lines, fontSize, o.maxWidth, measure) : lines };
@@ -94,11 +99,14 @@ export function fitTitle(title: string, shortTitle: string | undefined, o: Title
     const b = tryFit(short, o, measure);
     if (b) return { ...b, fit: "shortTitle", text: short };
   }
-  // Neither fits on maxLines: never ellipsize. The shorter text at the floor size, on as many lines as it takes.
+  // Neither fits: the shorter text keeps shrinking, then is clamped to maxLines. Never "…", never more lines.
   const text = short && measure(short, 1) < measure(t, 1) ? short : t;
-  const fontSize = sizeLadder(o.sizes).at(-1)!;
-  // A single word wider than the box would overflow: shrink just enough for the widest word.
+  const c = tryFit(text, o, measure, CLAMP_RATIO);
+  if (c) return { ...c, fit: "shrunk", text };
+  const fontSize = sizeLadder(o.sizes, CLAMP_RATIO).at(-1)!;
+  // A single word wider than the box: shrink just enough for the widest word.
   const widest = Math.max(...text.split(/\s+/).map((w) => measure(w, fontSize)));
   const size = widest > o.maxWidth ? Math.floor((fontSize * o.maxWidth) / widest) : fontSize;
-  return { fontSize: size, lines: wrap(text, size, o.maxWidth, measure), fit: "overflow", text };
+  const lines = wrap(text, size, o.maxWidth, measure).slice(0, o.maxLines ?? 2);
+  return { fontSize: size, lines, fit: "clamped", text };
 }

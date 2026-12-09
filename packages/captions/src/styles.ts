@@ -1,5 +1,5 @@
 import type { CaptionReveal } from "./timing.ts";
-import type { CaptionStyleId } from "./types.ts";
+import type { CaptionStyleId, CaptionStyleProps } from "./types.ts";
 
 /**
  * Per-style facts the API and tests need without React. The drawing lives in src/remotion/styles/<Id>.tsx.
@@ -31,6 +31,20 @@ export const CAPTION_STYLES: Record<CaptionStyleId, CaptionStyleInfo> = {
 export function titleShown(id: CaptionStyleId, p: { title?: string; showTitle?: boolean }): boolean {
   if (!p.title?.trim()) return false;
   return p.showTitle ?? CAPTION_STYLES[id].titleByDefault;
+}
+
+/**
+ * Whether a style would draw anything at all: caption lines, a shown title, scripture, a logo, or On air's lower
+ * third. When not, the renderer skips the layer (the cut needs no overlay).
+ */
+export function drawsAnything(id: CaptionStyleId, p: CaptionStyleProps): boolean {
+  return (
+    p.lines.some((l) => l.text.trim()) ||
+    titleShown(id, p) ||
+    Boolean(p.scripture?.reference.trim()) ||
+    Boolean(p.brand?.logo?.trim()) ||
+    (id === "OnAir" && Boolean(p.speaker?.trim() || p.brand?.name?.trim()))
+  );
 }
 
 /**

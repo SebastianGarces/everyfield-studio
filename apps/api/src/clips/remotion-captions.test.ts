@@ -100,21 +100,45 @@ describe("safe zone, measured on rendered frames", () => {
           for (const display of ["card", "tag"] as const) {
             const inputProps = worstCase(display, logo) as unknown as Record<string, unknown>;
             const composition = await selectComposition({ serveUrl, id, inputProps });
-            // Frame 120 (4 s): lower third, scripture and a caption line are all up.
-            const out = join(dir, `${id}-${display}.png`);
-            await renderStill({ serveUrl, composition, inputProps, frame: 120, output: out, imageFormat: "png" });
-            const b = await inkBox(out);
-            // Not vacuous: something is drawn at the top (title/logo) and in the caption region.
-            expect(b.top).toBeLessThan(REGIONS.title.top + 40);
-            expect(b.bottom).toBeGreaterThan(REGIONS.captions.top);
-            expect({ id, display, inside: b.left >= SAFE_ZONE.left && b.top >= SAFE_ZONE.top && b.right <= SAFE_ZONE.right && b.bottom <= SAFE_ZONE.bottom, b }).toEqual({ id, display, inside: true, b });
+            // Entrances (frames 1, 3, 8, 20), everything up (120: lower third, scripture, a caption line), the
+            // lower third leaving (200) and scripture leaving (230).
+            for (const frame of [1, 3, 8, 20, 120, 200, 230]) {
+              const out = join(dir, `${id}-${display}-${frame}.png`);
+              await renderStill({ serveUrl, composition, inputProps, frame, output: out, imageFormat: "png" });
+              const b = await inkBox(out);
+              if (frame === 120) {
+                // Not vacuous: something is drawn at the top (title/logo) and in the caption region.
+                expect(b.top).toBeLessThan(REGIONS.title.top + 40);
+                expect(b.bottom).toBeGreaterThan(REGIONS.captions.top);
+              }
+              expect({ id, display, frame, inside: b.left >= SAFE_ZONE.left && b.top >= SAFE_ZONE.top && b.right <= SAFE_ZONE.right && b.bottom <= SAFE_ZONE.bottom, b }).toEqual({ id, display, frame, inside: true, b });
+            }
           }
+        }
+        // A very long title (no short title) with a logo and a scripture card: the top block stays inside its region.
+        for (const id of CAPTION_STYLE_IDS) {
+          const inputProps = {
+            ...worstCase("card", logo),
+            title: Array.from({ length: 4 }, () => LONG).join(" "),
+            speaker: undefined,
+            brand: { colors: ["#e0457b"], logo },
+            lines: [],
+          } as unknown as Record<string, unknown>;
+          const composition = await selectComposition({ serveUrl, id, inputProps });
+          const out = join(dir, `${id}-longtitle.png`);
+          await renderStill({ serveUrl, composition, inputProps, frame: 120, output: out, imageFormat: "png" });
+          // Solid ink only: panels and text are opaque; soft shadows (at most 35% alpha) may spill a few px, and
+          // stay inside the safe zone (checked above).
+          const b = await inkBox(out, 128);
+          const r = REGIONS.title;
+          expect(b.bottom).toBeGreaterThan(REGIONS.logo.bottom); // the title and card are drawn, not just the logo
+          expect({ id, inside: b.left >= r.left && b.top >= r.top && b.right <= r.right && b.bottom <= r.bottom, b }).toEqual({ id, inside: true, b });
         }
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
     },
-    300_000,
+    900_000,
   );
 });
 

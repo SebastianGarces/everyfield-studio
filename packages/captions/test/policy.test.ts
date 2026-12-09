@@ -4,8 +4,12 @@ import {
   CAPTION_STYLE_IDS,
   contrastRatio,
   fitTitle,
+  CLAMP_RATIO,
+  distanceFromWhite,
   fixOutlinedText,
   fixPanel,
+  fixSpokenText,
+  MIN_WHITE_DISTANCE,
   FLOOR_RATIO,
   inside,
   layoutCaption,
@@ -50,13 +54,33 @@ describe("title policy", () => {
     expect(fit.fontSize).toBe(60);
   });
 
-  test("neither fits: the whole shorter text at the floor size on more lines, never cut, never wider than the box", () => {
-    const title = "When the greatest problem of all humanity was never ignorance but always the human heart and its sin";
+  test("neither fits at the floor: the shorter text keeps shrinking to fit 2 lines, never cut", () => {
+    const title = "When the greatest problem of all humanity was never ignorance but always the heart";
     const fit = fitTitle(title, undefined, o, measure);
-    expect(fit.fit).toBe("overflow");
+    expect(fit.fit).toBe("shrunk");
+    expect(fit.lines).toHaveLength(2);
     expect(fit.lines.join(" ")).toBe(title);
-    expect(fit.lines.length).toBeGreaterThan(2);
+    expect(fit.fontSize).toBeGreaterThanOrEqual(Math.round(48 * CLAMP_RATIO));
     for (const l of fit.lines) expect(measure(l, fit.fontSize)).toBeLessThanOrEqual(o.maxWidth);
+  });
+
+  test("AC:title-two-lines a very long title is clamped to 2 lines at the smallest size: never 3+ lines, never …, whole words", () => {
+    const title = Array.from({ length: 12 }, () => "When the greatest problem of all humanity was never ignorance").join(" ");
+    for (const short of [undefined, `${title} again`]) {
+      const fit = fitTitle(title, short, o, measure);
+      expect(fit.fit).toBe("clamped");
+      expect(fit.lines).toHaveLength(2);
+      expect(fit.fontSize).toBe(Math.round(48 * CLAMP_RATIO));
+      expect(fit.lines.join(" ")).not.toContain("…");
+      expect(title.startsWith(fit.lines.join(" "))).toBe(true);
+      expect(title[fit.lines.join(" ").length]).toBe(" ");
+      for (const l of fit.lines) expect(measure(l, fit.fontSize)).toBeLessThanOrEqual(o.maxWidth);
+    }
+    // Every style's fitter has maxLines 2 or less: no path gives 3+ lines.
+    for (const words of [1, 5, 20, 80, 400]) {
+      const t = Array.from({ length: words }, (_, i) => `word${i}`).join(" ");
+      expect(fitTitle(t, undefined, o, measure).lines.length).toBeLessThanOrEqual(2);
+    }
   });
 
   test("the top title toggle: style defaults from the spec, the banner turns off for plain Karaoke, no title draws nothing", () => {
@@ -110,6 +134,38 @@ describe("brand colours and the contrast fix", () => {
     const mid = fixPanel("#e0457b"); // a pink where neither white nor near-black reach 4.5:1
     if (mid.changed) expect(contrastRatio("#ffffff", mid.background)).toBeGreaterThanOrEqual(MIN_CONTRAST);
     expect(contrastRatio(mid.text, mid.background)).toBeGreaterThanOrEqual(MIN_CONTRAST);
+  });
+
+  test("AC:brand-contrast a near-white, grey or near-black brand colour never hides the spoken word", () => {
+    for (const c of ["#ffffff", "#f5f5f5", "#fafaf0", "#111111", "#000000"]) {
+      expect(fixSpokenText(c, "#ffd43b")).toEqual({ color: "#ffd43b", changed: true, reason: "grey" });
+    }
+    // A pale colour with a hue keeps it, deepened until it stands apart from white and still reads on black.
+    for (const c of ["#fff59d", "#ffe4ec", "#d6f5ff", "#ccffcc"]) {
+      const f = fixSpokenText(c, "#ffd43b");
+      expect(f.changed).toBe(true);
+      expect(f.reason).toBe("tooLight");
+      expect(distanceFromWhite(f.color)).toBeGreaterThanOrEqual(MIN_WHITE_DISTANCE);
+      expect(contrastRatio(f.color, "#000000")).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    }
+    // Every colour on a grid ends up readable against the outline and apart from the white words.
+    for (let r = 0; r < 256; r += 51)
+      for (let g = 0; g < 256; g += 51)
+        for (let b = 0; b < 256; b += 51) {
+          const c = `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+          const f = fixSpokenText(c, "#ffd43b").color;
+          expect(contrastRatio(f, "#000000")).toBeGreaterThanOrEqual(MIN_CONTRAST);
+          expect(distanceFromWhite(f)).toBeGreaterThanOrEqual(MIN_WHITE_DISTANCE);
+        }
+    // The default yellow and a strong red stay as they are.
+    expect(fixSpokenText("#ffd43b", "#ffd43b").changed).toBe(false);
+    expect(fixSpokenText("#e63946", "#ffd43b").changed).toBe(false);
+    // The pastor is told.
+    expect(resolveColors("CaptionsOnly", { colors: ["#ffffff"] }).spokenText).toBe("#ffd43b");
+    expect(resolveColors("CaptionsOnly", { colors: ["#ffffff"] }).notes).toContain(
+      "Your brand color is too close to white, grey or black to stand out on the spoken word, so it uses the style's yellow.",
+    );
+    expect(resolveColors("OnAir", { colors: ["#fff59d"] }).notes).toContain("We deepened your brand color on the spoken word so it stands out from the white words around it.");
   });
 
   test("AC:brand-contrast a dark brand colour on the spoken word is lightened to read against its black outline", () => {

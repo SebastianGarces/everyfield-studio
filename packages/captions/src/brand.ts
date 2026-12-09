@@ -82,6 +82,46 @@ export function fixOutlinedText(color: string): { color: string; changed: boolea
   return { color: "#ffffff", changed: true };
 }
 
+/** RGB distance from white (0..441): how far a colour stands apart from the white caption words. */
+export function distanceFromWhite(color: string): number {
+  const [r, g, b] = parseHex(color)!;
+  return Math.hypot(255 - r, 255 - g, 255 - b);
+}
+
+/**
+ * Whether a colour has a hue of its own (so it can be deepened or lightened and stay "the brand colour"), rather than
+ * being white, grey or black: some chroma (max - min channel) and HSL saturation. Pale pastels count; cream and
+ * off-whites do not.
+ */
+export function hasHue(color: string): boolean {
+  const [r, g, b] = parseHex(color)!.map((v) => v / 255) as [number, number, number];
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const sat = max === min ? 0 : (max - min) / (1 - Math.abs(2 * l - 1));
+  return (max - min) * 255 >= 16 && sat >= 0.25;
+}
+/** How far from white the spoken word must be to stand apart from the white words around it. */
+export const MIN_WHITE_DISTANCE = 120;
+
+/**
+ * The spoken word drawn as coloured text next to white words, over a black outline (Captions only, On air, Bold,
+ * Glow). It must read against the outline (MIN_CONTRAST vs black) AND stand apart from the white words
+ * (MIN_WHITE_DISTANCE). A greyish colour (near-white, grey, near-black) cannot do both and still look like a colour:
+ * it uses `fallback` (the style's default). Otherwise it is lightened or deepened, keeping its hue, until both hold.
+ */
+export function fixSpokenText(color: string, fallback: string): { color: string; changed: boolean; reason?: "tooLight" | "tooDark" | "grey" } {
+  const ok = (c: string) => contrastRatio(c, "#000000") >= MIN_CONTRAST && distanceFromWhite(c) >= MIN_WHITE_DISTANCE;
+  if (ok(color)) return { color, changed: false };
+  if (!hasHue(color)) return { color: fallback, changed: true, reason: "grey" };
+  const tooLight = distanceFromWhite(color) < MIN_WHITE_DISTANCE;
+  for (let t = 0.05; t <= 1; t += 0.05) {
+    const c = mix(color, tooLight ? "#000000" : "#ffffff", t);
+    if (ok(c)) return { color: c, changed: true, reason: tooLight ? "tooLight" : "tooDark" };
+  }
+  return { color: fallback, changed: true, reason: "grey" };
+}
+
 export interface ResolvedColors {
   /** Title banners, boxes and cards. */
   titleBox: Panel;
@@ -122,8 +162,16 @@ export function resolveColors(id: CaptionStyleId, brand?: Brand): ResolvedColors
   };
   const titleBox = panel(c1 ?? d.titleBox, "title");
   const spokenBox = panel(c1 ?? d.spoken, "spoken word");
-  const spoken = fixOutlinedText(c1 ?? d.spoken);
-  if (spoken.changed && c1 && info.spoken === "text") notes.push("We lightened your brand color on the spoken word so it stands out from its outline.");
+  const spoken = c1 ? fixSpokenText(c1, d.spoken) : { color: d.spoken, changed: false as const, reason: undefined };
+  if (spoken.changed && info.spoken === "text") {
+    notes.push(
+      spoken.reason === "grey"
+        ? "Your brand color is too close to white, grey or black to stand out on the spoken word, so it uses the style's yellow."
+        : spoken.reason === "tooLight"
+          ? "We deepened your brand color on the spoken word so it stands out from the white words around it."
+          : "We lightened your brand color on the spoken word so it stands out from its outline.",
+    );
+  }
   const nameBlock = panel(c1 ?? d.nameBlock, "speaker name");
   const scripture = panel(c1 ?? d.scripture, "scripture");
   // Accents sit on the title box: keep them readable there, else fall back to the box's text colour.
