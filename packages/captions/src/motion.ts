@@ -19,6 +19,14 @@ export const MOTION_SECONDS = 1.5;
 /** The animation window in frames at this frame rate. */
 export const motionFrames = (fps: number) => Math.ceil(MOTION_SECONDS * fps);
 
+/**
+ * Pop's word spring is cut at POP_WORD_SECONDS and lands on 1 there: by then it is within 1% of rest (about half a
+ * pixel on the largest word), and words in a sermon are usually closer than that, so the cut rarely shows. It caps how
+ * many frames a word that is held longer has to draw.
+ */
+export const POP_WORD_SECONDS = 0.5;
+export const popWordFrames = (fps: number) => Math.ceil(POP_WORD_SECONDS * fps);
+
 /** Every spring the styles use (Remotion spring configs), so motion.ts and its test see the same ones. */
 export const SPRINGS = {
   /** Lower third and scripture card/tag sliding in and out (common.tsx `inOut`). */
@@ -48,7 +56,7 @@ export function frameKeys(id: CaptionStyleId, props: CaptionLayerProps): string[
     const st = styleState(t, reveal, x);
     const since = frameState(t, x).sinceActive;
     // Pop springs each word in; Clean fades each word in over 3 frames.
-    const wordMotion = st.active == null ? 0 : id === "Pop" ? Math.min(since, motion) : id === "Clean" ? Math.min(since, 4) : 0;
+    const wordMotion = st.active == null ? 0 : id === "Pop" ? Math.min(since, popWordFrames(props.fps)) : id === "Clean" ? Math.min(since, 4) : 0;
     keys.push(moving(x) ? `m${x}` : `${st.shown.join(",")}|${st.active}|${wordMotion}`);
   }
   return keys;

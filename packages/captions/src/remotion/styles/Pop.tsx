@@ -2,7 +2,7 @@ import { measureText } from "@remotion/layout-utils";
 import type React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { boxWidth, REGIONS } from "../../layout.ts";
-import { SPRINGS } from "../../motion.ts";
+import { popWordFrames, SPRINGS } from "../../motion.ts";
 import { LowerLeft, Scrims, settledSpring, TopBlock, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
 import { fontCss, FONTS } from "../fonts.ts";
 
@@ -35,7 +35,8 @@ export const Pop: React.FC = () => {
   const f = font(FONTS.Montserrat);
   const css = fontCss(f, 900);
   const word = st.active == null ? null : timeline.words[st.active]!.text;
-  const s = settledSpring({ frame: st.frame.sinceActive, fps, config: SPRINGS.popWord });
+  const since = st.frame.sinceActive;
+  const s = since >= popWordFrames(fps) ? 1 : settledSpring({ frame: since, fps, config: SPRINGS.popWord });
   const r = REGIONS.captions;
   // Long words shrink to fit one line, with room for the tilt.
   const fontSize = word ? (POP_SIZES.find((size) => measureText({ text: word, fontFamily: css.fontFamily, fontWeight: css.fontWeight, fontSize: size, validateFontIsLoaded: true }).width <= boxWidth(r) - 60) ?? POP_SIZES.at(-1)!) : 0;

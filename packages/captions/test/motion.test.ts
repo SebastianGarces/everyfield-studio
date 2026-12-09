@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spring } from "remotion";
-import { MOTION_SECONDS, motionFrames, SPRINGS } from "../src/index.ts";
+import { MOTION_SECONDS, motionFrames, popWordFrames, SPRINGS } from "../src/index.ts";
 
 /** The first frame from which the spring stays within 1e-3 of 1 (settledSpring snaps it to 1 from there). */
 function settleFrame(config: (typeof SPRINGS)[keyof typeof SPRINGS], fps: number): number {
@@ -20,6 +20,14 @@ describe("motion windows", () => {
       expect({ name, fps, inside: settle <= motionFrames(fps) - 1, settle }).toEqual({ name, fps, inside: true, settle });
       // And with room to spare, so a slightly slower spring doesn't fall straight off the edge.
       expect(settle / fps).toBeLessThan(MOTION_SECONDS * 0.8);
+    }
+  });
+
+  test("Pop's word spring is cut where it is within 1% of rest, at every common frame rate (the look is kept)", () => {
+    for (const fps of rates) {
+      let worst = 0;
+      for (let x = popWordFrames(fps); x < fps * 3; x++) worst = Math.max(worst, Math.abs(spring({ frame: x, fps, config: SPRINGS.popWord }) - 1));
+      expect({ fps, worst: worst < 0.0115 }).toEqual({ fps, worst: true });
     }
   });
 
