@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { env } from "./env.ts";
 import { describeLocalAi } from "./ai/model.ts";
 import { describeLocalAligner } from "./clips/aligner.ts";
+import { warmCaptionBrowser } from "./clips/remotion-captions.ts";
 import { describeLocalTranscriber } from "./edit/transcriber.ts";
 import { handlers } from "./jobs/handlers/index.ts";
 import { runWorker } from "./jobs/worker.ts";
@@ -28,6 +29,7 @@ console.log(`studio worker ${workerId} polling (media: ${env.mediaDir})`);
 console.log(await describeLocalTranscriber());
 console.log(await describeLocalAligner());
 console.log(await describeLocalAi());
+warmCaptionBrowser();
 const worker = runWorker({ db, storage, handlers, workerId, youtube, signal: controller.signal });
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {

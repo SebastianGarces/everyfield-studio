@@ -5,7 +5,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { blankStripPng, CAPTION_STRIP, captionConcatList, captionFont, captionStates, renderCaptionPng } from "../../clips/captions.ts";
 import { cropWidth, type Framing, findFraming } from "../../clips/framing.ts";
-import { captionRenderer, parseRate, renderCaptionLayer } from "../../clips/remotion-captions.ts";
+import { captionRenderer, parseRate, plainCaptionError, renderCaptionLayer } from "../../clips/remotion-captions.ts";
 import { lookInputs, overlayTitle } from "../../clips/caption-look.ts";
 import { dbUsageSink, metered } from "../../ai/metered.ts";
 import { captionLook, drawsAnything, titleShown } from "@studio/captions";
@@ -71,7 +71,8 @@ export const reelRender: JobKindHandler = {
         // Remotion draws the clip's look (style, title, logo, scripture) as a transparent layer; the same ffmpeg pass
         // overlays it (SPEED.md). The church's branding is read now, so a re-render picks up a branding change.
         const { style, props } = captionLook(await lookInputs(db, storage, clip, sermon, { logo: "data", shortTitle: null }));
-        // A long title on screen gets a shorter overlay title, drawn only if the title can't fit on 2 lines.
+        // A long title on screen gets a shorter overlay title, drawn only if the title can't fit on 2 lines. The AI gets
+        // SHORT_TITLE_TIMEOUT_MS at most; past that the render goes on without it.
         if (titleShown(style, props)) {
           const backend = await ai().catch(() => null);
           const model = backend ? metered(backend, dbUsageSink(db), { sermonId: sermon.id }) : null;
@@ -82,7 +83,14 @@ export const reelRender: JobKindHandler = {
         // Nothing to draw (no captions, title, scripture or logo): no layer, the cut is overlaid with nothing.
         if (drawsAnything(style, props)) {
           await step("render", "running", "captions");
-          captions = await renderCaptionLayer({ style, props, fps: parseRate(source.fps), durationSeconds: duration, workDir, signal });
+          try {
+            captions = await renderCaptionLayer({ style, props, fps: parseRate(source.fps), durationSeconds: duration, workDir, signal });
+          } catch (err) {
+            if (signal?.aborted) throw err;
+            // The clip shows one plain line; Remotion's full error (often many lines) stays here in the log.
+            log("caption layer failed", { error: err instanceof Error ? (err.stack ?? err.message) : String(err) });
+            throw new Error(plainCaptionError(err));
+          }
         }
       } else if (lines.length) {
         const font = await captionFont().catch((err: Error) => {

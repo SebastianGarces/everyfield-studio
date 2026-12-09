@@ -138,8 +138,16 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   transparent PNG sequence and the same ffmpeg pass overlays it, so crop, fades, loudness and encode don't change.
   `STUDIO_CAPTION_RENDERER=resvg` is the kill switch back to the old captions. Fonts are bundled (SIL OFL,
   `packages/captions/public/fonts`; the web app serves the same files at `/fonts/*`) and the logo is read from local
-  media storage, so nothing is fetched at render time. The first render downloads Remotion's headless Chrome (~140
-  MB) into `node_modules`, and on Linux Chrome needs the usual shared libraries (nss, atk, cups, gbm). Remotion is
+  media storage, so nothing is fetched at render time. Pop takes about twice as long to make as the others, so it can
+  be picked for one clip but never set as the church default. A logo uploaded in Branding is staged until Save.
+  Remotion needs its headless Chrome (chrome-headless-shell, ~140 MB download, ~460 MB on disk) in
+  `apps/api/node_modules/.remotion`, the folder under the API's working directory. Fetch it once, online, before
+  restarting on a new version: `bun run --filter '@studio/api' remotion:browser`, then check that
+  `apps/api/node_modules/.remotion/chrome-headless-shell` exists. The worker also checks at start and downloads it in
+  the background if missing (logged, never fatal). If Chrome can't be downloaded or started, the render fails with one
+  plain line on the clip (the full error is in the worker log) and retries; there's no automatic fallback, so set
+  `STUDIO_CAPTION_RENDERER=resvg` and restart to get clips out with the old captions. On Linux Chrome needs the usual
+  shared libraries (nss, atk, cups, gbm). Remotion is
   free for teams of up to 3 people; past that it needs a company license. `STUDIO_REMOTION_CONCURRENCY` sets Chrome
   tabs per render. Render a real clip through the handler against a throwaway database:
   `bun apps/api/scripts/caption-proof.ts <master.mp4> <clip.json> <words.json> <out>`.

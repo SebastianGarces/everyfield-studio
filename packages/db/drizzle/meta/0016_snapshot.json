@@ -1,5 +1,5 @@
 {
-  "id": "942361e6-8990-46a4-baac-fac0f94e765b",
+  "id": "4acc2c36-16f3-4785-9f45-da8ce6473891",
   "prevId": "9370ebb9-8dcb-4ad5-88aa-f2b5c1a074eb",
   "version": "7",
   "dialect": "postgresql",
@@ -1028,6 +1028,12 @@
         },
         "preacher": {
           "name": "preacher",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "speaker_override": {
+          "name": "speaker_override",
           "type": "text",
           "primaryKey": false,
           "notNull": false

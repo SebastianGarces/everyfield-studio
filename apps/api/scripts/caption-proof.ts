@@ -33,13 +33,13 @@ await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=black:s=300x120", "-vf"
 const LONG_TITLE = "Our Greatest Problem Was Never Ignorance, It Was Always the Sin We Carry in Our Hearts Every Single Day";
 type Settings = Partial<typeof churchSettings.$inferInsert> & { logo?: boolean };
 type Look = Partial<Pick<typeof clips.$inferInsert, "showTitle" | "scriptureDisplay" | "scriptureReference" | "scriptureText" | "shortTitle" | "shortTitleFor">>;
-type Variant = { name: string; renderer: "resvg" | "remotion"; style?: CaptionStyleId | null; title?: string; preacher?: string | null; settings?: Settings; look?: Look };
+type Variant = { name: string; renderer: "resvg" | "remotion"; style?: CaptionStyleId | null; title?: string; speaker?: string | null; settings?: Settings; look?: Look };
 const BRAND: Settings = { brandColors: ["#1b2a6b", "#f2c14e"], logo: true, speakerName: "Pastor Jordan Example" };
 const scripture = (display: "tag" | "card"): Look => ({ scriptureDisplay: display, scriptureReference: "Matthew 1:21", scriptureText: "He will save his people from their sins." });
 const variants: Variant[] = [
   { name: "resvg-baseline", renderer: "resvg" },
   // A clip made before styles, church with no style picked: Captions only.
-  { name: "default-CaptionsOnly", renderer: "remotion", style: null, preacher: "Pastor Jordan Example" },
+  { name: "default-CaptionsOnly", renderer: "remotion", style: null, speaker: "Pastor Jordan Example" },
   { name: "default-CaptionsOnly-brand-logo", renderer: "remotion", style: null, settings: BRAND },
   ...(["KaraokeBanner", "Bold", "Pop", "Clean", "OnAir", "Glow"] as const).map((style) => ({ name: `${style}-brand-logo`, renderer: "remotion" as const, style, settings: BRAND, look: { showTitle: true } })),
   { name: "KaraokeBanner-plain", renderer: "remotion", style: "KaraokeBanner", look: { showTitle: false } },
@@ -47,7 +47,7 @@ const variants: Variant[] = [
   { name: "Clean-longtitle-noShortTitle", renderer: "remotion", style: "Clean", title: LONG_TITLE },
   { name: "KaraokeBanner-brand-logo-tag", renderer: "remotion", style: "KaraokeBanner", settings: { ...BRAND, brandFont: "Poppins" }, look: scripture("tag") },
   { name: "Bold-pale-contrastfix", renderer: "remotion", style: "Bold", settings: { brandColors: ["#fff59d"], logo: true }, look: { showTitle: true } },
-  { name: "OnAir-nospeaker", renderer: "remotion", style: "OnAir", preacher: null },
+  { name: "OnAir-nospeaker", renderer: "remotion", style: "OnAir", speaker: null },
   { name: "Glow-scripture-card", renderer: "remotion", style: "Glow", settings: BRAND, look: scripture("card") },
   // Today's pipeline again, so the ratio uses the load at both ends of the run.
   { name: "resvg-baseline-end", renderer: "resvg" },
@@ -68,7 +68,7 @@ try {
     const brandLogoKey = logo ? `churches/${church!.id}/brand/logo.png` : null;
     if (brandLogoKey) await copyFile(logoPng, await storage.prepareWrite(brandLogoKey));
     await db.insert(churchSettings).values({ churchId: church!.id, ...settings, brandLogoKey, brandLogoOn: Boolean(brandLogoKey) });
-    const [s] = await db.insert(sermons).values({ churchId: church!.id, title: "Proof sermon", preacher: v.preacher ?? null }).returning();
+    const [s] = await db.insert(sermons).values({ churchId: church!.id, title: "Proof sermon", speakerOverride: v.speaker ?? null }).returning();
     const masterKey = sermonKey(church!.id, s!.id, "master-r1.mp4");
     await symlink(master, await storage.prepareWrite(masterKey));
     await db.update(sermons).set({ status: "ready", editRevision: 1, masterStorageKey: masterKey }).where(eq(sermons.id, s!.id));

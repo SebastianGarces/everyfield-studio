@@ -213,6 +213,14 @@ export const CAPTION_STYLE_IDS = ["CaptionsOnly", "KaraokeBanner", "Bold", "Pop"
 export const CaptionStyleId = z.enum(CAPTION_STYLE_IDS);
 export type CaptionStyleId = z.infer<typeof CaptionStyleId>;
 
+/**
+ * Styles a pastor may pick for one clip but never as the church default, because they take much longer to make. Pop
+ * draws a new picture almost every frame and renders in about 2.3x today's time (owner and PM decision, Dec 9, 2026:
+ * opt-in only, never the default).
+ */
+export const CLIP_ONLY_STYLES: readonly CaptionStyleId[] = ["Pop"];
+export const isClipOnlyStyle = (id: CaptionStyleId) => CLIP_ONLY_STYLES.includes(id);
+
 /** The fonts Studio bundles for captions; a church may pick one (Branding). Unpicked: each style keeps its own. */
 export const BRAND_FONT_IDS = ["Montserrat", "Poppins", "Inter", "Anton", "Playfair"] as const;
 export const BrandFontId = z.enum(BRAND_FONT_IDS);

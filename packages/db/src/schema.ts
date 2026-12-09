@@ -104,7 +104,7 @@ export const churchSettings = pgTable("church_settings", {
   brandLogoOn: boolean("brand_logo_on").notNull().default(false),
   /** A font from the bundled list for every style; null keeps each style's own font. */
   brandFont: brandFont("brand_font"),
-  /** Who is speaking, on the On air lower third. A sermon's `preacher` overrides it; both empty hides the name line. */
+  /** Who is speaking, on the On air lower third. A sermon's `speakerOverride` replaces it; both empty hides the name line. */
   speakerName: text("speaker_name"),
   updatedAt: updatedAt(),
 });
@@ -118,8 +118,13 @@ export const sermons = pgTable(
       .notNull()
       .references(() => churches.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
-    /** Who preached. Also the speaker name on clips (the On air lower third), over the church's `speakerName`. */
+    /** Who preached: the podcast episode description and the YouTube and clip copy. Not the On air lower third. */
     preacher: text("preacher"),
+    /**
+     * The speaker name on this sermon's clips (the On air lower third), over the church's `speakerName`. Kept apart
+     * from `preacher`, so changing or clearing it never changes the published copy.
+     */
+    speakerOverride: text("speaker_override"),
     preachedOn: date("preached_on", { mode: "string" }),
     status: sermonStatus("status").notNull().default("uploaded"),
     /** Bumpers chosen for this sermon (null = none). */

@@ -1,5 +1,5 @@
 import { CAPTION_STYLES, resolveColors } from "@studio/captions";
-import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, type BrandFontId, type CaptionPreview, type ChurchBranding } from "@studio/shared";
+import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, type BrandFontId, type CaptionPreview, type ChurchBranding, type SaveBrandingInput } from "@studio/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
@@ -8,7 +8,7 @@ import { ErrorNote } from "../components/publishing";
 import { Switch } from "../components/style-picker";
 import { LazyStylePlayer } from "../components/style-player";
 import { Icon } from "../components/ui";
-import { brandingQuery, captionPreviewQuery, churchesQuery, removeLogo, saveBranding, uploadLogo } from "../lib/api";
+import { brandingQuery, captionPreviewQuery, churchesQuery, saveBranding, uploadLogo } from "../lib/api";
 
 export const Route = createFileRoute("/settings/branding")({
   // One church per Studio for now (no sign-in yet): the first church.
@@ -49,7 +49,8 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   const [font, setFont] = useState<BrandFontId | null>(saved.font);
   const [logoOn, setLogoOn] = useState(saved.logoOn);
   const [speaker, setSpeaker] = useState(saved.speakerName ?? "");
-  const [logo, setLogo] = useState({ url: saved.logoUrl });
+  // The logo as it will be after Save: the saved one, none, or an upload staged on the server until Save.
+  const [logo, setLogo] = useState<{ url: string | null; change: SaveBrandingInput["logo"] }>({ url: saved.logoUrl, change: "keep" });
   const file = useRef<HTMLInputElement>(null);
 
   const refresh = async (b: ChurchBranding) => {
@@ -58,24 +59,26 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   };
   const upload = useMutation({
     mutationFn: (f: File) => uploadLogo(saved.churchId, f),
-    onSuccess: async (b) => {
-      setLogo({ url: b.logoUrl });
+    onSuccess: (u) => {
+      setLogo({ url: u.logoUrl, change: { upload: u.upload } });
       setLogoOn(true);
-      await refresh(b);
     },
   });
-  const remove = useMutation({
-    mutationFn: () => removeLogo(saved.churchId),
+  const removeLogo = () => {
+    setLogo({ url: null, change: saved.logoUrl ? "remove" : "keep" });
+    setLogoOn(false);
+  };
+  const save = useMutation({
+    mutationFn: () => saveBranding(saved.churchId, { colors, font, logo: logo.change, logoOn, speakerName: speaker.trim() || null }),
     onSuccess: async (b) => {
-      setLogo({ url: null });
-      setLogoOn(false);
+      setLogo({ url: b.logoUrl, change: "keep" });
+      setLogoOn(b.logoOn);
       await refresh(b);
     },
   });
-  const save = useMutation({ mutationFn: () => saveBranding(saved.churchId, { colors, font, logoOn, speakerName: speaker.trim() || null }), onSuccess: refresh });
 
   const validColors = colors.filter((c) => /^#[0-9a-f]{6}$/i.test(c));
-  const dirty = JSON.stringify([validColors, font, logoOn, speaker.trim() || null]) !== JSON.stringify([saved.colors, saved.font, saved.logoOn, saved.speakerName]);
+  const dirty = logo.change !== "keep" || JSON.stringify([validColors, font, logoOn, speaker.trim() || null]) !== JSON.stringify([saved.colors, saved.font, saved.logoOn, saved.speakerName]);
   const notes = useMemo(() => [...new Set(CAPTION_STYLE_IDS.flatMap((id) => resolveColors(id, { colors: validColors }).notes))], [validColors.join()]);
   const brand = useMemo(() => ({ colors: validColors, font, logo: logo.url, logoOn: logoOn && Boolean(logo.url) }), [validColors.join(), font, logo.url, logoOn]);
 
@@ -97,7 +100,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
                 {upload.isPending ? "Uploading…" : logo.url ? "Replace" : "Upload PNG"}
               </button>
               {logo.url && (
-                <button type="button" className="btn-ghost px-3 py-1.5 text-sm" onClick={() => remove.mutate()} disabled={remove.isPending}>
+                <button type="button" className="btn-ghost px-3 py-1.5 text-sm" onClick={removeLogo}>
                   Remove
                 </button>
               )}
@@ -121,7 +124,12 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
               <Switch checked={logoOn} onChange={setLogoOn} testId="brand-logo-on" />
             </label>
           )}
-          <ErrorNote error={upload.error ?? remove.error} />
+          {logo.change !== "keep" && (
+            <p className="mt-2 text-xs text-faint text-pretty" data-testid="brand-logo-unsaved">
+              {logo.url ? "New logo: clips use it after you save." : "Clips keep the logo until you save."}
+            </p>
+          )}
+          <ErrorNote error={upload.error} />
         </section>
 
         <section aria-labelledby="brand-colors" className="panel p-4">

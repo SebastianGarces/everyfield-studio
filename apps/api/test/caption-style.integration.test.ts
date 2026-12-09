@@ -7,7 +7,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { churches, churchSettings, clips, processingJobs, sermons } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
-import type { CaptionPreview, ChurchBranding, ClipSummary, SermonDetail } from "@studio/shared";
+import type { CaptionPreview, ChurchBranding, ClipSummary, LogoUpload, SermonDetail } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -157,13 +157,23 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       const aNow = (await setDefault.json()) as ClipSummary;
       expect(aNow.look.style).toBe("Glow");
       expect(aNow.status).toBe("pending");
-      expect(aNow.handEdited).toBe(true);
+      // A look change isn't a hand edit: Redo clips can still replace the clip.
+      expect(aNow.handEdited).toBe(false);
+      const [aRow] = await db.select({ handEditedAt: clips.handEditedAt }).from(clips).where(eq(clips.id, a!.id));
+      expect(aRow!.handEditedAt).toBeNull();
       expect(await reelJobs(a!.id)).toBe(2);
       const branding = (await (await call(`/api/churches/${ch.id}/branding`)).json()) as ChurchBranding;
       expect({ style: branding.captionStyle, showTitle: branding.captionShowTitle }).toEqual({ style: "Glow", showTitle: true });
       // A clip already made keeps its look.
       const [bRow] = await db.select().from(clips).where(eq(clips.id, b!.id));
       expect(bRow!.captionStyle).toBe("CaptionsOnly");
+      expect(await reelJobs(b!.id)).toBe(1);
+
+      // Pop takes about twice as long to make: opt-in for one clip, never the church default.
+      const popDefault = await look(b!, { scope: "church", style: "Pop" });
+      expect(popDefault.status).toBe(422);
+      expect(((await popDefault.json()) as { error: string }).error).toMatch(/twice as long/);
+      expect((await (await call(`/api/churches/${ch.id}/branding`)).json()).captionStyle).toBe("Glow");
       expect(await reelJobs(b!.id)).toBe(1);
 
       // Use for this clip only: just this clip; the church default stays Glow.
@@ -224,17 +234,33 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       expect(saved.status).toBe(200);
       expect(await saved.json()).toMatchObject({ colors: ["#1d4ed8", "#f59e0b"], font: "Poppins", speakerName: "Pastor Ben" });
 
-      // Logo: PNG only, validated, scaled down, stored under the church, on once uploaded.
+      // Logo: PNG only, validated, scaled down, stored under the church. Staged until Save (criterion 5).
       const png = join(mediaDir, "logo.png");
       await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=white@0.0:s=1200x400,format=rgba,drawbox=x=100:y=100:w=1000:h=200:color=white:t=fill", "-frames:v", "1", png]);
       const put = (body: BodyInit, type: string) => call(`/api/churches/${ch.id}/branding/logo`, { method: "PUT", headers: { "content-type": type }, body });
       expect((await put("not a png", "image/jpeg")).status).toBe(415);
       expect((await put("not a png", "image/png")).status).toBe(422);
+      const replaced = (await (await put(Bun.file(png), "image/png")).json()) as LogoUpload;
       const up = await put(Bun.file(png), "image/png");
       expect(up.status).toBe(200);
-      const withLogo = (await up.json()) as ChurchBranding;
+      const staged = (await up.json()) as LogoUpload;
+      expect(staged.logoUrl).toMatch(new RegExp(`^/media/churches/${ch.id}/brand/pending-[0-9a-f-]+\\.png$`));
+      // Uploaded but not saved: the preview can show it, clips can't use it.
+      expect((await call(staged.logoUrl)).status).toBe(200);
+      const unsaved = (await (await call(`/api/churches/${ch.id}/branding`)).json()) as ChurchBranding;
+      expect({ logoUrl: unsaved.logoUrl, logoOn: unsaved.logoOn }).toEqual({ logoUrl: null, logoOn: false });
+      const [settingsBefore] = await db.select().from(churchSettings).where(eq(churchSettings.churchId, ch.id));
+      expect({ key: settingsBefore!.brandLogoKey, on: settingsBefore!.brandLogoOn }).toEqual({ key: null, on: false });
+      const brandingNow = { colors: ["#1d4ed8", "#f59e0b"], font: "Poppins", speakerName: "Pastor Ben" };
+      expect((await send("PUT", `/api/churches/${ch.id}/branding`, { ...brandingNow, logo: { upload: crypto.randomUUID() }, logoOn: true })).status).toBe(422);
+      // Save: the staged logo becomes the church's; the upload it replaced is removed.
+      const committed = await send("PUT", `/api/churches/${ch.id}/branding`, { ...brandingNow, logo: { upload: staged.upload }, logoOn: true });
+      expect(committed.status).toBe(200);
+      const withLogo = (await committed.json()) as ChurchBranding;
       expect(withLogo.logoOn).toBe(true);
       expect(withLogo.logoUrl).toMatch(new RegExp(`^/media/churches/${ch.id}/brand/logo-[0-9a-f-]+\\.png$`));
+      expect((await call(staged.logoUrl)).status).toBe(404);
+      expect((await call(replaced.logoUrl)).status).toBe(404);
       const served = await call(withLogo.logoUrl!);
       expect(served.status).toBe(200);
       const stored = join(mediaDir, "logo-check.png");
@@ -242,13 +268,21 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       const meta = await probe(stored);
       expect([meta.video?.width, meta.video?.height]).toEqual([600, 200]);
 
-      // The sermon's own speaker overrides the church's.
+      // The sermon's own speaker overrides the church's, without touching its preacher (the podcast and YouTube copy).
+      await db.update(sermons).set({ preacher: "Rev. Sam Doe" }).where(eq(sermons.id, sermonId));
+      const preacher = async () => (await db.select({ p: sermons.preacher }).from(sermons).where(eq(sermons.id, sermonId)))[0]!.p;
       expect(await (await send("PUT", `/api/sermons/${sermonId}/speaker`, { speaker: "Pastor Ana" })).json()).toEqual({ speaker: "Pastor Ana" });
+      expect(await preacher()).toBe("Rev. Sam Doe");
       const pv = (await (await call(`/api/clips/${made[0]!.id}/caption-preview`)).json()) as CaptionPreview;
       expect(pv).toMatchObject({ sermonSpeaker: "Pastor Ana", churchSpeaker: "Pastor Ben", title: made[0]!.title });
       expect(pv.branding.logoUrl).toBe(withLogo.logoUrl);
       expect(pv.lines.length).toBeGreaterThan(0);
       expect(pv.fps).toBe(10);
+      // Cleared: the church's name is used again, and the preacher still stays.
+      expect(await (await send("PUT", `/api/sermons/${sermonId}/speaker`, { speaker: "  " })).json()).toEqual({ speaker: null });
+      expect(await preacher()).toBe("Rev. Sam Doe");
+      const cleared = (await (await call(`/api/clips/${made[0]!.id}/caption-preview`)).json()) as CaptionPreview;
+      expect({ sermon: cleared.sermonSpeaker, church: cleared.churchSpeaker }).toEqual({ sermon: null, church: "Pastor Ben" });
 
       // The clip without captions, same framing, half size; made once.
       const plain = await call(pv.plainUrl);
@@ -260,8 +294,8 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       expect(Math.abs(p.durationSeconds - pv.durationSeconds)).toBeLessThan(0.3);
       expect((await call(pv.plainUrl, { headers: { range: "bytes=0-99" } })).status).toBe(206);
 
-      // Logo off and removed: nothing stays on disk.
-      const removed = (await (await call(`/api/churches/${ch.id}/branding/logo`, { method: "DELETE" })).json()) as ChurchBranding;
+      // Logo removed on Save: nothing stays on disk.
+      const removed = (await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...brandingNow, logo: "remove", logoOn: true })).json()) as ChurchBranding;
       expect(removed).toMatchObject({ logoUrl: null, logoOn: false });
       expect((await call(withLogo.logoUrl!)).status).toBe(404);
     },

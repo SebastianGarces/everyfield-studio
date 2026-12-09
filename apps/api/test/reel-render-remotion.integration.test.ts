@@ -15,6 +15,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AiBackend, NO_USAGE } from "../src/ai/model.ts";
+import { CAPTION_STRIP } from "../src/clips/captions.ts";
 import { reelRender } from "../src/jobs/handlers/reel-render.ts";
 import { probe, run } from "../src/media/ffmpeg.ts";
 import { createLocalStorage, sermonKey } from "../src/media/storage.ts";
@@ -35,9 +36,33 @@ afterAll(async () => {
 const FPS = 30000 / 1001;
 const frameOf = (s: number) => Math.round(s * FPS);
 
-/** Mean absolute difference of the caption region between two frames of an mp4 (0..255). */
-async function captionDiff(path: string, a: number, b: number): Promise<number> {
-  const r = REGIONS.captions;
+/**
+ * Mean redness of a region of an mp4's frame at `seconds`: red minus the larger of green and blue, per pixel, so the
+ * test pattern's yellow (which fills the logo corner) scores 0 and a red logo about 255.
+ */
+async function redness(path: string, seconds: number, r: { left: number; right: number; top: number; bottom: number }): Promise<number> {
+  const rgb = await new Response(
+    Bun.spawn(["ffmpeg", "-v", "error", "-ss", String(seconds), "-i", path, "-frames:v", "1", "-vf", `crop=${r.right - r.left - 20}:${r.bottom - r.top - 20}:${r.left + 10}:${r.top + 10}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], {
+      stdout: "pipe",
+    }).stdout,
+  ).bytes();
+  let red = 0;
+  for (let i = 0; i < rgb.length; i += 3) red += rgb[i]! - Math.max(rgb[i + 1]!, rgb[i + 2]!);
+  return red / (rgb.length / 3);
+}
+
+/** Share of near-white pixels in a region of an mp4's frame at `seconds` (0..1). */
+async function whiteShare(path: string, seconds: number, r: { left: number; right: number; top: number; bottom: number }): Promise<number> {
+  const gray = await new Response(
+    Bun.spawn(["ffmpeg", "-v", "error", "-ss", String(seconds), "-i", path, "-frames:v", "1", "-vf", `crop=${r.right - r.left}:${r.bottom - r.top}:${r.left}:${r.top},format=gray`, "-f", "rawvideo", "-"], { stdout: "pipe" }).stdout,
+  ).bytes();
+  let white = 0;
+  for (const v of gray) if (v > 235) white++;
+  return white / gray.length;
+}
+
+/** Mean absolute difference of a region (default: the captions) between two frames of an mp4 (0..255). */
+async function captionDiff(path: string, a: number, b: number, r: { left: number; right: number; top: number; bottom: number } = REGIONS.captions): Promise<number> {
   const crop = `crop=${r.right - r.left}:${r.bottom - r.top}:${r.left}:${r.top}`;
   const buf = await new Response(
     Bun.spawn(["ffmpeg", "-v", "error", "-i", path, "-vf", `select='eq(n\\,${a})+eq(n\\,${b})',${crop},format=gray`, "-fps_mode", "vfr", "-f", "rawvideo", "-"], { stdout: "pipe" }).stdout,
@@ -96,7 +121,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("reel-render with the Remotion caption rende
       },
       signal: new AbortController().signal,
     });
-    return { path: storage.pathFor((result as { key: string }).key), steps, clipId: c!.id };
+    return { path: storage.pathFor((result as { key: string }).key), steps, clipId: c!.id, result };
   }
 
   test(
@@ -155,19 +180,37 @@ describe.skipIf(!tdb || !hasFfmpeg)("reel-render with the Remotion caption rende
         ai: fakeAi("Who We Loved"),
       });
       // The logo box at 2 s: red, where the test pattern alone is not.
-      const r = REGIONS.logo;
-      const rgb = await new Response(
-        Bun.spawn(["ffmpeg", "-v", "error", "-ss", "2", "-i", path, "-frames:v", "1", "-vf", `crop=${r.right - r.left - 20}:${r.bottom - r.top - 20}:${r.left + 10}:${r.top + 10}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], {
-          stdout: "pipe",
-        }).stdout,
-      ).bytes();
-      let red = 0;
-      for (let i = 0; i < rgb.length; i += 3) red += rgb[i]! - (rgb[i + 1]! + rgb[i + 2]!) / 2;
-      expect(red / (rgb.length / 3)).toBeGreaterThan(120);
+      expect(await redness(path, 2, REGIONS.logo)).toBeGreaterThan(120);
       const [row] = await db.select().from(clips).where(eq(clips.id, clipId));
       expect({ shortTitle: row!.shortTitle, shortTitleFor: row!.shortTitleFor }).toEqual({ shortTitle: "Who We Loved", shortTitleFor: title });
       const usage = await db.select().from(aiUsage).where(eq(aiUsage.feature, "short_title"));
       expect(usage.length).toBe(1);
+    },
+    300_000,
+  );
+
+  test(
+    "AC:renderer-kill-switch STUDIO_CAPTION_RENDERER=resvg renders today's captions end to end: no Remotion layer, no branding",
+    async () => {
+      process.env.STUDIO_CAPTION_RENDERER = "resvg";
+      try {
+        const { path, steps, result } = await renderClip([{ text: "GRACE IS A FREE GIFT", startSeconds: 0.5, endSeconds: 3.6, words: [0.5, 0.9, 1.4, 2.2, 2.9] }], "A Test Title", {
+          style: "Clean",
+          logo: true,
+        });
+        expect((result as { renderer: string }).renderer).toBe("resvg");
+        expect(steps).not.toContain("captions");
+        expect((await probe(path)).video?.height).toBe(1920);
+        // resvg draws its own white strip low in the frame while the caption is on screen, and nothing after it.
+        const strip = { left: 40, right: 1040, top: CAPTION_STRIP.top, bottom: CAPTION_STRIP.top + CAPTION_STRIP.height };
+        const during = await whiteShare(path, 3.2, strip);
+        const after = await whiteShare(path, 10, strip);
+        expect(during).toBeGreaterThan(after + 0.03);
+        // The church's logo is a Remotion-only feature: the logo corner shows only the test pattern.
+        expect(await redness(path, 2, REGIONS.logo)).toBeLessThan(60);
+      } finally {
+        delete process.env.STUDIO_CAPTION_RENDERER;
+      }
     },
     300_000,
   );

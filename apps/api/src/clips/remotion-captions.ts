@@ -51,6 +51,46 @@ export function captionConcurrency(env: Record<string, string | undefined> = pro
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+/**
+ * Make sure Remotion's Chrome (chrome-headless-shell, about 140 MB to download, 459 MB unpacked) is on disk, and
+ * download it if not. Remotion keeps it in `node_modules/.remotion` under the nearest package.json above the process's
+ * working directory: for the API and worker (run from `apps/api`) that is `apps/api/node_modules/.remotion`.
+ * `bun run --filter '@studio/api' remotion:browser` runs this once ahead of a deploy; the worker also runs it in the
+ * background at start, so a missing browser is fetched at boot instead of during a pastor's render.
+ */
+export async function ensureCaptionBrowser(log: (message: string) => void = console.log): Promise<string> {
+  const { ensureBrowser } = await import("@remotion/renderer");
+  const status = await ensureBrowser({ logLevel: "info" });
+  const where = "path" in status ? status.path : status.type;
+  log(`remotion browser ready: ${where}`);
+  return where;
+}
+
+/** At worker start: fetch the browser in the background when Remotion is the renderer. Never fatal; logged. */
+export function warmCaptionBrowser(env: Record<string, string | undefined> = process.env): void {
+  let renderer: CaptionRenderer;
+  try {
+    renderer = captionRenderer(env);
+  } catch {
+    return; // a bad STUDIO_CAPTION_RENDERER fails each render job with its own message
+  }
+  if (renderer !== "remotion") return;
+  console.log("remotion browser: checking (downloads once if missing)");
+  ensureCaptionBrowser().catch((err: unknown) => console.error(`remotion browser: not ready, renders will try again (${err instanceof Error ? err.message : String(err)})`));
+}
+
+/**
+ * One plain line for a clip whose caption layer failed (Remotion's own error is long and technical; the worker log
+ * keeps it in full).
+ */
+export function plainCaptionError(err: unknown): string {
+  const text = err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err);
+  if (/chrome|headless|browser/i.test(text) && /download|could not|ENOTFOUND|ECONN|fetch|timed out/i.test(text)) {
+    return "Studio couldn't download the browser it draws captions with. Check the internet connection, then try the clip again.";
+  }
+  return "Studio couldn't draw this clip's captions. Try the clip again; if it keeps failing, the details are in the worker log.";
+}
+
 let bundled: Promise<string> | null = null;
 
 /**

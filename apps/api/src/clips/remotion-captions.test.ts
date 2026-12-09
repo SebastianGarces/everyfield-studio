@@ -4,7 +4,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../media/ffmpeg.ts";
-import { captionBundle, captionRenderer, fpsArg, parseRate, renderCaptionLayer, sentenceCaseLines } from "./remotion-captions.ts";
+import type { Clip, Db } from "@studio/db";
+import type { AiModel } from "../ai/model.ts";
+import { overlayTitle } from "./caption-look.ts";
+import { captionBundle, captionRenderer, fpsArg, parseRate, plainCaptionError, renderCaptionLayer, sentenceCaseLines } from "./remotion-captions.ts";
 
 describe("caption renderer settings", () => {
   test("AC:renderer-default STUDIO_CAPTION_RENDERER unset means Remotion (styles and branding); resvg is the kill switch; nothing else is accepted", () => {
@@ -13,6 +16,28 @@ describe("caption renderer settings", () => {
     expect(captionRenderer({ STUDIO_CAPTION_RENDERER: "resvg" })).toBe("resvg");
     expect(captionRenderer({ STUDIO_CAPTION_RENDERER: "REMOTION" })).toBe("remotion");
     expect(() => captionRenderer({ STUDIO_CAPTION_RENDERER: "chrome" })).toThrow();
+  });
+
+  test("a failed caption layer shows the pastor one plain line, not Remotion's error", () => {
+    const download = new Error("Could not download Chrome Headless Shell. getaddrinfo ENOTFOUND remotion.media\n    at downloadBrowser (...)");
+    expect(plainCaptionError(download)).toBe("Studio couldn't download the browser it draws captions with. Check the internet connection, then try the clip again.");
+    expect(plainCaptionError(new Error("Composition Bold threw: TypeError: x is undefined\n  at ..."))).toMatch(/^Studio couldn't draw this clip's captions\. .+worker log\.$/);
+  });
+
+  test("a render waits at most the deadline for the AI's short title, then goes on without it", async () => {
+    let stopped = false;
+    const hung: AiModel = {
+      name: "hung model",
+      generate: (_input, opts) =>
+        new Promise((_resolve, reject) => opts?.signal?.addEventListener("abort", () => ((stopped = true), reject(opts.signal!.reason)), { once: true })),
+    };
+    const clip = { title: "When the greatest problem of all was never what we knew but who we loved", shortTitle: null, shortTitleFor: null } as unknown as Clip;
+    const started = performance.now();
+    const got = await overlayTitle(null as unknown as Db, clip, hung, { timeoutMs: 50 });
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(got.shortTitle).toBeNull();
+    expect(got.note).toMatch(/took over/);
+    expect(stopped).toBe(true);
   });
 
   test("NTSC rates stay exact, so layer frames land on the cut's frames", () => {

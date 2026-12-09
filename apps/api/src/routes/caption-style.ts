@@ -1,7 +1,7 @@
 import { churchSettings, clips, type Db, sermons } from "@studio/db";
-import { BRANDING_RULES, type CaptionPreview, cropWidth, SaveBrandingInput, SaveClipLookInput, SaveSpeakerInput } from "@studio/shared";
+import { BRANDING_RULES, type CaptionPreview, cropWidth, isClipOnlyStyle, type LogoUpload, SaveBrandingInput, SaveClipLookInput, SaveSpeakerInput } from "@studio/shared";
 import { eq } from "drizzle-orm";
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { churchWithSettings, ensureSettings, styledLines, toChurchBranding, toClipLook } from "../clips/caption-look.ts";
 import { parseRate } from "../clips/remotion-captions.ts";
@@ -11,6 +11,7 @@ import { plainPreviewArgs, probe, run } from "../media/ffmpeg.ts";
 import { serveFile } from "../media/serve.ts";
 import { churchDir, type MediaStorage, sermonKey } from "../media/storage.ts";
 import { toClipSummary } from "./publishing.ts";
+import { mediaPath } from "./sermons.ts";
 import { readCapped } from "./thumbnail.ts";
 
 /**
@@ -36,6 +37,7 @@ export async function saveClipLook(db: Db, clipId: string, req: Request): Promis
   const d = input.data;
   const reference = d.scripture.reference || null;
   if (d.scripture.display !== "off" && !reference) return error(422, "Add the scripture reference, or set Scripture to Off.");
+  if (d.scope === "church" && isClipOnlyStyle(d.style)) return error(422, "This style takes about twice as long to make, so it can be used for one clip but not as the church default.");
   return db.transaction(async (tx) => {
     const [c] = await tx.select().from(clips).where(eq(clips.id, clipId)).for("update");
     if (!c) return error(404, "clip not found");
@@ -61,9 +63,10 @@ export async function saveClipLook(db: Db, clipId: string, req: Request): Promis
       const [row] = await tx.update(clips).set(next).where(eq(clips.id, c.id)).returning();
       return json(toClipSummary(row!));
     }
+    // A new look isn't a hand edit: Redo clips may still replace this clip (only words, trims and titles count).
     const [row] = await tx
       .update(clips)
-      .set({ ...next, captionRevision: c.captionRevision + 1, status: "pending", lastError: null, handEditedAt: new Date() })
+      .set({ ...next, captionRevision: c.captionRevision + 1, status: "pending", lastError: null })
       .where(eq(clips.id, c.id))
       .returning();
     await enqueueReel(tx, row!);
@@ -98,7 +101,7 @@ export async function captionPreview(deps: CaptionStyleDeps, clipId: string): Pr
     lines: await styledLines(deps.storage, c, s),
     title: c.title,
     shortTitle: toClipLook(c).shortTitle,
-    sermonSpeaker: s.preacher,
+    sermonSpeaker: s.speakerOverride,
     churchSpeaker: branding.speakerName,
     branding,
     look: toClipLook(c),
@@ -134,10 +137,11 @@ export async function plainClip(deps: CaptionStyleDeps, clipId: string, req: Req
         const tmp = `${key}.part.mp4`;
         await run("ffmpeg", plainPreviewArgs({ input: master, output: await deps.storage.prepareWrite(tmp), startSeconds: c.startSeconds, endSeconds: c.endSeconds, frame }));
         await deps.storage.move(tmp, key);
-        // Older previews of this clip (before a trim) are no longer needed.
+        // Older finished previews of this clip (before a trim) are no longer needed. A `.part.mp4` is another
+        // version still being made, so it is left alone.
         const dir = dirname(deps.storage.pathFor(key));
         for (const f of await readdir(dir)) {
-          if (f.startsWith(`${c.id}-`) && !key.endsWith(f)) await deps.storage.remove(`${dirname(key)}/${f}`);
+          if (f.startsWith(`${c.id}-`) && f.endsWith(".mp4") && !f.includes(".part.") && !key.endsWith(`/${f}`)) await deps.storage.remove(`${dirname(key)}/${f}`);
         }
       })().finally(() => making.delete(key));
       making.set(key, job);
@@ -147,12 +151,15 @@ export async function plainClip(deps: CaptionStyleDeps, clipId: string, req: Req
   return serveFile(deps.storage.file(key), req, { "cache-control": "private, max-age=86400" });
 }
 
-/** `PUT /api/sermons/:id/speaker`: the speaker name on this sermon's clips (its preacher); empty uses the church's. */
+/**
+ * `PUT /api/sermons/:id/speaker`: the speaker name on this sermon's clips; empty uses the church's. Its own column, so
+ * the sermon's preacher (podcast and YouTube copy) never changes here.
+ */
 export async function saveSpeaker(db: Db, sermonId: string, req: Request): Promise<Response> {
   const input = await readJson(req, SaveSpeakerInput);
   if (!input.ok) return input.response;
-  const [s] = await db.update(sermons).set({ preacher: input.data.speaker }).where(eq(sermons.id, sermonId)).returning({ preacher: sermons.preacher });
-  return s ? json({ speaker: s.preacher }) : error(404, "sermon not found");
+  const [s] = await db.update(sermons).set({ speakerOverride: input.data.speaker }).where(eq(sermons.id, sermonId)).returning({ speaker: sermons.speakerOverride });
+  return s ? json({ speaker: s.speaker }) : error(404, "sermon not found");
 }
 
 // ── Branding ──
@@ -163,25 +170,59 @@ export async function getBranding(db: Db, churchId: string): Promise<Response> {
   return b ? json(b) : error(404, "church not found");
 }
 
-/** `PUT /api/churches/:id/branding`: colours, font, logo on or off, speaker name. New and re-rendered clips use them. */
-export async function saveBranding(db: Db, churchId: string, req: Request): Promise<Response> {
+/**
+ * `PUT /api/churches/:id/branding`: colours, font, logo, speaker name. New and re-rendered clips use them from now on.
+ * A logo uploaded since the page loaded is staged until here (spec criterion 5: nothing changes before Save).
+ */
+export async function saveBranding(deps: CaptionStyleDeps, churchId: string, req: Request): Promise<Response> {
+  const { db, storage } = deps;
   const input = await readJson(req, SaveBrandingInput);
   if (!input.ok) return input.response;
   if (!(await churchWithSettings(db, churchId))) return error(404, "church not found");
   await ensureSettings(db, churchId);
   const d = input.data;
+  const [old] = await db.select({ key: churchSettings.brandLogoKey }).from(churchSettings).where(eq(churchSettings.churchId, churchId));
+  let logoKey = old?.key ?? null;
+  if (d.logo === "remove") logoKey = null;
+  else if (d.logo !== "keep") {
+    const pending = pendingLogoKey(churchId, d.logo.upload);
+    if (!(await storage.exists(pending))) return error(422, "That logo upload has expired. Upload it again, then save.");
+    logoKey = `${brandDir(churchId)}/logo-${crypto.randomUUID()}.png`;
+    await storage.move(pending, logoKey);
+  }
   await db
     .update(churchSettings)
-    .set({ brandColors: d.colors, brandFont: d.font, speakerName: d.speakerName, brandLogoOn: d.logoOn })
+    .set({ brandColors: d.colors, brandFont: d.font, speakerName: d.speakerName, brandLogoKey: logoKey, brandLogoOn: d.logoOn && logoKey != null })
     .where(eq(churchSettings.churchId, churchId));
+  if (old?.key && old.key !== logoKey) await storage.remove(old.key);
+  // Saved: any other upload from this page (replaced before Save) is now an orphan.
+  await sweepPendingLogos(storage, churchId, 0);
   return getBranding(db, churchId);
+}
+
+const brandDir = (churchId: string) => `${churchDir(churchId)}/brand`;
+const pendingLogoKey = (churchId: string, upload: string) => `${brandDir(churchId)}/pending-${upload}.png`;
+/** How long an unsaved logo upload is kept: the pastor may take a while to decide, but a closed tab leaves it behind. */
+export const PENDING_LOGO_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Remove unsaved logo uploads older than `olderThanMs` (by default a tab closed before Save, a day ago). */
+async function sweepPendingLogos(storage: MediaStorage, churchId: string, olderThanMs = PENDING_LOGO_TTL_MS): Promise<void> {
+  const now = Date.now();
+  const dir = brandDir(churchId);
+  const names = await readdir(storage.pathFor(dir)).catch(() => [] as string[]);
+  for (const f of names) {
+    if (!/^pending-[0-9a-f-]{36}\.png$/.test(f)) continue;
+    const at = await stat(storage.pathFor(`${dir}/${f}`)).then((st) => st.mtimeMs).catch(() => now);
+    if (now - at >= olderThanMs) await storage.remove(`${dir}/${f}`);
+  }
 }
 
 const MB = `${Math.round(BRANDING_RULES.logoMaxBytes / 1024 / 1024)} MB`;
 
 /**
- * `PUT /api/churches/:id/branding/logo`: a PNG logo (body). Kept in local media storage, scaled to fit
- * `BRANDING_RULES.logoMaxPx` with its transparency, and turned on. The render reads it from disk, never over http.
+ * `PUT /api/churches/:id/branding/logo`: a PNG logo (body), scaled to fit `BRANDING_RULES.logoMaxPx` with its
+ * transparency and staged in local media storage. Clips don't use it until Branding's Save names it; the render reads
+ * it from disk, never over http.
  */
 export async function uploadLogo(deps: CaptionStyleDeps, churchId: string, req: Request): Promise<Response> {
   if (!(await churchWithSettings(deps.db, churchId))) return error(404, "church not found");
@@ -192,9 +233,10 @@ export async function uploadLogo(deps: CaptionStyleDeps, churchId: string, req: 
   const bytes = await readCapped(req.body, BRANDING_RULES.logoMaxBytes);
   if (!bytes) return tooBig();
   if (bytes.byteLength === 0) return error(400, "The logo file is empty.");
-  const dir = `${churchDir(churchId)}/brand`;
+  const dir = brandDir(churchId);
   const upload = `${dir}/upload-${crypto.randomUUID()}.png`;
-  const key = `${dir}/logo-${crypto.randomUUID()}.png`;
+  const staged = crypto.randomUUID();
+  const key = pendingLogoKey(churchId, staged);
   await deps.storage.write(upload, bytes);
   try {
     let codec = "";
@@ -222,17 +264,7 @@ export async function uploadLogo(deps: CaptionStyleDeps, churchId: string, req: 
   } finally {
     await deps.storage.remove(upload);
   }
-  await ensureSettings(deps.db, churchId);
-  const [old] = await deps.db.select({ key: churchSettings.brandLogoKey }).from(churchSettings).where(eq(churchSettings.churchId, churchId));
-  await deps.db.update(churchSettings).set({ brandLogoKey: key, brandLogoOn: true }).where(eq(churchSettings.churchId, churchId));
-  if (old?.key && old.key !== key) await deps.storage.remove(old.key);
-  return getBranding(deps.db, churchId);
-}
-
-/** `DELETE /api/churches/:id/branding/logo`: no logo on clips rendered from now on. */
-export async function removeLogo(deps: CaptionStyleDeps, churchId: string): Promise<Response> {
-  const [old] = await deps.db.select({ key: churchSettings.brandLogoKey }).from(churchSettings).where(eq(churchSettings.churchId, churchId));
-  await deps.db.update(churchSettings).set({ brandLogoKey: null, brandLogoOn: false }).where(eq(churchSettings.churchId, churchId));
-  if (old?.key) await deps.storage.remove(old.key);
-  return getBranding(deps.db, churchId);
+  await sweepPendingLogos(deps.storage, churchId);
+  const body: LogoUpload = { upload: staged, logoUrl: mediaPath(key) };
+  return json(body);
 }

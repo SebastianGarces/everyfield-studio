@@ -10,7 +10,8 @@
     "start": "bun --env-file=../../.env dist/all.js",
     "typecheck": "tsc --noEmit -p .",
     "api": "bun --env-file=../../.env src/index.ts",
-    "aligner:setup": "bash aligner/setup.sh"
+    "aligner:setup": "bash aligner/setup.sh",
+    "remotion:browser": "bun scripts/ensure-browser.ts"
   },
   "dependencies": {
     "@remotion/bundler": "4.0.548",

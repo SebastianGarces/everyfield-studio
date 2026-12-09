@@ -113,11 +113,14 @@ export async function lookInputs(
     title: clip.title,
     shortTitle: o.shortTitle,
     durationSeconds: clip.endSeconds - clip.startSeconds,
-    sermonSpeaker: sermon.preacher,
+    sermonSpeaker: sermon.speakerOverride,
     churchSpeaker: s?.speakerName ?? null,
     brand: { name: c?.name ?? "", colors: s?.brandColors ?? [], font: s?.brandFont ?? null, logo, logoOn: logo != null },
   };
 }
+
+/** The most a render waits for the AI's short title (owner call after the PR #54 review: 20–30 s). */
+export const SHORT_TITLE_TIMEOUT_MS = 25_000;
 
 /**
  * The overlay title for the clip's current title: the one Make clips wrote, while the title is unchanged; else, for a
@@ -128,12 +131,29 @@ export async function overlayTitle(
   db: Db,
   clip: Clip,
   model: AiModel | null,
-  o: { signal?: AbortSignal; log?: (message: string, fields?: Record<string, unknown>) => void } = {},
+  o: { signal?: AbortSignal; log?: (message: string, fields?: Record<string, unknown>) => void; timeoutMs?: number } = {},
 ): Promise<{ shortTitle: string | null; note: string | null }> {
   const stored = toClipLook(clip).shortTitle;
   if (stored) return { shortTitle: stored, note: null };
   if (clip.title.trim().length <= OVERLAY_TITLE_NEEDED_OVER || !model) return { shortTitle: null, note: null };
-  const got = await writeShortTitle(clip.title, model, { signal: o.signal, onError: (err) => o.log?.("short title failed", { error: err instanceof Error ? err.message : String(err) }) });
+  // This call sits in the render, so it gets its own short deadline (both tries together); the model is stopped then.
+  const timeoutMs = o.timeoutMs ?? SHORT_TITLE_TIMEOUT_MS;
+  const stop = new AbortController();
+  const signal = o.signal ? AbortSignal.any([o.signal, stop.signal]) : stop.signal;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      stop.abort();
+      resolve(null);
+    }, timeoutMs);
+  });
+  const asked = writeShortTitle(clip.title, model, { signal, onError: (err) => o.log?.("short title failed", { error: err instanceof Error ? err.message : String(err) }) }).catch((err: unknown) => {
+    if (o.signal?.aborted || !stop.signal.aborted) throw err;
+    return null; // stopped by the deadline
+  });
+  const got = await Promise.race([asked, timedOut]).finally(() => clearTimeout(timer));
+  o.signal?.throwIfAborted();
+  if (!got) return { shortTitle: null, note: `short title skipped: the AI took over ${Math.round(timeoutMs / 1000)} s` };
   if (!got.copy) return { shortTitle: null, note: got.note };
   // Kept only for the title it shortens; a title edited meanwhile leaves the clip as it is.
   await db.update(clips).set({ shortTitle: got.copy, shortTitleFor: clip.title }).where(and(eq(clips.id, clip.id), eq(clips.title, clip.title)));

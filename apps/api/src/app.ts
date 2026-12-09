@@ -16,7 +16,7 @@ import { aiUsageRoute } from "./routes/ai-usage.ts";
 import { deleteChurch, deleteSermon, getChurch } from "./routes/delete.ts";
 import { audioDownload } from "./routes/downloads.ts";
 import { sharePackDownload } from "./routes/share-pack.ts";
-import { captionPreview, getBranding, plainClip, removeLogo, saveBranding, saveClipLook, saveSpeaker, uploadLogo } from "./routes/caption-style.ts";
+import { captionPreview, getBranding, plainClip, saveBranding, saveClipLook, saveSpeaker, uploadLogo } from "./routes/caption-style.ts";
 import { joinUploads, orderUploads, putUpload } from "./routes/uploads.ts";
 
 export interface AppDeps {
@@ -72,11 +72,10 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts[3] === "connections" && m === "GET") return getConnections(deps, parts[2]);
       if (parts[3] === "youtube" && m === "DELETE") return disconnectYouTube(deps, parts[2]);
       if (parts[3] === "branding" && m === "GET") return getBranding(deps.db, parts[2]);
-      if (parts[3] === "branding" && m === "PUT") return saveBranding(deps.db, parts[2], req);
+      if (parts[3] === "branding" && m === "PUT") return saveBranding(deps, parts[2], req);
     }
     if (parts[0] === "api" && parts[1] === "churches" && parts.length === 5 && parts[2] && UUID_RE.test(parts[2]) && parts[3] === "branding" && parts[4] === "logo") {
       if (m === "PUT") return uploadLogo(deps, parts[2], req);
-      if (m === "DELETE") return removeLogo(deps, parts[2]);
     }
     if (parts[0] === "api" && parts[1] === "ai-usage" && parts.length === 2 && m === "GET") return aiUsageRoute(deps.db, url);
 

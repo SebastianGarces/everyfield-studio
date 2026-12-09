@@ -20,7 +20,7 @@ export interface LookInputs {
   title: string;
   shortTitle: string | null;
   durationSeconds: number;
-  /** The sermon's preacher, then the church's speaker name. Both empty hides the On air name line. */
+  /** The sermon's speaker override (never its preacher), then the church's speaker name. Both empty hides the On air name line. */
   sermonSpeaker: string | null;
   churchSpeaker: string | null;
   brand: { name: string; colors: string[]; font: BrandFontId | null; logo: string | null; logoOn: boolean };

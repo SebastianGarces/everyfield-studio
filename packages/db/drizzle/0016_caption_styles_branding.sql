@@ -15,4 +15,5 @@ ALTER TABLE "clips" ADD COLUMN "scripture_display" "scripture_display" DEFAULT '
 ALTER TABLE "clips" ADD COLUMN "scripture_reference" text;--> statement-breakpoint
 ALTER TABLE "clips" ADD COLUMN "scripture_text" text;--> statement-breakpoint
 ALTER TABLE "clips" ADD COLUMN "short_title" text;--> statement-breakpoint
-ALTER TABLE "clips" ADD COLUMN "short_title_for" text;
+ALTER TABLE "clips" ADD COLUMN "short_title_for" text;--> statement-breakpoint
+ALTER TABLE "sermons" ADD COLUMN "speaker_override" text;

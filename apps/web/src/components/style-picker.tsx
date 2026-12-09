@@ -1,6 +1,6 @@
 import { CAPTION_STYLES } from "@studio/captions";
-import { BRANDING_RULES, CAPTION_STYLE_IDS, type CaptionPreview, type CaptionStyleId, type ClipSummary, type ScriptureDisplay, type SermonDetail } from "@studio/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { BRANDING_RULES, CAPTION_STYLE_IDS, isClipOnlyStyle, type CaptionPreview, type CaptionStyleId, type ClipSummary, type ScriptureDisplay, type SermonDetail } from "@studio/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { captionPreviewQuery, saveClipLook, saveSpeaker } from "../lib/api";
 import type { PreviewLook } from "./caption-player";
@@ -43,8 +43,9 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
   const [display, setDisplay] = useState<ScriptureDisplay>(clip.look.scripture.display);
   const [reference, setReference] = useState(clip.look.scripture.reference ?? "");
   const [verse, setVerse] = useState(clip.look.scripture.text ?? "");
-  const [speaker, setSpeaker] = useState(sermon.preacher ?? "");
+  const [speaker, setSpeaker] = useState(preview.sermonSpeaker ?? "");
   const refresh = useRefresh(sermon.id);
+  const queryClient = useQueryClient();
 
   const look: PreviewLook = useMemo(
     () => ({ style, showTitle, scripture: { display, reference: reference || null, text: verse || null }, sermonSpeaker: speaker.trim() || null }),
@@ -52,10 +53,11 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
   );
   const titleOn = showTitle ?? CAPTION_STYLES[style].titleByDefault;
   const needsReference = display !== "off" && !reference.trim();
+  const clipOnly = isClipOnlyStyle(style);
 
   const save = useMutation({
     mutationFn: async (scope: "clip" | "church") => {
-      if ((speaker.trim() || null) !== (sermon.preacher ?? null)) await saveSpeaker(sermon.id, speaker.trim() || null);
+      if ((speaker.trim() || null) !== (preview.sermonSpeaker ?? null)) await saveSpeaker(sermon.id, speaker.trim() || null);
       return saveClipLook(clip.id, {
         captionRevision: clip.captionRevision,
         scope,
@@ -65,7 +67,10 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
       });
     },
     onSuccess: () => onSaved(),
-    onSettled: refresh,
+    onSettled: async () => {
+      // The speaker is the sermon's: every clip's preview of this sermon picks it up.
+      await Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: ["studio", "caption-preview"] })]);
+    },
   });
 
   const pick = (id: CaptionStyleId) => {
@@ -153,7 +158,8 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
             <label className="block border-t border-line pt-4">
               <span className="block text-sm font-medium">Speaker name for this sermon</span>
               <span className="block text-xs text-faint text-pretty">
-                {preview.churchSpeaker ? `Leave empty to use “${preview.churchSpeaker}” from Branding.` : "Leave empty to hide the name line, or set one for every sermon in Branding."}
+                {preview.churchSpeaker ? `Leave empty to use “${preview.churchSpeaker}” from Branding.` : "Leave empty to hide the name line, or set one for every sermon in Branding."} Only the clips' name
+                line changes; the preacher in the podcast and YouTube text stays as it is.
               </span>
               <input className="field-input mt-2 w-full" value={speaker} maxLength={BRANDING_RULES.speakerMaxLength} placeholder={preview.churchSpeaker ?? "No name shown"} onChange={(e) => setSpeaker(e.target.value)} data-testid="speaker-sermon" />
             </label>
@@ -164,12 +170,16 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
           <button type="button" className="btn-primary grow sm:grow-0" disabled={save.isPending || needsReference} onClick={() => save.mutate("clip")} data-testid="style-save-clip">
             {save.isPending && save.variables === "clip" ? "Saving…" : "Use for this clip only"}
           </button>
-          <button type="button" className="btn-secondary grow sm:grow-0" disabled={save.isPending || needsReference} onClick={() => save.mutate("church")} data-testid="style-save-church">
+          <button type="button" className="btn-secondary grow sm:grow-0" disabled={save.isPending || needsReference || clipOnly} onClick={() => save.mutate("church")} aria-describedby="style-save-note" data-testid="style-save-church">
             {save.isPending && save.variables === "church" ? "Saving…" : "Set as church default"}
           </button>
         </div>
-        <p className="text-xs text-faint text-pretty">
-          {needsReference ? "Add the scripture reference, or set Scripture to Off." : "Either way this clip renders again with the new look. The church default is what every new clip starts with; clips already made keep theirs."}
+        <p id="style-save-note" className="text-xs text-faint text-pretty">
+          {needsReference
+            ? "Add the scripture reference, or set Scripture to Off."
+            : clipOnly
+              ? `${CAPTION_STYLES[style].label} takes about twice as long to make, so it can't be the church default. You can still use it for this clip.`
+              : "Either way this clip renders again with the new look. The church default is what every new clip starts with; clips already made keep theirs."}
         </p>
         <ErrorNote error={save.error} />
       </div>
@@ -237,6 +247,11 @@ function StyleTile({
           <LazyStylePlayer preview={preview} look={look} playing={visible} label={`${CAPTION_STYLES[id].label} on this clip`} />
         </span>
         <span className="mt-2 block text-sm leading-snug font-medium text-pretty">{CAPTION_STYLES[id].label}</span>
+        {isClipOnlyStyle(id) && (
+          <span className="mt-0.5 block text-xs leading-snug text-faint text-pretty" data-testid="style-slow-note">
+            Takes about twice as long to make
+          </span>
+        )}
         <span className="mt-1 flex flex-wrap gap-1">
           {isChurch && <Badge testId="badge-church">Church default</Badge>}
           {isClip && <Badge testId="badge-clip">This clip</Badge>}

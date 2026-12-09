@@ -367,13 +367,28 @@ export const ChurchBranding = z.object({
 });
 export type ChurchBranding = z.infer<typeof ChurchBranding>;
 
-/** `PUT /api/churches/:id/branding`: Settings > Branding's Save (the logo uploads on its own). */
+/**
+ * `PUT /api/churches/:id/branding/logo`: a logo uploaded but not yet saved. It shows in the Branding preview only;
+ * clips use it once Save sends `logo: { upload }`.
+ */
+export const LogoUpload = z.object({
+  upload: z.string().uuid(),
+  /** The staged PNG, for the preview. */
+  logoUrl: z.string(),
+});
+export type LogoUpload = z.infer<typeof LogoUpload>;
+
+/**
+ * `PUT /api/churches/:id/branding`: Settings > Branding's Save. `logo` keeps the saved logo, removes it, or puts a
+ * staged upload in its place.
+ */
 export const SaveBrandingInput = z.object({
   colors: z
     .array(z.string().trim().regex(HEX, "Use a hex color like #1d4ed8."))
     .max(BRANDING_RULES.maxColors)
     .transform((c) => c.map((x) => x.toLowerCase())),
   font: BrandFontId.nullable(),
+  logo: z.union([z.literal("keep"), z.literal("remove"), z.object({ upload: z.string().uuid() })]).default("keep"),
   logoOn: z.boolean(),
   speakerName: z
     .string()
@@ -384,7 +399,7 @@ export const SaveBrandingInput = z.object({
 });
 export type SaveBrandingInput = z.infer<typeof SaveBrandingInput>;
 
-/** `PUT /api/sermons/:id/speaker`: the speaker name for this sermon's clips (the sermon's preacher); null uses the church's. */
+/** `PUT /api/sermons/:id/speaker`: the speaker name for this sermon's clips (not its preacher); null uses the church's. */
 export const SaveSpeakerInput = z.object({
   speaker: z
     .string()
@@ -408,7 +423,7 @@ export const CaptionPreview = z.object({
   lines: z.array(CaptionLine),
   title: z.string(),
   shortTitle: z.string().nullable(),
-  /** The sermon's own speaker (its preacher), and the church's; the lower third uses the first that is set. */
+  /** The sermon's own speaker override, and the church's; the lower third uses the first that is set. */
   sermonSpeaker: z.string().nullable(),
   churchSpeaker: z.string().nullable(),
   branding: ChurchBranding,
