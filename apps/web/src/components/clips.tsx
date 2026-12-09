@@ -343,6 +343,7 @@ export function ClipWorkspace({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs
           label="Clip tools"
+          compact
           value={effective}
           onChange={onTab}
           options={[
