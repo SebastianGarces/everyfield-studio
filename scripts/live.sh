@@ -1,7 +1,11 @@
 #!/bin/sh
 # Start, stop or check the live app (the production build: `bun run start`).
 #
-#   scripts/live.sh start | stop | status
+#   scripts/live.sh start | stop | status | migrate
+#
+# `start` first applies the database migrations (`bun run db:migrate`, the same command as `migrate`) and writes their
+# output into the app's log. If they fail, the app is not started: a new build against an old schema fails on the
+# first request that touches a new column.
 #
 # `start` runs the app in a session and process group of its own. `nohup … &` keeps the caller's process group, so
 # when the shell, terminal or agent that started it is torn down with a signal to its group, the app goes with it
@@ -39,6 +43,20 @@ live_log() { sed -n 2p "$pidfile"; }
 listening() { lsof -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | tail -n +2; }
 stamp() { date '+%F %T %Z'; }
 
+# Apply the migrations in packages/db/drizzle, writing their output and the result to $1 (a log file). Fails if they do;
+# $2 says what that means for the caller ("the app was not started").
+migrate_db() {
+  echo "$(stamp) live.sh: bun run db:migrate" >>"$1"
+  if bun run db:migrate >>"$1" 2>&1; then
+    echo "$(stamp) live.sh: migrations applied" >>"$1"
+  else
+    echo "$(stamp) live.sh: migrations FAILED${2:+, $2}" >>"$1"
+    echo "The database migrations failed${2:+, so $2}. The end of the log ($1):" >&2
+    tail -n 20 "$1" >&2
+    return 1
+  fi
+}
+
 case ${1:-} in
   start)
     if pid=$(live_pid); then
@@ -55,6 +73,7 @@ case ${1:-} in
     mkdir -p "$dir"
     log=$dir/app-$(git rev-parse --short HEAD)-$(date +%F-%H%M).log
     echo "$(stamp) live.sh start: $(git rev-parse --short HEAD) in $(pwd)" >>"$log"
+    migrate_db "$log" "the app was not started" || exit 1
     # macOS has no setsid(1); perl's POSIX::setsid makes the new session. exec keeps the pid, so pid = group = session.
     nohup perl -MPOSIX -e 'defined(POSIX::setsid()) or die "setsid: $!\n"; exec @ARGV or die "exec: $!\n"' \
       bun run start </dev/null >>"$log" 2>&1 &
@@ -109,8 +128,16 @@ case ${1:-} in
     done
     ;;
 
+  migrate)
+    # The migration step of `start` on its own, logged the same way (STUDIO_LIVE_DIR/migrate-<commit>-<time>.log).
+    mkdir -p "$dir"
+    log=$dir/migrate-$(git rev-parse --short HEAD)-$(date +%F-%H%M%S).log
+    migrate_db "$log" "" || exit 1
+    echo "Migrations applied. Log: $log"
+    ;;
+
   *)
-    echo "usage: scripts/live.sh start | stop | status" >&2
+    echo "usage: scripts/live.sh start | stop | status | migrate" >&2
     exit 2
     ;;
 esac
