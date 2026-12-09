@@ -1,5 +1,6 @@
 import { describeLocalAi } from "./ai/model.ts";
 import { describeLocalAligner } from "./clips/aligner.ts";
+import { warmCaptionBrowser } from "./clips/remotion-captions.ts";
 import { describeLocalTranscriber } from "./edit/transcriber.ts";
 import { createDb } from "@studio/db";
 import { hostname } from "node:os";
@@ -27,5 +28,6 @@ console.log(`studio worker ${workerId} polling (media: ${env.mediaDir})`);
 console.log(await describeLocalTranscriber());
 console.log(await describeLocalAligner());
 console.log(await describeLocalAi());
+warmCaptionBrowser();
 await runWorker({ db, storage, handlers, workerId, youtube: await startYouTube(db), signal: controller.signal });
 await close();

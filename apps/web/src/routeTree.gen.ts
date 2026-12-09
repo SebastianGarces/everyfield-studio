@@ -16,6 +16,7 @@ import { Route as TermsRouteImport } from './routes/terms'
 import { Route as UploadRouteImport } from './routes/upload'
 import { Route as SermonsSermonIdRouteImport } from './routes/sermons.$sermonId'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
+import { Route as SettingsBrandingRouteImport } from './routes/settings.branding'
 import { Route as SettingsChurchRouteImport } from './routes/settings.church'
 import { Route as SettingsConnectionsRouteImport } from './routes/settings.connections'
 
@@ -54,6 +55,11 @@ const SettingsIndexRoute = SettingsIndexRouteImport.update({
   path: '/settings/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsBrandingRoute = SettingsBrandingRouteImport.update({
+  id: '/settings/branding',
+  path: '/settings/branding',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsChurchRoute = SettingsChurchRouteImport.update({
   id: '/settings/church',
   path: '/settings/church',
@@ -72,6 +78,7 @@ export interface FileRoutesByFullPath {
   '/terms': typeof TermsRoute
   '/upload': typeof UploadRoute
   '/sermons/$sermonId': typeof SermonsSermonIdRoute
+  '/settings/branding': typeof SettingsBrandingRoute
   '/settings/church': typeof SettingsChurchRoute
   '/settings/connections': typeof SettingsConnectionsRoute
   '/settings/': typeof SettingsIndexRoute
@@ -83,6 +90,7 @@ export interface FileRoutesByTo {
   '/terms': typeof TermsRoute
   '/upload': typeof UploadRoute
   '/sermons/$sermonId': typeof SermonsSermonIdRoute
+  '/settings/branding': typeof SettingsBrandingRoute
   '/settings/church': typeof SettingsChurchRoute
   '/settings/connections': typeof SettingsConnectionsRoute
   '/settings': typeof SettingsIndexRoute
@@ -95,6 +103,7 @@ export interface FileRoutesById {
   '/terms': typeof TermsRoute
   '/upload': typeof UploadRoute
   '/sermons/$sermonId': typeof SermonsSermonIdRoute
+  '/settings/branding': typeof SettingsBrandingRoute
   '/settings/church': typeof SettingsChurchRoute
   '/settings/connections': typeof SettingsConnectionsRoute
   '/settings/': typeof SettingsIndexRoute
@@ -108,6 +117,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/upload'
     | '/sermons/$sermonId'
+    | '/settings/branding'
     | '/settings/church'
     | '/settings/connections'
     | '/settings/'
@@ -119,6 +129,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/upload'
     | '/sermons/$sermonId'
+    | '/settings/branding'
     | '/settings/church'
     | '/settings/connections'
     | '/settings'
@@ -130,6 +141,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/upload'
     | '/sermons/$sermonId'
+    | '/settings/branding'
     | '/settings/church'
     | '/settings/connections'
     | '/settings/'
@@ -142,6 +154,7 @@ export interface RootRouteChildren {
   TermsRoute: typeof TermsRoute
   UploadRoute: typeof UploadRoute
   SermonsSermonIdRoute: typeof SermonsSermonIdRoute
+  SettingsBrandingRoute: typeof SettingsBrandingRoute
   SettingsChurchRoute: typeof SettingsChurchRoute
   SettingsConnectionsRoute: typeof SettingsConnectionsRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
@@ -198,6 +211,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/branding': {
+      id: '/settings/branding'
+      path: '/settings/branding'
+      fullPath: '/settings/branding'
+      preLoaderRoute: typeof SettingsBrandingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings/church': {
       id: '/settings/church'
       path: '/settings/church'
@@ -222,6 +242,7 @@ const rootRouteChildren: RootRouteChildren = {
   TermsRoute: TermsRoute,
   UploadRoute: UploadRoute,
   SermonsSermonIdRoute: SermonsSermonIdRoute,
+  SettingsBrandingRoute: SettingsBrandingRoute,
   SettingsChurchRoute: SettingsChurchRoute,
   SettingsConnectionsRoute: SettingsConnectionsRoute,
   SettingsIndexRoute: SettingsIndexRoute,

@@ -7,6 +7,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { aiUsage, bumpers, churches, churchSettings, clips, processingJobs, sermons, youtubeConnections } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
+import { REGIONS } from "@studio/captions";
 import type { AiUsageSummary, ChurchDetail, ClipSummary, ConnectionsResponse, DeleteChurchResult, SermonDetail, TranscriptResponse, WaveformResponse } from "@studio/shared";
 import { eq, inArray } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
@@ -339,14 +340,16 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
         expect(file.durationSeconds).toBeGreaterThanOrEqual(29.5);
         expect(file.durationSeconds).toBeLessThanOrEqual(180.5);
       }
-      // Captions are burned in: mid-caption, the caption strip has white letter pixels (testsrc has none there).
+      // Captions are burned in (the default renderer, Remotion, Captions only): mid-caption, the caption region has white
+      // letter pixels (testsrc has none there).
       const first = clips[0]!;
       const at = (first.captions[0]!.startSeconds + first.captions[0]!.endSeconds) / 2;
+      const cap = REGIONS.captions;
       const strip = await run([
         "ffmpeg", "-v", "error", "-ss", at.toFixed(2), "-i", storage.pathFor(decodeURIComponent(first.url!.slice(7))),
-        "-frames:v", "1", "-vf", "crop=1080:360:0:1260,format=gray,scale=108:36", "-f", "rawvideo", "-",
+        "-frames:v", "1", "-vf", `crop=${cap.right - cap.left}:${cap.bottom - cap.top}:${cap.left}:${cap.top},format=gray`, "-f", "rawvideo", "-",
       ]);
-      expect(strip.filter((v) => v > 240).length).toBeGreaterThan(20); // white caption letters
+      expect(strip.filter((v) => v > 240).length).toBeGreaterThan(500); // white caption letters
       // Download: the same file as an attachment.
       const dl = await call(`${first.url}?download=clip-1.mp4`, { headers: { range: "bytes=0-99" } });
       expect(dl.status).toBe(206);

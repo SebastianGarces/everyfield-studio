@@ -128,15 +128,29 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
 - **Build on the machine that runs it.** `bun run build` copies the native caption renderer (`@resvg/resvg-js`) for
   the build machine's platform only (darwin-arm64 on an Apple Silicon Mac). A `dist/` built there fails at import on
   an Intel Mac or Linux; run `bun install && bun run build` on the target machine instead of copying `dist/`.
-- **Caption styles (Remotion), off by default.** `STUDIO_CAPTION_RENDERER=remotion` makes reel-render draw captions
-  with one of seven styles (`packages/captions`: CaptionsOnly, KaraokeBanner, Bold, Pop, Clean, OnAir, Glow; pick with
-  `STUDIO_CAPTION_STYLE`; blank uses the default look, Captions only). Remotion draws only the graphics as a transparent PNG sequence and the
-  same ffmpeg pass overlays it, so crop, fades, loudness and encode don't change. Blank or `resvg` keeps today's
-  captions. Fonts are bundled (SIL OFL, `packages/captions/public/fonts`); nothing is fetched at render time. The
-  first render downloads Remotion's headless Chrome (~140 MB) into `node_modules`, and on Linux Chrome needs the
-  usual shared libraries (nss, atk, cups, gbm). Remotion is free for teams of up to 3 people; past that it needs a
-  company license. `STUDIO_REMOTION_CONCURRENCY` sets Chrome tabs per render. Render a real clip through the handler
-  against a throwaway database: `bun apps/api/scripts/caption-proof.ts <master.mp4> <clip.json> <words.json> <out>`.
+- **Caption styles and branding (Remotion), on by default.** Each clip wears one of seven styles (`packages/captions`:
+  Captions only, Karaoke + banner, Bold all-caps, Pop, Clean, On air, Glow) with the church's branding (Settings >
+  Branding: logo, 1 to 3 colors, a bundled font, speaker name). The pastor picks a style per clip or sets the church
+  default from a clip's **Style** tab, which plays every style on that clip live in the browser (`@remotion/player`
+  over a half-size copy of the clip without captions). Make clips copies the church's style onto each new clip; the
+  branding is read at render time, so new and re-rendered clips use the latest. Clips made before styles follow the
+  church's style when they render again; their files don't change until then. Remotion draws only the graphics as a
+  transparent PNG sequence and the same ffmpeg pass overlays it, so crop, fades, loudness and encode don't change.
+  `STUDIO_CAPTION_RENDERER=resvg` is the kill switch back to the old captions. Fonts are bundled (SIL OFL,
+  `packages/captions/public/fonts`; the web app serves the same files at `/fonts/*`) and the logo is read from local
+  media storage, so nothing is fetched at render time. Pop takes about twice as long to make as the others, so it can
+  be picked for one clip but never set as the church default. A logo uploaded in Branding is staged until Save.
+  Remotion needs its headless Chrome (chrome-headless-shell, ~140 MB download, ~460 MB on disk) in
+  `apps/api/node_modules/.remotion`, the folder under the API's working directory. Fetch it once, online, before
+  restarting on a new version: `bun run --filter '@studio/api' remotion:browser`, then check that
+  `apps/api/node_modules/.remotion/chrome-headless-shell` exists. The worker also checks at start and downloads it in
+  the background if missing (logged, never fatal). If Chrome can't be downloaded or started, the render fails with one
+  plain line on the clip (the full error is in the worker log) and retries; there's no automatic fallback, so set
+  `STUDIO_CAPTION_RENDERER=resvg` and restart to get clips out with the old captions. On Linux Chrome needs the usual
+  shared libraries (nss, atk, cups, gbm). Remotion is
+  free for teams of up to 3 people; past that it needs a company license. `STUDIO_REMOTION_CONCURRENCY` sets Chrome
+  tabs per render. Render a real clip through the handler against a throwaway database:
+  `bun apps/api/scripts/caption-proof.ts <master.mp4> <clip.json> <words.json> <out>`.
 - **Run with `bun run build && bun run start`, not `dev`.** `dev` restarts the API and worker on every file save; a
   render in progress is stopped and starts over from the beginning (no attempt is lost, and no half-written master
   is kept, but a 90-minute render begins again).

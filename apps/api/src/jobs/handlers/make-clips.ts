@@ -1,4 +1,5 @@
-import { churches, clips, type Db, type DbTx, sermons } from "@studio/db";
+import { DEFAULT_CAPTION_STYLE } from "@studio/captions";
+import { churches, churchSettings, clips, type Db, type DbTx, sermons } from "@studio/db";
 import { CLIP_RULES, formatClipLength } from "@studio/shared";
 import { and, eq, inArray } from "drizzle-orm";
 import { redoPicks, replaceable } from "../../clips/redo.ts";
@@ -270,6 +271,8 @@ const make = async (
       if (corrected.length) log("caption words corrected", { corrected });
     }
 
+    // Each new clip starts with the church's caption style (copied, so changing the church's later never changes it).
+    const [look] = await db.select({ style: churchSettings.captionStyle, showTitle: churchSettings.captionShowTitle }).from(churchSettings).where(eq(churchSettings.churchId, sermon.churchId));
     const newRow = (c: (typeof picked)[number], i: number, round: number) => ({
       sermonId: sermon.id,
       title: clipCopy(i)?.title ?? c.title,
@@ -281,6 +284,13 @@ const make = async (
       reason: c.why,
       socialCaption: clipCopy(i)?.socialCaption ?? null,
       captions: captionLines(captionWords, c.startSeconds, c.endSeconds),
+      captionStyle: look?.style ?? DEFAULT_CAPTION_STYLE,
+      showTitle: look?.showTitle ?? null,
+      // AI suggestions the pastor turns on and edits in the style picker: scripture stays off until then.
+      scriptureReference: clipCopy(i)?.scripture?.reference ?? null,
+      scriptureText: clipCopy(i)?.scripture?.text ?? null,
+      shortTitle: clipCopy(i)?.overlayTitle ?? null,
+      shortTitleFor: clipCopy(i)?.overlayTitle ? (clipCopy(i)?.title ?? c.title) : null,
     });
     const removed: string[] = [];
     let replaced = 0;

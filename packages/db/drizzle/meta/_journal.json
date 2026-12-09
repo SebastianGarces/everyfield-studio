@@ -113,6 +113,13 @@
       "when": 1796763060487,
       "tag": "0015_redo_clips",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796795386048,
+      "tag": "0016_caption_styles_branding",
+      "breakpoints": true
     }
   ]
 }

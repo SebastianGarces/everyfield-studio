@@ -104,7 +104,7 @@ export async function enqueueOrRetry(db: Db | DbTx, input: EnqueueInput): Promis
   if (out.created || out.job.status !== "failed") return out;
   const [again] = await db
     .update(processingJobs)
-    .set({ status: "queued", attempts: 0, lastError: null, finishedAt: null, lockedBy: null, lockedAt: null, runAfter: new Date(), steps: input.steps ?? [], payload: input.payload ?? out.job.payload })
+    .set({ status: "queued", attempts: 0, lastError: null, finishedAt: null, lockedBy: null, lockedAt: null, runAfter: sql`now()`, steps: input.steps ?? [], payload: input.payload ?? out.job.payload })
     .where(and(eq(processingJobs.id, out.job.id), eq(processingJobs.status, "failed")))
     .returning();
   return { job: again ?? out.job, created: Boolean(again) };

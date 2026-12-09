@@ -93,7 +93,7 @@ describe("AI publishing copy", () => {
     const model = scripted({ clips: [{ ...goodClips.clips[0]!, hashtags: ["#faith"] }] }, goodClips);
     const got = await writeClipCopy(clipReq, model);
     expect(got.problems[0]).toEqual(['Clip "clip1" has 1 usable hashtags; give 3 to 5 like "#faith".']);
-    expect(got.copy!.clips.get("clip1")).toEqual({ title: "What God Wants From You", socialCaption: "Justice, mercy, humility.\n\n#faith #Micah #church", corrections: [] });
+    expect(got.copy!.clips.get("clip1")).toEqual({ title: "What God Wants From You", socialCaption: "Justice, mercy, humility.\n\n#faith #Micah #church", corrections: [], overlayTitle: null, scripture: null });
   });
 
   test("falls back (no copy) when the model fails or answers badly twice", async () => {
@@ -112,6 +112,32 @@ describe("AI publishing copy", () => {
     expect(got.attempts).toBe(1);
     expect(got.copy!.clips.get("clip1")!.corrections).toEqual([{ heard: "naval", meant: "navel" }]);
     expect(got.copy!.refusedCorrections).toHaveLength(2);
+  });
+
+  test("AC:scripture-suggest a reference the sermon names is kept, with the verse only when the clip reads it; anything else is dropped without a retry", async () => {
+    const clipText = "Micah six eight says do justice and love mercy and walk humbly.";
+    const ask = { ...clipReq, clips: [{ ...clipReq.clips[0]!, text: clipText }] };
+    const answer = (scripture: unknown) => ({ clips: [{ ...goodClips.clips[0]!, overlayTitle: "What God Wants", scripture }] });
+    const kept = await writeClipCopy(ask, scripted(answer({ reference: "Micah 6:8", text: "do justice and love mercy" })));
+    expect(kept.attempts).toBe(1);
+    expect(kept.copy!.clips.get("clip1")!.scripture).toEqual({ reference: "Micah 6:8", text: "do justice and love mercy" });
+    // A verse the clip never says is not quoted (the reference stays).
+    const fromMemory = await writeClipCopy(ask, scripted(answer({ reference: "Micah 6:8", text: "He has shown you, O mortal, what is good" })));
+    expect(fromMemory.copy!.clips.get("clip1")!.scripture).toEqual({ reference: "Micah 6:8", text: null });
+    // A book the sermon never names, or something that isn't a reference: no suggestion.
+    for (const bad of [{ reference: "John 3:16", text: "" }, { reference: "the prophets", text: "" }]) {
+      const got = await writeClipCopy(ask, scripted(answer(bad)));
+      expect(got.attempts).toBe(1);
+      expect(got.copy!.clips.get("clip1")!.scripture).toBeNull();
+    }
+  });
+
+  test("AC:short-title the overlay title is kept only when short and shorter than the title; never with …", async () => {
+    const answer = (overlayTitle: string) => ({ clips: [{ ...goodClips.clips[0]!, overlayTitle, scripture: null }] });
+    expect((await writeClipCopy(clipReq, scripted(answer("What God Wants")))).copy!.clips.get("clip1")!.overlayTitle).toBe("What God Wants");
+    for (const bad of ["What God Wants…", "What God Really Truly Wants From You", "What God Wants From You Today"]) {
+      expect((await writeClipCopy(clipReq, scripted(answer(bad)))).copy!.clips.get("clip1")!.overlayTitle).toBeNull();
+    }
   });
 });
 

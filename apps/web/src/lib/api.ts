@@ -1,5 +1,10 @@
 import {
   AiUsageSummary,
+  CaptionPreview,
+  ChurchBranding,
+  type SaveBrandingInput,
+  LogoUpload,
+  type SaveClipLookInput,
   ChurchDetail,
   ChurchListResponse,
   DeleteChurchResult,
@@ -169,7 +174,7 @@ export const waveformQuery = (sermonId: string, revision: number) =>
     staleTime: Infinity,
   });
 
-/** Save a clip's title and social caption (text only: no re-render, nothing is posted). */
+/** Save a clip's title and social caption. Nothing is posted; a clip whose style shows the title renders again. */
 export function editClipPost(clipId: string, input: { title: string; socialCaption: string | null }) {
   return request(`/api/clips/${clipId}/post`, ClipSummary, { method: "PUT", body: JSON.stringify(input) });
 }
@@ -295,4 +300,41 @@ export function uploadFile(
     signal?.addEventListener("abort", () => xhr.abort());
     xhr.send(file);
   });
+}
+
+/** The church's branding and caption style, and the clip Settings > Branding previews on. */
+export const brandingQuery = (churchId: string) =>
+  queryOptions({
+    queryKey: ["studio", "branding", churchId],
+    queryFn: () => request(`/api/churches/${churchId}/branding`, ChurchBranding),
+  });
+
+export function saveBranding(churchId: string, input: SaveBrandingInput) {
+  return request(`/api/churches/${churchId}/branding`, ChurchBranding, { method: "PUT", body: JSON.stringify(input) });
+}
+
+/** Upload a PNG logo; Studio scales it down and stages it. Clips use it once Save names it. */
+export function uploadLogo(churchId: string, file: File) {
+  return request(`/api/churches/${churchId}/branding/logo`, LogoUpload, { method: "PUT", body: file, headers: { "content-type": file.type }, signal: AbortSignal.timeout(60_000) });
+}
+
+/**
+ * What the style picker plays every style with, in the browser: the clip without captions, its caption lines and
+ * today's branding. Keyed by the clip's caption revision, so a saved change loads fresh.
+ */
+export const captionPreviewQuery = (clipId: string, captionRevision: number) =>
+  queryOptions({
+    queryKey: ["studio", "caption-preview", clipId, captionRevision],
+    queryFn: () => request(`/api/clips/${clipId}/caption-preview`, CaptionPreview, { signal: AbortSignal.timeout(30_000) }),
+    staleTime: 60_000,
+  });
+
+/** Use for this clip only, or Set as church default: the clip renders again with the look. */
+export function saveClipLook(clipId: string, input: SaveClipLookInput) {
+  return request(`/api/clips/${clipId}/look`, ClipSummary, { method: "PUT", body: JSON.stringify(input) });
+}
+
+/** The speaker on this sermon's clips (kept apart from its preacher); null uses the church's speaker name. */
+export function saveSpeaker(sermonId: string, speaker: string | null) {
+  return request(`/api/sermons/${sermonId}/speaker`, z.object({ speaker: z.string().nullable() }), { method: "PUT", body: JSON.stringify({ speaker }) });
 }

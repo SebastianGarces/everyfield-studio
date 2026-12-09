@@ -1,0 +1,238 @@
+import { CAPTION_STYLES, resolveColors } from "@studio/captions";
+import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, type BrandFontId, type CaptionPreview, type ChurchBranding, type SaveBrandingInput } from "@studio/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute } from "@tanstack/react-router";
+import { useMemo, useRef, useState } from "react";
+import type { PreviewLook } from "../components/caption-player";
+import { ErrorNote } from "../components/publishing";
+import { Switch } from "../components/style-picker";
+import { LazyStylePlayer } from "../components/style-player";
+import { Icon } from "../components/ui";
+import { brandingQuery, captionPreviewQuery, churchesQuery, saveBranding, uploadLogo } from "../lib/api";
+
+export const Route = createFileRoute("/settings/branding")({
+  // One church per Studio for now (no sign-in yet): the first church.
+  loader: async ({ context }) => {
+    const { churches } = await context.queryClient.ensureQueryData(churchesQuery);
+    const church = churches[0] ?? null;
+    return { branding: church ? await context.queryClient.ensureQueryData(brandingQuery(church.id)) : null };
+  },
+  head: () => ({ meta: [{ title: "Branding · Everyfield Studio" }] }),
+  component: BrandingPage,
+});
+
+function BrandingPage() {
+  const loaded = Route.useLoaderData();
+  const { data } = useQuery({ ...brandingQuery(loaded.branding?.churchId ?? ""), initialData: loaded.branding ?? undefined, enabled: Boolean(loaded.branding) });
+  return (
+    <div className="mx-auto max-w-5xl px-4 pt-6 pb-28 sm:px-8 sm:pt-8">
+      <header>
+        <p className="text-xs font-medium tracking-[0.14em] text-faint uppercase">Settings</p>
+        <h1 className="mt-1.5 text-3xl font-semibold tracking-tight">Branding</h1>
+        <p className="mt-2 max-w-xl text-sm text-muted text-pretty">Your logo, colors and font on every clip's captions, and the speaker name on the On air style.</p>
+      </header>
+      {!data ? (
+        <p className="note-muted mt-8">There's no church in Studio.</p>
+      ) : (
+        <BrandingForm key={data.churchId} saved={data} />
+      )}
+    </div>
+  );
+}
+
+const COLOR_ROLES = ["Main color: banners, boxes, the spoken word", "Second color: small accents (optional)", "Third color: saved for intro and outro cards later"] as const;
+const DEFAULT_NEW_COLORS = ["#2563eb", "#f59e0b", "#10b981"];
+
+function BrandingForm({ saved }: { saved: ChurchBranding }) {
+  const queryClient = useQueryClient();
+  const [colors, setColors] = useState<string[]>(saved.colors);
+  const [font, setFont] = useState<BrandFontId | null>(saved.font);
+  const [logoOn, setLogoOn] = useState(saved.logoOn);
+  const [speaker, setSpeaker] = useState(saved.speakerName ?? "");
+  // The logo as it will be after Save: the saved one, none, or an upload staged on the server until Save.
+  const [logo, setLogo] = useState<{ url: string | null; change: SaveBrandingInput["logo"] }>({ url: saved.logoUrl, change: "keep" });
+  const file = useRef<HTMLInputElement>(null);
+
+  const refresh = async (b: ChurchBranding) => {
+    queryClient.setQueryData(brandingQuery(b.churchId).queryKey, b);
+    await queryClient.invalidateQueries({ queryKey: ["studio", "caption-preview"] });
+  };
+  const upload = useMutation({
+    mutationFn: (f: File) => uploadLogo(saved.churchId, f),
+    onSuccess: (u) => {
+      setLogo({ url: u.logoUrl, change: { upload: u.upload } });
+      setLogoOn(true);
+    },
+  });
+  const removeLogo = () => {
+    setLogo({ url: null, change: saved.logoUrl ? "remove" : "keep" });
+    setLogoOn(false);
+  };
+  const save = useMutation({
+    mutationFn: () => saveBranding(saved.churchId, { colors, font, logo: logo.change, logoOn, speakerName: speaker.trim() || null }),
+    onSuccess: async (b) => {
+      setLogo({ url: b.logoUrl, change: "keep" });
+      setLogoOn(b.logoOn);
+      await refresh(b);
+    },
+  });
+
+  const validColors = colors.filter((c) => /^#[0-9a-f]{6}$/i.test(c));
+  const dirty = logo.change !== "keep" || JSON.stringify([validColors, font, logoOn, speaker.trim() || null]) !== JSON.stringify([saved.colors, saved.font, saved.logoOn, saved.speakerName]);
+  const notes = useMemo(() => [...new Set(CAPTION_STYLE_IDS.flatMap((id) => resolveColors(id, { colors: validColors }).notes))], [validColors.join()]);
+  const brand = useMemo(() => ({ colors: validColors, font, logo: logo.url, logoOn: logoOn && Boolean(logo.url) }), [validColors.join(), font, logo.url, logoOn]);
+
+  return (
+    <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+      <div className="space-y-6">
+        <section aria-labelledby="brand-logo" className="panel p-4">
+          <h2 id="brand-logo" className="text-sm font-semibold">
+            Logo
+          </h2>
+          <p className="mt-1 text-xs text-faint text-pretty">A PNG with a transparent background. A white version reads best on video. It sits small in the top-left corner.</p>
+          <div className="mt-3 flex items-center gap-3">
+            <div className="grid h-16 w-28 shrink-0 place-items-center overflow-hidden rounded-lg bg-[repeating-conic-gradient(#2a2a2e_0%_25%,#1d1d1f_0%_50%)] bg-[length:12px_12px] ring-1 ring-line">
+              {logo.url ? <img src={logo.url} alt="Your logo" className="max-h-full max-w-full object-contain p-1.5" data-testid="brand-logo-img" /> : <span className="text-xs text-faint">No logo</span>}
+            </div>
+            <div className="flex min-w-0 flex-wrap gap-2">
+              <button type="button" className="btn-secondary px-3 py-1.5 text-sm" onClick={() => file.current?.click()} disabled={upload.isPending}>
+                <Icon name="upload" className="size-3.5" />
+                {upload.isPending ? "Uploading…" : logo.url ? "Replace" : "Upload PNG"}
+              </button>
+              {logo.url && (
+                <button type="button" className="btn-ghost px-3 py-1.5 text-sm" onClick={removeLogo}>
+                  Remove
+                </button>
+              )}
+            </div>
+            <input
+              ref={file}
+              type="file"
+              accept="image/png"
+              className="sr-only"
+              data-testid="brand-logo-input"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) upload.mutate(f);
+                e.target.value = "";
+              }}
+            />
+          </div>
+          {logo.url && (
+            <label className="mt-3 flex items-center justify-between gap-3 border-t border-line pt-3 text-sm">
+              Show the logo on clips
+              <Switch checked={logoOn} onChange={setLogoOn} testId="brand-logo-on" />
+            </label>
+          )}
+          {logo.change !== "keep" && (
+            <p className="mt-2 text-xs text-faint text-pretty" data-testid="brand-logo-unsaved">
+              {logo.url ? "New logo: clips use it after you save." : "Clips keep the logo until you save."}
+            </p>
+          )}
+          <ErrorNote error={upload.error} />
+        </section>
+
+        <section aria-labelledby="brand-colors" className="panel p-4">
+          <h2 id="brand-colors" className="text-sm font-semibold">
+            Colors
+          </h2>
+          <ul className="mt-3 space-y-3">
+            {colors.map((c, i) => (
+              <li key={i} className="flex items-center gap-2">
+                <input type="color" value={/^#[0-9a-f]{6}$/i.test(c) ? c : "#000000"} onChange={(e) => setColors(colors.with(i, e.target.value))} aria-label={`Color ${i + 1}`} className="size-9 shrink-0 cursor-pointer rounded-lg border-0 bg-transparent p-0" />
+                <label className="min-w-0 flex-1">
+                  <span className="block text-xs text-faint text-pretty">
+                    {COLOR_ROLES[i]}
+                  </span>
+                  <input className="field-input mt-1 w-full font-mono text-sm" value={c} maxLength={7} onChange={(e) => setColors(colors.with(i, e.target.value.trim()))} aria-invalid={!/^#[0-9a-f]{6}$/i.test(c) || undefined} data-testid={`brand-color-${i}`} />
+                </label>
+                <button type="button" className="btn-ghost size-9 shrink-0 p-0" aria-label={`Remove color ${i + 1}`} onClick={() => setColors(colors.filter((_, k) => k !== i))}>
+                  <Icon name="x" className="size-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {colors.length < BRANDING_RULES.maxColors && (
+            <button type="button" className="btn-ghost -ml-2 mt-2 px-2 py-1 text-sm" onClick={() => setColors([...colors, DEFAULT_NEW_COLORS[colors.length]!])} data-testid="brand-color-add">
+              + Add a color
+            </button>
+          )}
+          {colors.length === 0 && <p className="mt-1 text-xs text-faint">No colors: each style keeps its own.</p>}
+          {notes.length > 0 && (
+            <ul className="note-muted mt-3 space-y-1" data-testid="brand-contrast-notes">
+              {notes.map((n) => (
+                <li key={n}>{n}</li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section aria-labelledby="brand-font" className="panel p-4">
+          <label>
+            <span id="brand-font" className="text-sm font-semibold">
+              Font
+            </span>
+            <select className="field-input mt-2 w-full" value={font ?? ""} onChange={(e) => setFont((e.target.value || null) as BrandFontId | null)} data-testid="brand-font">
+              <option value="">Each style's own font</option>
+              {BRAND_FONT_IDS.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
+
+        <section aria-labelledby="brand-speaker" className="panel p-4">
+          <label>
+            <span id="brand-speaker" className="text-sm font-semibold">
+              Speaker name
+            </span>
+            <span className="mt-1 block text-xs text-faint text-pretty">On the On air style's lower third. A sermon's own speaker replaces it; with neither, the name line is hidden.</span>
+            <input className="field-input mt-2 w-full" value={speaker} maxLength={BRANDING_RULES.speakerMaxLength} placeholder="Pastor Ana Ruiz" onChange={(e) => setSpeaker(e.target.value)} data-testid="brand-speaker" />
+          </label>
+        </section>
+      </div>
+
+      <section aria-labelledby="brand-preview" className="min-w-0">
+        <h2 id="brand-preview" className="mb-1 text-sm font-semibold">
+          Preview on your clip
+        </h2>
+        <p className="mb-3 text-xs text-faint text-pretty">Every style with these settings, before you save.</p>
+        {saved.previewClipId ? <BrandPreview clipId={saved.previewClipId} brand={brand} churchSpeaker={speaker.trim() || null} churchStyle={saved.captionStyle ?? "CaptionsOnly"} /> : <p className="note-muted">Make clips from a sermon to preview your branding on your own footage.</p>}
+      </section>
+
+      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-canvas/90 px-4 py-3 backdrop-blur md:left-56 sm:px-8">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 flex-1 basis-48 text-xs text-faint text-pretty">{save.isSuccess && !dirty ? "Saved. New clips, and clips that render again, use it." : "New clips, and clips that render again, use these settings."}</p>
+          <button type="button" className="btn-primary" disabled={!dirty || save.isPending || validColors.length !== colors.length} onClick={() => save.mutate()} data-testid="brand-save">
+            {save.isPending ? "Saving…" : "Save"}
+          </button>
+        </div>
+        <div className="mx-auto max-w-5xl">
+          <ErrorNote error={save.error} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function BrandPreview({ clipId, brand, churchSpeaker, churchStyle }: { clipId: string; brand: PreviewLook["brand"]; churchSpeaker: string | null; churchStyle: string }) {
+  const preview = useQuery(captionPreviewQuery(clipId, 0));
+  if (preview.error) return <ErrorNote error={preview.error} />;
+  if (!preview.data) return <div className="shimmer aspect-[9/16] w-40 rounded-xl bg-surface" />;
+  const p: CaptionPreview = preview.data;
+  return (
+    <ul className="-mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-3 sm:overflow-visible sm:px-0 xl:grid-cols-4" data-testid="brand-preview">
+      {CAPTION_STYLE_IDS.map((id) => (
+        <li key={id} className="w-[38vw] max-w-44 shrink-0 snap-start sm:w-auto sm:max-w-none">
+          <span className="relative block aspect-[9/16] overflow-hidden rounded-xl bg-black ring-1 ring-line">
+            <LazyStylePlayer preview={p} look={{ style: id, showTitle: null, scripture: { display: "off", reference: null, text: null }, brand, churchSpeaker }} playing label={`${CAPTION_STYLES[id].label} with your branding`} />
+          </span>
+          <span className="mt-1.5 block text-sm font-medium text-pretty">{CAPTION_STYLES[id].label}</span>
+          {id === churchStyle && <span className="text-xs text-faint">Church default</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}

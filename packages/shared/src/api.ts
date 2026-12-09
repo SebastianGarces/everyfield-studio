@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AiFeature, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, SermonStatus, StepStatus, YouTubeConnectProblem, YouTubeVisibility } from "./domain.ts";
+import { AiFeature, BRANDING_RULES, BrandFontId, CaptionStyleId, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, ScriptureDisplay, SermonStatus, StepStatus, YouTubeConnectProblem, YouTubeVisibility } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -273,6 +273,22 @@ export const PostedVideo = z.object({
 });
 export type PostedVideo = z.infer<typeof PostedVideo>;
 
+/** A clip's scripture extra: how it shows, the reference (AI-suggested, pastor-edited) and the verse for the card. */
+export const ClipScripture = z.object({ display: ScriptureDisplay, reference: z.string().nullable(), text: z.string().nullable() });
+export type ClipScripture = z.infer<typeof ClipScripture>;
+
+/** How a clip's captions look (caption styles and branding spec). Branding is the church's, not stored per clip. */
+export const ClipLook = z.object({
+  /** The clip's style. Null on clips made before styles: they follow the church's style. */
+  style: CaptionStyleId.nullable(),
+  /** Top title on or off; null keeps the style's default. */
+  showTitle: z.boolean().nullable(),
+  scripture: ClipScripture,
+  /** The shorter overlay title, used only when the title can't fit on 2 lines. Null when there is none yet. */
+  shortTitle: z.string().nullable(),
+});
+export type ClipLook = z.infer<typeof ClipLook>;
+
 export const ClipSummary = z.object({
   id: z.string().uuid(),
   sermonId: z.string().uuid(),
@@ -307,8 +323,113 @@ export const ClipSummary = z.object({
   handEdited: z.boolean(),
   /** The sermon's clip round it was made in; below `ClipsState.round` means a redo kept it. */
   round: z.number().int(),
+  look: ClipLook,
 });
 export type ClipSummary = z.infer<typeof ClipSummary>;
+
+/**
+ * `PUT /api/clips/:id/look`: the Caption style picker's Save. `scope` "clip" is Use for this clip only; "church" is
+ * Set as church default, which also gives this clip the look (clips already made keep theirs). Either way the clip
+ * renders again when its look changed. Guarded by `captionRevision` like a caption edit.
+ */
+export const SaveClipLookInput = z.object({
+  captionRevision: z.number().int().nonnegative(),
+  scope: z.enum(["clip", "church"]),
+  style: CaptionStyleId,
+  showTitle: z.boolean().nullable(),
+  scripture: z.object({
+    display: ScriptureDisplay,
+    reference: z.string().trim().max(BRANDING_RULES.scriptureReferenceMaxLength).nullable(),
+    text: z.string().trim().max(BRANDING_RULES.scriptureTextMaxLength).nullable(),
+  }),
+});
+export type SaveClipLookInput = z.infer<typeof SaveClipLookInput>;
+
+const HEX = /^#[0-9a-f]{6}$/i;
+
+/** `GET /api/churches/:id/branding`: the church's branding, its caption style, and a clip to preview them on. */
+export const ChurchBranding = z.object({
+  churchId: z.string().uuid(),
+  churchName: z.string(),
+  /** 0 to 3 hex colours: main, second, third. */
+  colors: z.array(z.string().regex(HEX)),
+  font: BrandFontId.nullable(),
+  /** The stored logo (a PNG), or null. */
+  logoUrl: z.string().nullable(),
+  logoOn: z.boolean(),
+  /** On the On air lower third unless the sermon names its own speaker. */
+  speakerName: z.string().nullable(),
+  /** The church's caption style (null: none picked, so Captions only) and its top-title setting. */
+  captionStyle: CaptionStyleId.nullable(),
+  captionShowTitle: z.boolean().nullable(),
+  /** The church's latest finished clip, to preview styles on; null before any clip is made. */
+  previewClipId: z.string().uuid().nullable(),
+});
+export type ChurchBranding = z.infer<typeof ChurchBranding>;
+
+/**
+ * `PUT /api/churches/:id/branding/logo`: a logo uploaded but not yet saved. It shows in the Branding preview only;
+ * clips use it once Save sends `logo: { upload }`.
+ */
+export const LogoUpload = z.object({
+  upload: z.string().uuid(),
+  /** The staged PNG, for the preview. */
+  logoUrl: z.string(),
+});
+export type LogoUpload = z.infer<typeof LogoUpload>;
+
+/**
+ * `PUT /api/churches/:id/branding`: Settings > Branding's Save. `logo` keeps the saved logo, removes it, or puts a
+ * staged upload in its place.
+ */
+export const SaveBrandingInput = z.object({
+  colors: z
+    .array(z.string().trim().regex(HEX, "Use a hex color like #1d4ed8."))
+    .max(BRANDING_RULES.maxColors)
+    .transform((c) => c.map((x) => x.toLowerCase())),
+  font: BrandFontId.nullable(),
+  logo: z.union([z.literal("keep"), z.literal("remove"), z.object({ upload: z.string().uuid() })]).default("keep"),
+  logoOn: z.boolean(),
+  speakerName: z
+    .string()
+    .trim()
+    .max(BRANDING_RULES.speakerMaxLength)
+    .nullable()
+    .transform((v) => v || null),
+});
+export type SaveBrandingInput = z.infer<typeof SaveBrandingInput>;
+
+/** `PUT /api/sermons/:id/speaker`: the speaker name for this sermon's clips (not its preacher); null uses the church's. */
+export const SaveSpeakerInput = z.object({
+  speaker: z
+    .string()
+    .trim()
+    .max(BRANDING_RULES.speakerMaxLength)
+    .nullable()
+    .transform((v) => v || null),
+});
+export type SaveSpeakerInput = z.infer<typeof SaveSpeakerInput>;
+
+/**
+ * `GET /api/clips/:id/caption-preview`: everything the picker needs to play any style on this clip in the browser,
+ * with no render: the clip without captions (`plainUrl`, same crop as its render), its caption lines as the render
+ * draws them, and the inputs the render would use today.
+ */
+export const CaptionPreview = z.object({
+  clipId: z.string().uuid(),
+  plainUrl: z.string(),
+  fps: z.number().positive(),
+  durationSeconds: z.number().positive(),
+  lines: z.array(CaptionLine),
+  title: z.string(),
+  shortTitle: z.string().nullable(),
+  /** The sermon's own speaker override, and the church's; the lower third uses the first that is set. */
+  sermonSpeaker: z.string().nullable(),
+  churchSpeaker: z.string().nullable(),
+  branding: ChurchBranding,
+  look: ClipLook,
+});
+export type CaptionPreview = z.infer<typeof CaptionPreview>;
 
 /** `POST /api/sermons/:id/clips`: pick and render clips from the edit the user is looking at. */
 export const MakeClipsInput = z.object({ editRevision: z.number().int().positive() });

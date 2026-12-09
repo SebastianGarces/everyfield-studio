@@ -1,5 +1,5 @@
 import { churches, type Db, type DbTx, processingJobs, sermons } from "@studio/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { writeYouTubeCopy } from "../../ai/copy.ts";
 import { dbUsageSink, metered } from "../../ai/metered.ts";
 import { toSentences, usableWords } from "../../clips/pick.ts";
@@ -41,7 +41,7 @@ export async function requestYouTubeCopy(db: Db, sermonId: string, editRevision:
   if (out.created || out.job.status !== "succeeded") return out;
   const [again] = await db
     .update(processingJobs)
-    .set({ status: "queued", attempts: 0, lastError: null, finishedAt: null, lockedBy: null, lockedAt: null, runAfter: new Date(), steps: ask.steps, payload: ask.payload })
+    .set({ status: "queued", attempts: 0, lastError: null, finishedAt: null, lockedBy: null, lockedAt: null, runAfter: sql`now()` /* the database clock, which claims compare against */, steps: ask.steps, payload: ask.payload })
     .where(and(eq(processingJobs.id, out.job.id), eq(processingJobs.status, "succeeded")))
     .returning();
   return { job: again ?? out.job, created: Boolean(again) };

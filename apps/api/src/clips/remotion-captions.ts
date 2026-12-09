@@ -1,10 +1,11 @@
-import { type CaptionLayerProps, type CaptionStyleId, type CaptionStyleProps, isCaptionStyleId, uniqueFrames } from "@studio/captions";
+import { type CaptionLayerProps, type CaptionStyleId, type CaptionStyleProps, uniqueFrames } from "@studio/captions";
 import type { CaptionLine } from "@studio/shared";
 import { link, mkdir, readdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /**
- * Remotion caption renderer (behind STUDIO_CAPTION_RENDERER=remotion; the default stays resvg).
+ * Remotion caption renderer: the default. STUDIO_CAPTION_RENDERER=resvg is the kill switch back to the old pipeline
+ * (white all-caps strips, no styles or branding).
  *
  * Remotion draws only the graphics (captions, title, logo, lower third, scripture) as a transparent 1080x1920
  * layer at the source frame rate. reel-render's one ffmpeg pass then overlays that layer instead of the resvg
@@ -14,21 +15,10 @@ import { dirname, join } from "node:path";
 
 export type CaptionRenderer = "resvg" | "remotion";
 
-/** STUDIO_CAPTION_RENDERER: `resvg` (default, today's pipeline) or `remotion`. */
+/** STUDIO_CAPTION_RENDERER: `remotion` (default: caption styles and branding) or `resvg` (the kill switch). */
 export function captionRenderer(env: Record<string, string | undefined> = process.env): CaptionRenderer {
-  const v = env.STUDIO_CAPTION_RENDERER?.trim().toLowerCase() || "resvg";
-  if (v !== "resvg" && v !== "remotion") throw new Error(`STUDIO_CAPTION_RENDERER must be "resvg" or "remotion", not "${v}"`);
-  return v;
-}
-
-/**
- * STUDIO_CAPTION_STYLE: one style for every clip until churches and clips can pick one. Blank (the default): no style
- * chosen, so the default look is used (`DEFAULT_CAPTION_LOOK`: On air captions only).
- */
-export function captionStyle(env: Record<string, string | undefined> = process.env): CaptionStyleId | null {
-  const v = env.STUDIO_CAPTION_STYLE?.trim();
-  if (!v) return null;
-  if (!isCaptionStyleId(v)) throw new Error(`STUDIO_CAPTION_STYLE "${v}" is not a caption style`);
+  const v = env.STUDIO_CAPTION_RENDERER?.trim().toLowerCase() || "remotion";
+  if (v !== "resvg" && v !== "remotion") throw new Error(`STUDIO_CAPTION_RENDERER must be "remotion" or "resvg", not "${v}"`);
   return v;
 }
 
@@ -55,43 +45,50 @@ export function sentenceCaseLines(lines: CaptionLine[], transcript: { text: stri
   });
 }
 
-/**
- * Where a shorter overlay title comes from when the clip title can't fit on 2 lines. The spec wants an AI-written
- * one; until then nothing is suggested and the title policy (title-fit.ts) shrinks instead. Never "…".
- */
-export type ShortTitleSource = (title: string) => Promise<string | null>;
-export const noShortTitle: ShortTitleSource = async () => null;
-
-/**
- * The rest of a clip's style inputs: church branding, title toggle, scripture, a speaker override. The branding
- * settings slice plugs in here; until then nothing is added (each style's own look, its default title setting).
- */
-export type CaptionPropsSource = (clip: { id: string; title: string; churchId: string; sermonId: string }) => Promise<Partial<CaptionStyleProps> & { style?: CaptionStyleId }>;
-
-let propsSource: CaptionPropsSource = async () => ({});
-let shortTitles: ShortTitleSource = noShortTitle;
-
-/** Replace the props source (the branding slice; scripts and tests). Returns the previous one. */
-export function setCaptionPropsSource(source: CaptionPropsSource): CaptionPropsSource {
-  const prev = propsSource;
-  propsSource = source;
-  return prev;
-}
-
-/** Replace the short-title source (an AI suggestion later). Returns the previous one. */
-export function setShortTitleSource(source: ShortTitleSource): ShortTitleSource {
-  const prev = shortTitles;
-  shortTitles = source;
-  return prev;
-}
-
-export const captionPropsFor: CaptionPropsSource = (clip) => propsSource(clip);
-export const shortTitleFor: ShortTitleSource = (title) => shortTitles(title);
-
 /** Remotion's Chrome tabs per render. Measured best on the 18-core dev Mac (SPEED.md); override per machine. */
 export function captionConcurrency(env: Record<string, string | undefined> = process.env): number | null {
   const n = Number(env.STUDIO_REMOTION_CONCURRENCY);
   return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * Make sure Remotion's Chrome (chrome-headless-shell, about 140 MB to download, 459 MB unpacked) is on disk, and
+ * download it if not. Remotion keeps it in `node_modules/.remotion` under the nearest package.json above the process's
+ * working directory: for the API and worker (run from `apps/api`) that is `apps/api/node_modules/.remotion`.
+ * `bun run --filter '@studio/api' remotion:browser` runs this once ahead of a deploy; the worker also runs it in the
+ * background at start, so a missing browser is fetched at boot instead of during a pastor's render.
+ */
+export async function ensureCaptionBrowser(log: (message: string) => void = console.log): Promise<string> {
+  const { ensureBrowser } = await import("@remotion/renderer");
+  const status = await ensureBrowser({ logLevel: "info" });
+  const where = "path" in status ? status.path : status.type;
+  log(`remotion browser ready: ${where}`);
+  return where;
+}
+
+/** At worker start: fetch the browser in the background when Remotion is the renderer. Never fatal; logged. */
+export function warmCaptionBrowser(env: Record<string, string | undefined> = process.env): void {
+  let renderer: CaptionRenderer;
+  try {
+    renderer = captionRenderer(env);
+  } catch {
+    return; // a bad STUDIO_CAPTION_RENDERER fails each render job with its own message
+  }
+  if (renderer !== "remotion") return;
+  console.log("remotion browser: checking (downloads once if missing)");
+  ensureCaptionBrowser().catch((err: unknown) => console.error(`remotion browser: not ready, renders will try again (${err instanceof Error ? err.message : String(err)})`));
+}
+
+/**
+ * One plain line for a clip whose caption layer failed (Remotion's own error is long and technical; the worker log
+ * keeps it in full).
+ */
+export function plainCaptionError(err: unknown): string {
+  const text = err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err);
+  if (/chrome|headless|browser/i.test(text) && /download|could not|ENOTFOUND|ECONN|fetch|timed out/i.test(text)) {
+    return "Studio couldn't download the browser it draws captions with. Check the internet connection, then try the clip again.";
+  }
+  return "Studio couldn't draw this clip's captions. Try the clip again; if it keeps failing, the details are in the worker log.";
 }
 
 let bundled: Promise<string> | null = null;
