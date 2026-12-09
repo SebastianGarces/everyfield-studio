@@ -155,7 +155,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       expect(first.clips.length).toBeGreaterThanOrEqual(2);
       const [a, b] = first.clips;
       // No style picked yet: new clips start as Captions only, with the AI's overlay title and scripture (off).
-      expect(a!.look).toEqual({ style: "CaptionsOnly", showTitle: null, placement: "center", scripture: { display: "off", reference: "Micah 6:8", text: "do justice, love mercy, and walk humbly" }, shortTitle: "What God Wants" });
+      expect(a!.look).toEqual({ style: "CaptionsOnly", showTitle: null, placement: "center", logo: { position: "topLeft", size: "small" }, highlight: "main", scripture: { display: "off", reference: "Micah 6:8", text: "do justice, love mercy, and walk humbly" }, shortTitle: "What God Wants" });
 
       const setDefault = await look(a!, { scope: "church", style: "Glow", showTitle: true });
       expect(setDefault.status).toBe(202);
@@ -277,6 +277,101 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       // Set as church default carries the picker's placement too.
       expect((await look(b!, { scope: "church", placement: "center", captionRevision: (await row(b!.id)).captionRevision })).status).toBe(202);
       expect(((await (await call(`/api/churches/${ch.id}/branding`)).json()) as ChurchBranding).captionPlacement).toBe("center");
+    },
+    180_000,
+  );
+
+  test(
+    "AC:logo-stamp logo position and size: Branding saves them without re-rendering any clip; Make clips copies them; a clip's Save keeps its own, and a clip made before them takes the church's once",
+    async () => {
+      const ch = await church("styles-logo");
+      const { clips: made } = await sermonWithClips(ch.id);
+      const [a, b] = made;
+      const row = async (id: string) => (await db.select().from(clips).where(eq(clips.id, id)))[0]!;
+      // Nothing picked: the church's are null, and new clips start top left and small (the look clips had before).
+      expect(await (await call(`/api/churches/${ch.id}/branding`)).json()).toMatchObject({ logoPosition: null, logoSize: null });
+      expect(made.map((c) => c.look.logo)).toEqual(made.map(() => ({ position: "topLeft", size: "small" })));
+
+      const body = { colors: [], font: null, logoOn: false, speakerName: null };
+      expect((await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, logoPosition: "middle" })).status).toBe(422);
+      expect((await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, logoSize: "huge" })).status).toBe(422);
+      const saved = await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, logoPosition: "bottomRight", logoSize: "large" });
+      expect(await saved.json()).toMatchObject({ logoPosition: "bottomRight", logoSize: "large" });
+      // A Save that leaves them out (a tab from before) keeps them.
+      expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, body)).json()).toMatchObject({ logoPosition: "bottomRight", logoSize: "large" });
+      // Clips already made keep theirs: nothing re-renders and nothing is marked hand-edited.
+      for (const c of [a!, b!]) {
+        const r = await row(c.id);
+        expect([r.logoPosition, r.logoSize, r.handEditedAt, await reelJobs(c.id)]).toEqual(["topLeft", "small", null, 1]);
+      }
+      // The next clips start with the church's.
+      const next = await sermonWithClips(ch.id);
+      expect(next.clips.map((c) => c.look.logo)).toEqual(next.clips.map(() => ({ position: "bottomRight", size: "large" })));
+
+      // The picker's Save keeps the clip's own (Branding owns them): the same look stores nothing and renders nothing.
+      expect((await look(a!, {})).status).toBe(200);
+      expect([(await row(a!.id)).logoPosition, await reelJobs(a!.id)]).toEqual(["topLeft", 1]);
+
+      // A clip made before logo options existed (migration 0018 leaves them null) follows the church's. With no logo
+      // shown, its first Save stamps the church's and renders nothing.
+      await db.update(clips).set({ logoPosition: null, logoSize: null }).where(eq(clips.id, b!.id));
+      expect((await look(b!, {})).status).toBe(200);
+      expect([(await row(b!.id)).logoPosition, (await row(b!.id)).logoSize, await reelJobs(b!.id)]).toEqual(["bottomRight", "large", 1]);
+      // With the logo shown, that first Save re-renders it once (its video had the old logo sizing), not as a hand edit.
+      await db.update(churchSettings).set({ brandLogoKey: `churches/${ch.id}/brand/logo-test.png`, brandLogoOn: true }).where(eq(churchSettings.churchId, ch.id));
+      await db.update(clips).set({ logoPosition: null, logoSize: null }).where(eq(clips.id, b!.id));
+      const pv = (await (await call(`/api/clips/${b!.id}/caption-preview`)).json()) as CaptionPreview;
+      expect([pv.look.logo, pv.branding.logoPosition, pv.branding.logoSize]).toEqual([{ position: null, size: null }, "bottomRight", "large"]);
+      const first = await look(b!, { captionRevision: (await row(b!.id)).captionRevision });
+      expect(first.status).toBe(202);
+      expect(((await first.json()) as ClipSummary).look.logo).toEqual({ position: "bottomRight", size: "large" });
+      expect([(await row(b!.id)).handEditedAt, await reelJobs(b!.id)]).toEqual([null, 2]);
+      // Saved again unchanged: nothing renders.
+      expect((await look(b!, { captionRevision: (await row(b!.id)).captionRevision })).status).toBe(200);
+      expect(await reelJobs(b!.id)).toBe(2);
+    },
+    180_000,
+  );
+
+  test(
+    "AC:highlight the highlight colour: Branding saves it without re-rendering any clip; Make clips copies it; the picker keeps the clip's own",
+    async () => {
+      const ch = await church("styles-highlight");
+      const { clips: made } = await sermonWithClips(ch.id);
+      const a = made[0]!;
+      const row = async (id: string) => (await db.select().from(clips).where(eq(clips.id, id)))[0]!;
+      expect(await (await call(`/api/churches/${ch.id}/branding`)).json()).toMatchObject({ highlightColor: null });
+      expect(made.map((c) => c.look.highlight)).toEqual(made.map(() => "main"));
+
+      const body = { colors: ["#1a1c25", "#ff5231"], font: null, logoOn: false, speakerName: null };
+      expect((await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "orange" })).status).toBe(422);
+      expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "#FF5231" })).json()).toMatchObject({ highlightColor: "#ff5231" });
+      expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, body)).json()).toMatchObject({ highlightColor: "#ff5231" });
+      // Clips already made keep theirs: nothing renders, nothing is a hand edit.
+      expect([(await row(a.id)).highlightColor, (await row(a.id)).handEditedAt, await reelJobs(a.id)]).toEqual(["main", null, 1]);
+      const pv = (await (await call(`/api/clips/${a.id}/caption-preview`)).json()) as CaptionPreview;
+      expect([pv.look.highlight, pv.branding.highlightColor]).toEqual(["main", "#ff5231"]);
+      // New clips start with it.
+      const next = await sermonWithClips(ch.id);
+      expect(next.clips.map((c) => c.look.highlight)).toEqual(next.clips.map(() => "#ff5231"));
+      // The picker's Save keeps the clip's own.
+      expect((await look(a, {})).status).toBe(200);
+      expect([(await row(a.id)).highlightColor, await reelJobs(a.id)]).toEqual(["main", 1]);
+      // A clip made before highlights existed takes the church's on its first Save, and renders once for it.
+      await db.update(clips).set({ highlightColor: null }).where(eq(clips.id, a.id));
+      expect((await look(a, { captionRevision: (await row(a.id)).captionRevision })).status).toBe(202);
+      expect([(await row(a.id)).highlightColor, (await row(a.id)).handEditedAt, await reelJobs(a.id)]).toEqual(["#ff5231", null, 2]);
+      // A brand colour is kept by its role, so editing that colour later moves the highlight with it.
+      expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "second" })).json()).toMatchObject({ highlightColor: "second" });
+      expect((await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "fourth" })).status).toBe(422);
+      expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "main" })).json()).toMatchObject({ highlightColor: "main" });
+      // The database refuses anything else, whatever writes it.
+      const refused = await db
+        .update(churchSettings)
+        .set({ highlightColor: "orange" })
+        .where(eq(churchSettings.churchId, ch.id))
+        .then(() => null, (err: { cause?: { constraint_name?: string } }) => err.cause?.constraint_name);
+      expect(refused).toBe("church_settings_highlight_color_check");
     },
     180_000,
   );

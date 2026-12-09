@@ -106,13 +106,11 @@ describe("safe zone", () => {
     expect(SAFE_ZONE.right).toBeLessThanOrEqual(880);
   });
 
-  test("AC:safe-zone every layout region sits inside its placement's safe zone, and the title never overlaps the logo", () => {
+  test("AC:safe-zone every layout region sits inside its placement's safe zone", () => {
     for (const placement of ["center", "clearButtons"] as const) {
       const zone = SAFE_ZONES[placement];
-      const title = (logo: boolean) => ({ ...REGIONS.title, ...titleBox(logo, placement) });
-      const regions = { ...regionsFor(false, placement), ...regionsFor(true, placement), logo: REGIONS.logo, title: title(false), titleWithLogo: title(true) };
+      const regions = { ...regionsFor(false, placement), ...regionsFor(true, placement), title: { ...REGIONS.title, ...titleBox(placement) } };
       for (const [name, r] of Object.entries(regions)) expect({ placement, name, inside: inside(r, zone) }).toEqual({ placement, name, inside: true });
-      expect(titleBox(true, placement).left).toBeGreaterThanOrEqual(REGIONS.logo.right);
     }
     // Clear of the buttons: nothing reaches the Reels/Shorts button column.
     expect(SAFE_ZONES.clearButtons).toEqual(SAFE_ZONE);
@@ -122,13 +120,13 @@ describe("safe zone", () => {
   test("AC:placement centred captions and title are symmetric about the frame's centre line; clear of the buttons, they end before it", () => {
     const mid = (b: { left: number; right: number }) => (b.left + b.right) / 2;
     for (const tag of [false, true]) expect(mid(regionsFor(tag, "center").captions)).toBe(FRAME.width / 2);
-    for (const logo of [false, true]) expect(mid(titleBox(logo, "center"))).toBe(FRAME.width / 2);
+    expect(mid(titleBox("center"))).toBe(FRAME.width / 2);
     expect(mid(SAFE_ZONES.center)).toBe(FRAME.width / 2);
     expect(regionsFor(false, "clearButtons").captions.right).toBeLessThan(SAFE_ZONE.right);
-    expect(titleBox(false, "clearButtons").right).toBeLessThan(SAFE_ZONE.right);
+    expect(titleBox("clearButtons").right).toBeLessThan(SAFE_ZONE.right);
     // Centred is the default.
     expect(regionsFor(false)).toEqual(regionsFor(false, "center"));
-    expect(titleBox(false)).toEqual(titleBox(false, "center"));
+    expect(titleBox()).toEqual(titleBox("center"));
   });
 
   test("AC:safe-zone the scripture corner tag sits lower left, inside the safe zone, and never meets the captions", () => {
@@ -203,9 +201,9 @@ describe("brand colours and the contrast fix", () => {
     // The pastor is told.
     expect(resolveColors("CaptionsOnly", { colors: ["#ffffff"] }).spokenText).toBe("#ffd43b");
     expect(resolveColors("CaptionsOnly", { colors: ["#ffffff"] }).notes).toContain(
-      "Your brand color is too close to white, grey or black to stand out on the spoken word, so it uses the style's yellow.",
+      "Your highlight color is too close to white, grey or black to stand out on the spoken word, so it uses the style's yellow.",
     );
-    expect(resolveColors("OnAir", { colors: ["#fff59d"] }).notes).toContain("We deepened your brand color on the spoken word so it stands out from the white words around it.");
+    expect(resolveColors("OnAir", { colors: ["#fff59d"] }).notes).toContain("We deepened your highlight color on the spoken word, same hue, so it stands out from the white words around it.");
   });
 
   test("AC:brand-contrast a dark brand colour on the spoken word is lightened to read against its black outline", () => {
@@ -224,7 +222,7 @@ describe("brand colours and the contrast fix", () => {
       for (const p of [c.titleBox, c.spokenBox, c.nameBlock, c.scripture]) expect(contrastRatio(p.text, p.background)).toBeGreaterThanOrEqual(MIN_CONTRAST);
       expect(c.accent).toBe("#f2c14e");
     }
-    expect(resolveColors("Bold", { colors: ["#1b2a6b"] }).notes).toEqual(["We lightened your brand color on the spoken word so it stands out from its outline."]);
+    expect(resolveColors("Bold", { colors: ["#1b2a6b"] }).notes).toEqual(["We lightened your highlight color on the spoken word, same hue, so it stands out from its outline."]);
     const pink = resolveColors("KaraokeBanner", { colors: ["#e0457b"] });
     expect(pink.notes.every((n) => n.startsWith("We darkened the panel behind your"))).toBe(true);
     // No brand: the style's own look, and no notes.
@@ -248,7 +246,7 @@ describe("default look: Captions only", () => {
     const dark = resolveColors("CaptionsOnly", { colors: ["#1b2a6b"] });
     expect(dark.spokenText).not.toBe("#1b2a6b");
     expect(contrastRatio(dark.spokenText, "#000000")).toBeGreaterThanOrEqual(MIN_CONTRAST);
-    expect(dark.notes).toEqual(["We lightened your brand color on the spoken word so it stands out from its outline."]);
+    expect(dark.notes).toEqual(["We lightened your highlight color on the spoken word, same hue, so it stands out from its outline."]);
   });
 });
 
@@ -259,6 +257,10 @@ const look = (o: Partial<LookInputs> = {}): LookInputs => ({
   churchShowTitle: null,
   clipPlacement: null,
   churchPlacement: null,
+  clipLogo: { position: null, size: null },
+  churchLogo: { position: null, size: null },
+  clipHighlight: null,
+  churchHighlight: null,
   scripture: { display: "off", reference: null, text: null },
   lines: [],
   title: "Who is like the Lord?",
@@ -297,7 +299,7 @@ describe("a clip's look from stored settings (captionLook)", () => {
 
   test("AC:branding the logo is drawn only while it is on; colours and font pass through", () => {
     const brand = { name: "Grace", colors: ["#1d4ed8", "#f59e0b"], font: "Poppins" as const, logo: "data:image/png;base64,AAAA", logoOn: true };
-    expect(captionLook(look({ brand })).props.brand).toEqual({ name: "Grace", colors: ["#1d4ed8", "#f59e0b"], font: "Poppins", logo: "data:image/png;base64,AAAA" });
+    expect(captionLook(look({ brand })).props.brand).toEqual({ name: "Grace", colors: ["#1d4ed8", "#f59e0b"], font: "Poppins", logo: "data:image/png;base64,AAAA", logoPosition: "topLeft", logoSize: "small" });
     expect(captionLook(look({ brand: { ...brand, logoOn: false } })).props.brand?.logo).toBeUndefined();
   });
 

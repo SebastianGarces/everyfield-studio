@@ -1,6 +1,6 @@
 import { captionLook, type CaptionLayerProps, type LookInputs } from "@studio/captions";
 import { CaptionLayer } from "@studio/captions/layer";
-import type { CaptionPlacement, CaptionPreview, CaptionStyleId } from "@studio/shared";
+import type { CaptionPlacement, CaptionPreview, CaptionStyleId, ClipLook } from "@studio/shared";
 import { Player, type PlayerRef } from "@remotion/player";
 import { useEffect, useMemo, useRef } from "react";
 import { AbsoluteFill, Html5Video } from "remotion";
@@ -17,6 +17,10 @@ export interface PreviewLook {
   /** Centred or clear of the app buttons, as the clip will have it (the picker's choice, or Branding's unsaved one). */
   placement: CaptionPlacement;
   scripture: LookInputs["scripture"];
+  /** The logo's position and size as the clip will have them (the clip's own, or Branding's unsaved choice). */
+  logo: ClipLook["logo"];
+  /** The spoken word's highlight ("main" or a hex) as the clip will have it: the clip's own, or Branding's unsaved one. */
+  highlight: string | null;
   /** Unsaved branding from Settings > Branding; omitted uses the church's saved branding. */
   brand?: Partial<LookInputs["brand"]>;
   /** Unsaved speaker names (the sermon's in the picker, the church's in Branding); omitted uses the saved ones. */
@@ -30,6 +34,8 @@ export function previewProps(p: CaptionPreview, look: PreviewLook): { style: Cap
     clipStyle: look.style,
     clipShowTitle: look.showTitle,
     clipPlacement: look.placement,
+    clipLogo: look.logo,
+    clipHighlight: look.highlight,
     scripture: look.scripture,
     sermonSpeaker: look.sermonSpeaker !== undefined ? look.sermonSpeaker : p.sermonSpeaker,
     churchSpeaker: look.churchSpeaker !== undefined ? look.churchSpeaker : p.churchSpeaker,
@@ -44,13 +50,13 @@ export function previewProps(p: CaptionPreview, look: PreviewLook): { style: Cap
 export function savedLookProps(p: CaptionPreview, lines: CaptionPreview["lines"]): { style: CaptionStyleId; props: CaptionLayerProps } {
   return layerProps(
     { ...p, lines },
-    { clipStyle: p.look.style, clipShowTitle: p.look.showTitle, clipPlacement: p.look.placement, scripture: p.look.scripture, sermonSpeaker: p.sermonSpeaker, churchSpeaker: p.churchSpeaker },
+    { clipStyle: p.look.style, clipShowTitle: p.look.showTitle, clipPlacement: p.look.placement, clipLogo: p.look.logo, clipHighlight: p.look.highlight, scripture: p.look.scripture, sermonSpeaker: p.sermonSpeaker, churchSpeaker: p.churchSpeaker },
   );
 }
 
 function layerProps(
   p: CaptionPreview,
-  c: Pick<LookInputs, "clipStyle" | "clipShowTitle" | "clipPlacement" | "scripture" | "sermonSpeaker" | "churchSpeaker"> & { brand?: Partial<LookInputs["brand"]> },
+  c: Pick<LookInputs, "clipStyle" | "clipShowTitle" | "clipPlacement" | "clipLogo" | "clipHighlight" | "scripture" | "sermonSpeaker" | "churchSpeaker"> & { brand?: Partial<LookInputs["brand"]> },
 ): { style: CaptionStyleId; props: CaptionLayerProps } {
   const b = p.branding;
   const { style, props } = captionLook({
@@ -60,6 +66,10 @@ function layerProps(
     churchShowTitle: b.captionShowTitle,
     clipPlacement: c.clipPlacement,
     churchPlacement: b.captionPlacement,
+    clipLogo: c.clipLogo,
+    churchLogo: { position: b.logoPosition, size: b.logoSize },
+    clipHighlight: c.clipHighlight,
+    churchHighlight: b.highlightColor,
     scripture: c.scripture,
     lines: p.lines,
     title: p.title,

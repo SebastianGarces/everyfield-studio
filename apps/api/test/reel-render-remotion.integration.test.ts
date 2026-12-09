@@ -9,7 +9,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { aiUsage, churches, churchSettings, clips, processingJobs, sermons } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
-import { REGIONS } from "@studio/captions";
+import { logoLayout, REGIONS } from "@studio/captions";
 import { eq } from "drizzle-orm";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,6 +34,8 @@ afterAll(async () => {
 });
 
 const FPS = 30000 / 1001;
+/** Where the test's red 300x180 logo goes with no logo choice made: top left, small. */
+const LOGO_BOX = logoLayout({ aspect: 300 / 180, hasTag: false, hasLowerThird: false }).logo;
 const frameOf = (s: number) => Math.round(s * FPS);
 
 /**
@@ -179,8 +181,8 @@ describe.skipIf(!tdb || !hasFfmpeg)("reel-render with the Remotion caption rende
         logo: true,
         ai: fakeAi("Who We Loved"),
       });
-      // The logo box at 2 s: red, where the test pattern alone is not.
-      expect(await redness(path, 2, REGIONS.logo)).toBeGreaterThan(120);
+      // The logo box at 2 s (the default, top left and small, for a 300x180 logo): red, where the test pattern alone is not.
+      expect(await redness(path, 2, LOGO_BOX)).toBeGreaterThan(120);
       const [row] = await db.select().from(clips).where(eq(clips.id, clipId));
       expect({ shortTitle: row!.shortTitle, shortTitleFor: row!.shortTitleFor }).toEqual({ shortTitle: "Who We Loved", shortTitleFor: title });
       const usage = await db.select().from(aiUsage).where(eq(aiUsage.feature, "short_title"));
@@ -207,7 +209,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("reel-render with the Remotion caption rende
         const after = await whiteShare(path, 10, strip);
         expect(during).toBeGreaterThan(after + 0.03);
         // The church's logo is a Remotion-only feature: the logo corner shows only the test pattern.
-        expect(await redness(path, 2, REGIONS.logo)).toBeLessThan(60);
+        expect(await redness(path, 2, LOGO_BOX)).toBeLessThan(60);
       } finally {
         delete process.env.STUDIO_CAPTION_RENDERER;
       }

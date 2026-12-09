@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CAPTION_PLACEMENTS, CAPTION_STYLE_IDS, CAPTION_STYLES, type CaptionLayerProps, type CaptionPlacement, type CaptionStyleId, REGIONS, regionsFor, SAFE_ZONES, titleBox } from "@studio/captions";
+import { CAPTION_PLACEMENTS, CAPTION_STYLE_IDS, CAPTION_STYLES, type CaptionLayerProps, type CaptionPlacement, type CaptionStyleId, logoLayout, type LogoPosition, REGIONS, regionsFor, SAFE_ZONES, titleBox } from "@studio/captions";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -176,9 +176,10 @@ describe("safe zone, measured on rendered frames", () => {
           // Solid ink only: panels and text are opaque; soft shadows (at most 35% alpha) may spill a few px, and
           // stay inside the safe zone (checked above).
           const b = await inkBox(out, 128);
-          // The logo's left edge to the title block's right edge (centred: as far from the right as the logo's title edge is from the left).
-          const r = { ...REGIONS.title, right: titleBox(true, placement).right };
-          expect(b.bottom).toBeGreaterThan(REGIONS.logo.bottom); // the title and card are drawn, not just the logo
+          // The title block's box (the logo sits top left, above the title, inside it).
+          const r = { ...REGIONS.title, ...titleBox(placement) };
+          const { logo: logoBox } = logoLayout({ aspect: 3, placement, hasTag: false, hasLowerThird: false });
+          expect(b.bottom).toBeGreaterThan(logoBox.bottom); // the title and card are drawn, not just the logo
           expect({ id, placement, inside: b.left >= r.left && b.top >= r.top && b.right <= r.right && b.bottom <= r.bottom, b }).toEqual({ id, placement, inside: true, b });
         }
       } finally {
@@ -205,6 +206,9 @@ describe("centred placement, measured on rendered frames", () => {
           { name: "short", line: line("to play God in it"), tag: false, logo: false },
           { name: "long, tag", line: line("Understandably everything we experienced together was extraordinary grace again"), tag: true, logo: false },
           { name: "short, logo", line: line("to play God in it"), tag: false, logo: true },
+          { name: "short, logo top centre", line: line("to play God in it"), tag: false, logo: true, logoPosition: "topCenter" as LogoPosition },
+          { name: "short, logo top right", line: line("to play God in it"), tag: false, logo: true, logoPosition: "topRight" as LogoPosition },
+          { name: "long, tag, logo bottom left", line: line("Understandably everything we experienced together was extraordinary grace again"), tag: true, logo: true, logoPosition: "bottomLeft" as LogoPosition },
         ];
         const offset = (b: { left: number; right: number }) => (b.left + b.right) / 2 - 540;
         for (const id of CAPTION_STYLE_IDS) {
@@ -215,7 +219,7 @@ describe("centred placement, measured on rendered frames", () => {
               noScrims: true,
               title: "We've Been Trying to Play God",
               showTitle: true,
-              brand: { colors: ["#e0457b"], ...(c.logo ? { logo } : {}) },
+              brand: { colors: ["#e0457b"], ...(c.logo ? { logo, logoPosition: c.logoPosition } : {}) },
               ...(c.tag ? { scripture: { reference: "Genesis 3:5", display: "tag", startSeconds: 0, endSeconds: 3.5 } } : {}),
               lines: [c.line],
             } as unknown as Record<string, unknown>;
@@ -226,11 +230,15 @@ describe("centred placement, measured on rendered frames", () => {
             const composition = await selectComposition({ serveUrl, id, inputProps });
             const out = join(dir, `${id}-${c.name}.png`);
             await renderStill({ serveUrl, composition, inputProps, frame: Math.round(t * 30), output: out, imageFormat: "png" });
+            // A bottom logo may sit inside the caption region, above the style's tallest captions: measure them from under it.
+            const lay = c.logo ? logoLayout({ position: "logoPosition" in c ? c.logoPosition : undefined, aspect: 300 / 120, hasTag: c.tag, hasLowerThird: false, style: id }) : null;
             const caps = regionsFor(c.tag).captions;
-            const captions = offset(await inkBox(out, 48, { y0: caps.top, y1: caps.bottom, light: true }));
+            const capsTop = lay && lay.logo.bottom > caps.top ? lay.logo.bottom + 1 : caps.top;
+            const captions = offset(await inkBox(out, 48, { y0: capsTop, y1: caps.bottom, light: true }));
             // The title: its card with every opaque pixel, or without near-black ones; one of them is the card itself
             // (On air's dark accent bar and Bold's hard drop shadow each sit on one side by design).
-            const band = { y0: REGIONS.title.top, y1: REGIONS.lowerLeft.top, x0: c.logo ? REGIONS.logo.right + 1 : 0 };
+            // A top logo sits above the title, never beside it: the title is measured from under it, across the whole width.
+            const band = { y0: lay?.titleTop ?? REGIONS.title.top, y1: REGIONS.lowerLeft.top };
             const title = Math.min(Math.abs(offset(await inkBox(out, 128, band))), Math.abs(offset(await inkBox(out, 48, { ...band, light: true }))));
             expect({ id, case: c.name, captions: Math.abs(captions) <= 2, title: title <= 2, offsets: [captions, title] }).toEqual({ id, case: c.name, captions: true, title: true, offsets: [captions, title] });
           }

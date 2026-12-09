@@ -1,6 +1,6 @@
 import { DEFAULT_CAPTION_STYLE } from "@studio/captions";
 import { churches, churchSettings, clips, type Db, type DbTx, sermons } from "@studio/db";
-import { CLIP_RULES, DEFAULT_CAPTION_PLACEMENT, formatClipLength } from "@studio/shared";
+import { CLIP_RULES, DEFAULT_CAPTION_PLACEMENT, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, formatClipLength, HIGHLIGHT_MAIN } from "@studio/shared";
 import { and, eq, inArray } from "drizzle-orm";
 import { redoPicks, replaceable } from "../../clips/redo.ts";
 import { clipsForRedo } from "../../routes/publishing.ts";
@@ -271,9 +271,12 @@ const make = async (
       if (corrected.length) log("caption words corrected", { corrected });
     }
 
-    // Each new clip starts with the church's caption style and placement (copied, so changing the church's later never
-    // changes it).
-    const [look] = await db.select({ style: churchSettings.captionStyle, showTitle: churchSettings.captionShowTitle, placement: churchSettings.captionPlacement }).from(churchSettings).where(eq(churchSettings.churchId, sermon.churchId));
+    // Each new clip starts with the church's caption style, placement, highlight and logo position and size (copied, so changing
+    // the church's later never changes it).
+    const [look] = await db
+      .select({ style: churchSettings.captionStyle, showTitle: churchSettings.captionShowTitle, placement: churchSettings.captionPlacement, logoPosition: churchSettings.logoPosition, logoSize: churchSettings.logoSize, highlight: churchSettings.highlightColor })
+      .from(churchSettings)
+      .where(eq(churchSettings.churchId, sermon.churchId));
     const newRow = (c: (typeof picked)[number], i: number, round: number) => ({
       sermonId: sermon.id,
       title: clipCopy(i)?.title ?? c.title,
@@ -289,6 +292,9 @@ const make = async (
       captionStyle: look?.style ?? DEFAULT_CAPTION_STYLE,
       showTitle: look?.showTitle ?? null,
       captionPlacement: look?.placement ?? DEFAULT_CAPTION_PLACEMENT,
+      logoPosition: look?.logoPosition ?? DEFAULT_LOGO_POSITION,
+      logoSize: look?.logoSize ?? DEFAULT_LOGO_SIZE,
+      highlightColor: look?.highlight ?? HIGHLIGHT_MAIN,
       // AI suggestions the pastor turns on and edits in the style picker: scripture stays off until then.
       scriptureReference: clipCopy(i)?.scripture?.reference ?? null,
       scriptureText: clipCopy(i)?.scripture?.text ?? null,

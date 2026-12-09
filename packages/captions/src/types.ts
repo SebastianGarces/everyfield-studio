@@ -1,4 +1,4 @@
-import { CAPTION_STYLE_IDS, type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId } from "@studio/shared";
+import { CAPTION_STYLE_IDS, type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId, type LogoPosition, type LogoSize } from "@studio/shared";
 
 /**
  * The one interface every caption style plugs into. A style is a function of these props and the frame; it draws
@@ -28,7 +28,8 @@ export interface CaptionStyleProps {
   scripture?: Scripture;
   /**
    * Captions and title centred on the frame (`center`, the default when omitted) or kept left of the Reels/Shorts
-   * button column (`clearButtons`). The logo, lower third and scripture tag stay lower left / top left either way.
+   * button column (`clearButtons`). The lower third and scripture tag stay lower left either way; the logo goes where
+   * `brand.logoPosition` says (a top-right logo follows the placement's right edge).
    */
   placement?: CaptionPlacement;
 }
@@ -41,15 +42,23 @@ export interface Brand {
    * scripture tag and card. [1] second (optional, else [0]): small accents. [2] third: saved, unused on captions.
    */
   colors?: string[];
-  /** Logo: an http(s) or `data:` URL, ideally a PNG with transparency. Small, top-left, slightly see-through. */
+  /** Logo: an http(s) or `data:` URL, ideally a PNG with transparency. Slightly see-through. */
   logo?: string;
+  /** Where the logo sits (default top left) and how big (default small); layout.ts `logoLayout` has the rules. */
+  logoPosition?: LogoPosition;
+  logoSize?: LogoSize;
+  /**
+   * The spoken word's highlight colour (hex): on the spoken word's text or box. Omitted: the main colour, `colors[0]`.
+   * Made readable when drawn, keeping its hue (`fixSpokenText`).
+   */
+  highlight?: string;
   /** A font from the bundled list. Omitted: each style keeps its own font. */
   font?: BrandFontId;
 }
 
 // The ids are domain enums (the database stores them), defined once in @studio/shared.
-export { BRAND_FONT_IDS, CAPTION_PLACEMENTS, CAPTION_STYLE_IDS } from "@studio/shared";
-export type { BrandFontId, CaptionPlacement, CaptionStyleId } from "@studio/shared";
+export { BRAND_FONT_IDS, CAPTION_PLACEMENTS, CAPTION_STYLE_IDS, LOGO_POSITIONS, LOGO_SIZES } from "@studio/shared";
+export type { BrandFontId, CaptionPlacement, CaptionStyleId, LogoPosition, LogoSize } from "@studio/shared";
 
 export interface Scripture {
   /** "Matthew 1:21" */

@@ -231,6 +231,40 @@ export const CaptionPlacement = z.enum(CAPTION_PLACEMENTS);
 export type CaptionPlacement = z.infer<typeof CaptionPlacement>;
 export const DEFAULT_CAPTION_PLACEMENT: CaptionPlacement = "center";
 
+/**
+ * Where the church's logo sits on a clip, and how big (Settings > Branding; owner ask, Dec 9, 2026). The geometry and
+ * the collision rules live in @studio/captions `logoLayout`. Defaults: top left, small (the look clips had before).
+ */
+export const LOGO_POSITIONS = ["topLeft", "topCenter", "topRight", "bottomLeft", "bottomRight"] as const;
+export const LogoPosition = z.enum(LOGO_POSITIONS);
+export type LogoPosition = z.infer<typeof LogoPosition>;
+export const DEFAULT_LOGO_POSITION: LogoPosition = "topLeft";
+
+/**
+ * The spoken word's highlight colour (Settings > Branding): a brand colour by its role (`main`, the default;
+ * `second`; `third`), read from the church's colours when drawn so editing that colour moves the highlight with it, or
+ * a custom hex. Made readable when drawn (@studio/captions `fixSpokenText`, which keeps its hue). The database checks
+ * the same shape (`*_highlight_color_check`).
+ */
+export const HIGHLIGHT_MAIN = "main";
+export const HIGHLIGHT_ROLES = ["main", "second", "third"] as const;
+export type HighlightRole = (typeof HIGHLIGHT_ROLES)[number];
+export const HighlightColor = z.union([z.enum(HIGHLIGHT_ROLES), z.string().trim().regex(/^#[0-9a-f]{6}$/i, "Use a hex color like #1d4ed8.").transform((c) => c.toLowerCase())]);
+
+/** The hex a highlight draws from `colors` (the church's brand colours), or undefined for the main colour / style default. */
+export function highlightHex(pick: string | null | undefined, colors: readonly string[]): string | undefined {
+  if (!pick || pick === "main") return undefined;
+  if (pick === "second") return colors[1];
+  if (pick === "third") return colors[2];
+  return /^#[0-9a-f]{6}$/i.test(pick) ? pick.toLowerCase() : undefined;
+}
+export type HighlightColor = z.infer<typeof HighlightColor>;
+
+export const LOGO_SIZES = ["small", "medium", "large"] as const;
+export const LogoSize = z.enum(LOGO_SIZES);
+export type LogoSize = z.infer<typeof LogoSize>;
+export const DEFAULT_LOGO_SIZE: LogoSize = "small";
+
 /** The fonts Studio bundles for captions; a church may pick one (Branding). Unpicked: each style keeps its own. */
 export const BRAND_FONT_IDS = ["Montserrat", "Poppins", "Inter", "Anton", "Playfair"] as const;
 export const BrandFontId = z.enum(BRAND_FONT_IDS);

@@ -1,5 +1,5 @@
 import { churchSettings, clips, type Db, sermons } from "@studio/db";
-import { BRANDING_RULES, type CaptionPreview, cropWidth, isClipOnlyStyle, type LogoUpload, SaveBrandingInput, SaveClipLookInput } from "@studio/shared";
+import { BRANDING_RULES, type CaptionPreview, cropWidth, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, HIGHLIGHT_MAIN, isClipOnlyStyle, type LogoUpload, SaveBrandingInput, SaveClipLookInput } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { readdir, stat } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -53,10 +53,17 @@ export async function saveClipLook(db: Db, clipId: string, req: Request): Promis
       await ensureSettings(tx, s.churchId);
       await tx.update(churchSettings).set({ captionStyle: d.style, captionShowTitle: d.showTitle, ...(placement ? { captionPlacement: placement } : {}) }).where(eq(churchSettings.churchId, s.churchId));
     }
+    // The logo's position and size are Branding's, not the picker's: the clip keeps its own. A clip made before they
+    // existed gets the church's now (it followed the church's until here), like placement above.
+    const [church] = await tx.select({ logoPosition: churchSettings.logoPosition, logoSize: churchSettings.logoSize, highlight: churchSettings.highlightColor, logoKey: churchSettings.brandLogoKey, logoOn: churchSettings.brandLogoOn }).from(churchSettings).where(eq(churchSettings.churchId, s.churchId));
     const next = {
       captionStyle: d.style,
       showTitle: d.showTitle,
       captionPlacement: placement,
+      logoPosition: c.logoPosition ?? church?.logoPosition ?? DEFAULT_LOGO_POSITION,
+      logoSize: c.logoSize ?? church?.logoSize ?? DEFAULT_LOGO_SIZE,
+      // The highlight is Branding's too: kept, or the church's on a clip made before it existed ("main" draws as before).
+      highlightColor: c.highlightColor ?? church?.highlight ?? HIGHLIGHT_MAIN,
       scriptureDisplay: d.scripture.display,
       scriptureReference: reference,
       scriptureText: d.scripture.text || null,
@@ -65,7 +72,10 @@ export async function saveClipLook(db: Db, clipId: string, req: Request): Promis
     // What reaches the screen: a reference kept while Scripture is off is saved without a render. Placement is compared
     // with the clip's own stored value, never the church's: a clip with none (made before placement existed) may have
     // been rendered leaning left, so its first save with a placement renders it once.
-    const onScreen = same("captionStyle") && same("showTitle") && same("captionPlacement") && same("scriptureDisplay") && (next.scriptureDisplay === "off" || (same("scriptureReference") && same("scriptureText")));
+    // Stamping the logo's position and size on such a clip renders it once too, but only when a logo is shown: the
+    // render it had may have drawn it with the old sizing.
+    const logoShown = Boolean(church?.logoKey && church.logoOn);
+    const onScreen = same("captionStyle") && same("showTitle") && same("captionPlacement") && (!logoShown || (same("logoPosition") && same("logoSize"))) && (same("highlightColor") || (c.highlightColor == null && next.highlightColor === HIGHLIGHT_MAIN)) && same("scriptureDisplay") && (next.scriptureDisplay === "off" || (same("scriptureReference") && same("scriptureText")));
     if (onScreen) {
       if ((Object.keys(next) as (keyof typeof next)[]).every(same)) return json(toClipSummary(c));
       const [row] = await tx.update(clips).set(next).where(eq(clips.id, c.id)).returning();
@@ -168,9 +178,10 @@ export async function getBranding(db: Db, churchId: string): Promise<Response> {
 }
 
 /**
- * `PUT /api/churches/:id/branding`: colours, font, logo, speaker name, caption placement. New and re-rendered clips
- * use them from now on, except placement: like the caption style, Make clips copies it onto each new clip, so clips
- * already made keep theirs (a clip made before placement existed has none and follows the church's until saved).
+ * `PUT /api/churches/:id/branding`: colours, font, logo, speaker name, caption placement, highlight, logo position and size. New
+ * and re-rendered clips use them from now on, except placement and the logo's position and size: like the caption
+ * style, Make clips copies them onto each new clip, so clips already made keep theirs (a clip made before they existed
+ * has none and follows the church's until its look is saved). Saving Branding re-renders no clip.
  * A logo uploaded since the page loaded is staged until here (spec criterion 5: nothing changes before Save).
  */
 export async function saveBranding(deps: CaptionStyleDeps, churchId: string, req: Request): Promise<Response> {
@@ -195,7 +206,17 @@ export async function saveBranding(deps: CaptionStyleDeps, churchId: string, req
   try {
     await db
       .update(churchSettings)
-      .set({ brandColors: d.colors, brandFont: d.font, speakerName: d.speakerName, brandLogoKey: logoKey, brandLogoOn: d.logoOn && logoKey != null, ...(d.captionPlacement ? { captionPlacement: d.captionPlacement } : {}) })
+      .set({
+        brandColors: d.colors,
+        brandFont: d.font,
+        speakerName: d.speakerName,
+        brandLogoKey: logoKey,
+        brandLogoOn: d.logoOn && logoKey != null,
+        ...(d.captionPlacement ? { captionPlacement: d.captionPlacement } : {}),
+        ...(d.logoPosition ? { logoPosition: d.logoPosition } : {}),
+        ...(d.logoSize ? { logoSize: d.logoSize } : {}),
+        ...(d.highlightColor ? { highlightColor: d.highlightColor } : {}),
+      })
       .where(eq(churchSettings.churchId, churchId));
   } catch (err) {
     // Nothing names the new file: put the upload back where it was staged, so no logo is left behind and a retry of

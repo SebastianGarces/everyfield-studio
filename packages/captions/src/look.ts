@@ -1,4 +1,4 @@
-import { type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId, DEFAULT_CAPTION_PLACEMENT, type ScriptureDisplay } from "@studio/shared";
+import { type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId, DEFAULT_CAPTION_PLACEMENT, HIGHLIGHT_MAIN, highlightHex, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, type LogoPosition, type LogoSize, type ScriptureDisplay } from "@studio/shared";
 import { DEFAULT_CAPTION_STYLE } from "./styles.ts";
 import type { CaptionStyleProps, Scripture } from "./types.ts";
 
@@ -18,6 +18,15 @@ export interface LookInputs {
   /** Centred or clear of the app buttons: the clip's (copied from the church's at Make clips), else the church's, else centred. */
   clipPlacement: CaptionPlacement | null;
   churchPlacement: CaptionPlacement | null;
+  /**
+   * The logo's position and size: the clip's (copied from the church's at Make clips), else the church's, else top
+   * left and small. Like placement, a clip made before these existed has none.
+   */
+  clipLogo: { position: LogoPosition | null; size: LogoSize | null };
+  churchLogo: { position: LogoPosition | null; size: LogoSize | null };
+  /** The spoken word's highlight: the clip's (a role or a hex, copied at Make clips), else the church's, else "main". */
+  clipHighlight: string | null;
+  churchHighlight: string | null;
   scripture: { display: ScriptureDisplay; reference: string | null; text: string | null };
   lines: CaptionLine[];
   title: string;
@@ -34,6 +43,9 @@ export function captionLook(i: LookInputs): { style: CaptionStyleId; props: Capt
   const showTitle = i.clipStyle ? i.clipShowTitle : i.churchShowTitle;
   const speaker = i.sermonSpeaker?.trim() || i.churchSpeaker?.trim() || undefined;
   const logo = i.brand.logoOn && i.brand.logo ? i.brand.logo : undefined;
+  const pick = i.clipHighlight ?? i.churchHighlight ?? HIGHLIGHT_MAIN;
+  // A role ("second") reads the church's colour now, so editing that colour moves the highlight with it.
+  const highlight = highlightHex(pick, i.brand.colors);
   return {
     style,
     props: {
@@ -46,7 +58,14 @@ export function captionLook(i: LookInputs): { style: CaptionStyleId; props: Capt
         name: i.brand.name,
         ...(i.brand.colors.length ? { colors: i.brand.colors } : {}),
         ...(i.brand.font ? { font: i.brand.font } : {}),
-        ...(logo ? { logo } : {}),
+        ...(highlight ? { highlight } : {}),
+        ...(logo
+          ? {
+              logo,
+              logoPosition: i.clipLogo.position ?? i.churchLogo.position ?? DEFAULT_LOGO_POSITION,
+              logoSize: i.clipLogo.size ?? i.churchLogo.size ?? DEFAULT_LOGO_SIZE,
+            }
+          : {}),
       },
       scripture: scriptureFor(i.scripture, i.durationSeconds),
       placement: i.clipPlacement ?? i.churchPlacement ?? DEFAULT_CAPTION_PLACEMENT,
