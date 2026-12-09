@@ -243,7 +243,10 @@ export const clips = pgTable(
     captionStyle: captionStyle("caption_style"),
     /** Top title on or off; null keeps the style's default. */
     showTitle: boolean("show_title"),
-    /** Centred or clear of the app buttons, set by the style picker's Save. Null: follow the church's (else centred). */
+    /**
+     * Centred or clear of the app buttons. Make clips copies the church's here (like the style); the style picker's
+     * Save sets it. Null only on clips made before placement existed: they follow the church's (else centred).
+     */
     captionPlacement: captionPlacement("caption_placement"),
     /** The scripture extra: off, a corner tag or a card. The reference is AI-suggested at Make clips; the pastor edits it. */
     scriptureDisplay: scriptureDisplay("scripture_display").notNull().default("off"),

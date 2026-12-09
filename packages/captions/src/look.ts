@@ -15,7 +15,7 @@ export interface LookInputs {
   /** The church's style (null: none picked yet, so Captions only) and its top-title setting. */
   churchStyle: CaptionStyleId | null;
   churchShowTitle: boolean | null;
-  /** Centred or clear of the app buttons: the clip's (set by the style picker), else the church's, else centred. */
+  /** Centred or clear of the app buttons: the clip's (copied from the church's at Make clips), else the church's, else centred. */
   clipPlacement: CaptionPlacement | null;
   churchPlacement: CaptionPlacement | null;
   scripture: { display: ScriptureDisplay; reference: string | null; text: string | null };

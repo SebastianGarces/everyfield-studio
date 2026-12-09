@@ -155,7 +155,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       expect(first.clips.length).toBeGreaterThanOrEqual(2);
       const [a, b] = first.clips;
       // No style picked yet: new clips start as Captions only, with the AI's overlay title and scripture (off).
-      expect(a!.look).toEqual({ style: "CaptionsOnly", showTitle: null, placement: null, scripture: { display: "off", reference: "Micah 6:8", text: "do justice, love mercy, and walk humbly" }, shortTitle: "What God Wants" });
+      expect(a!.look).toEqual({ style: "CaptionsOnly", showTitle: null, placement: "center", scripture: { display: "off", reference: "Micah 6:8", text: "do justice, love mercy, and walk humbly" }, shortTitle: "What God Wants" });
 
       const setDefault = await look(a!, { scope: "church", style: "Glow", showTitle: true });
       expect(setDefault.status).toBe(202);
@@ -225,41 +225,60 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
   );
 
   test(
-    "AC:placement Centered by default; a clip's position re-renders it without marking it hand-edited; Branding sets the church's for clips without their own",
+    "AC:placement Centered by default and copied onto new clips; a clip made before placement re-renders on its first save; a new position re-renders without marking the clip hand-edited",
     async () => {
       const ch = await church("styles-placement");
       const { clips: made } = await sermonWithClips(ch.id);
       const [a, b] = made;
-      // Nothing picked anywhere: the clip follows the church, which is centred.
-      expect(a!.look.placement).toBeNull();
+      // Nothing picked anywhere: the church's is null (centred) and Make clips copies "center" onto each clip.
       expect(((await (await call(`/api/churches/${ch.id}/branding`)).json()) as ChurchBranding).captionPlacement).toBeNull();
-      // Saving "Centered" on a clip that already draws centred stores it, but renders nothing.
-      const same = await look(a!, {});
-      expect(same.status).toBe(200);
-      expect(((await same.json()) as ClipSummary).look.placement).toBe("center");
-      expect(await reelJobs(a!.id)).toBe(1);
+      expect(made.map((c) => c.look.placement)).toEqual(made.map(() => "center"));
+      const row = async (id: string) => (await db.select().from(clips).where(eq(clips.id, id)))[0]!;
 
-      // Leave room for app buttons: a re-render, and like a style change it isn't a hand edit (Redo may replace it).
-      const [aRow] = await db.select().from(clips).where(eq(clips.id, a!.id));
-      const moved = await look(a!, { placement: "clearButtons", captionRevision: aRow!.captionRevision });
-      expect(moved.status).toBe(202);
-      const aNow = (await moved.json()) as ClipSummary;
-      expect([aNow.look.placement, aNow.status, aNow.handEdited]).toEqual(["clearButtons", "pending", false]);
-      expect((await db.select({ h: clips.handEditedAt }).from(clips).where(eq(clips.id, a!.id)))[0]!.h).toBeNull();
+      // A clip rendered before placement existed (migration 0017 leaves it null; its video leans left). The picker
+      // shows Centered; saving that re-renders it once, and it isn't a hand edit (Redo may still replace it).
+      await db.update(clips).set({ captionPlacement: null }).where(eq(clips.id, a!.id));
+      const recentre = await look(a!, { placement: "center" });
+      expect(recentre.status).toBe(202);
+      const aNow = (await recentre.json()) as ClipSummary;
+      expect([aNow.look.placement, aNow.status, aNow.handEdited]).toEqual(["center", "pending", false]);
+      expect((await row(a!.id)).handEditedAt).toBeNull();
+      expect(await reelJobs(a!.id)).toBe(2);
+      // The same look again: stored as is, nothing renders.
+      expect((await look(a!, { placement: "center", captionRevision: (await row(a!.id)).captionRevision })).status).toBe(200);
       expect(await reelJobs(a!.id)).toBe(2);
 
-      // Branding sets the church's placement; a Save that leaves it out keeps it. Clip b has none of its own: it follows.
+      // Leave room for app buttons: a re-render.
+      expect((await look(a!, { placement: "clearButtons", captionRevision: (await row(a!.id)).captionRevision })).status).toBe(202);
+      expect(await reelJobs(a!.id)).toBe(3);
+      // A tab loaded before placement existed sends none: the clip keeps its own, and nothing renders.
+      const oldTab = await send("PUT", `/api/clips/${a!.id}/look`, { captionRevision: (await row(a!.id)).captionRevision, scope: "clip", style: "CaptionsOnly", showTitle: null, scripture: { display: "off", reference: null, text: null } });
+      expect(oldTab.status).toBe(200);
+      expect((await row(a!.id)).captionPlacement).toBe("clearButtons");
+      expect(await reelJobs(a!.id)).toBe(3);
+
+      // Branding sets the church's placement (a Save that leaves it out keeps it). Like the style, clips already made
+      // keep theirs: b stays centred and isn't re-rendered; the next clips start with it.
       const body = { colors: [], font: null, logoOn: false, speakerName: null };
       expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, captionPlacement: "clearButtons" })).json()).toMatchObject({ captionPlacement: "clearButtons" });
       expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, body)).json()).toMatchObject({ captionPlacement: "clearButtons" });
+      expect([(await row(b!.id)).captionPlacement, await reelJobs(b!.id)]).toEqual(["center", 1]);
+      const next = await sermonWithClips(ch.id);
+      expect(next.clips.map((c) => c.look.placement)).toEqual(next.clips.map(() => "clearButtons"));
+
+      // A pre-placement clip after the church's changed: it previews the church's (Leave room), and saving that same
+      // choice still renders it, so its video matches the preview.
+      await db.update(clips).set({ captionPlacement: null }).where(eq(clips.id, b!.id));
       const pv = (await (await call(`/api/clips/${b!.id}/caption-preview`)).json()) as CaptionPreview;
       expect(pv.branding.captionPlacement).toBe("clearButtons");
-      expect(b!.look.placement).toBeNull();
+      expect((await look(b!, { placement: "clearButtons" })).status).toBe(202);
+      expect(await reelJobs(b!.id)).toBe(2);
+
       // Set as church default carries the picker's placement too.
-      expect((await look(b!, { scope: "church", placement: "center" })).status).toBe(202);
+      expect((await look(b!, { scope: "church", placement: "center", captionRevision: (await row(b!.id)).captionRevision })).status).toBe(202);
       expect(((await (await call(`/api/churches/${ch.id}/branding`)).json()) as ChurchBranding).captionPlacement).toBe("center");
     },
-    120_000,
+    180_000,
   );
 
   test(

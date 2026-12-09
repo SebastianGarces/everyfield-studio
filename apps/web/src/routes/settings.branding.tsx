@@ -190,7 +190,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
           <h2 id="brand-placement" className="text-sm font-semibold">
             Caption position
           </h2>
-          <p className="mt-1 text-xs text-faint text-pretty">{placementNote(placement)} A clip can have its own in Caption style.</p>
+          <p className="mt-1 text-xs text-faint text-pretty">{placementNote(placement)} New clips start with it; clips already made keep theirs (change one in Caption style).</p>
           <div className="mt-3">
             <Segmented label="Caption position" value={placement} options={PLACEMENT_OPTIONS} onChange={setPlacement} testId="brand-placement" />
           </div>

@@ -1,5 +1,5 @@
 import { churchSettings, clips, type Db, sermons } from "@studio/db";
-import { BRANDING_RULES, type CaptionPreview, cropWidth, DEFAULT_CAPTION_PLACEMENT, isClipOnlyStyle, type LogoUpload, SaveBrandingInput, SaveClipLookInput } from "@studio/shared";
+import { BRANDING_RULES, type CaptionPreview, cropWidth, isClipOnlyStyle, type LogoUpload, SaveBrandingInput, SaveClipLookInput } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { readdir, stat } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -47,24 +47,25 @@ export async function saveClipLook(db: Db, clipId: string, req: Request): Promis
     // The sermon's speaker rides in the same transaction: a 409 above leaves it as it was. Its own column, so the
     // sermon's preacher (podcast and YouTube copy) never changes here.
     if (d.sermonSpeaker !== undefined) await tx.update(sermons).set({ speakerOverride: d.sermonSpeaker }).where(eq(sermons.id, c.sermonId));
-    // A clip still following the church's placement draws what the church has: saving that same placement isn't a
-    // change. Read before Set as church default writes the church's new one.
-    const placementBefore = c.captionPlacement ?? (await tx.select({ p: churchSettings.captionPlacement }).from(churchSettings).where(eq(churchSettings.churchId, s.churchId)))[0]?.p ?? DEFAULT_CAPTION_PLACEMENT;
+    // Placement left out (a tab still on the page from before placement existed): the clip keeps its own.
+    const placement = d.placement ?? c.captionPlacement;
     if (d.scope === "church") {
       await ensureSettings(tx, s.churchId);
-      await tx.update(churchSettings).set({ captionStyle: d.style, captionShowTitle: d.showTitle, captionPlacement: d.placement }).where(eq(churchSettings.churchId, s.churchId));
+      await tx.update(churchSettings).set({ captionStyle: d.style, captionShowTitle: d.showTitle, ...(placement ? { captionPlacement: placement } : {}) }).where(eq(churchSettings.churchId, s.churchId));
     }
     const next = {
       captionStyle: d.style,
       showTitle: d.showTitle,
-      captionPlacement: d.placement,
+      captionPlacement: placement,
       scriptureDisplay: d.scripture.display,
       scriptureReference: reference,
       scriptureText: d.scripture.text || null,
     };
     const same = (k: keyof typeof next) => c[k] === next[k];
-    // What reaches the screen: a reference kept while Scripture is off is saved without a render.
-    const onScreen = same("captionStyle") && same("showTitle") && placementBefore === d.placement && same("scriptureDisplay") && (next.scriptureDisplay === "off" || (same("scriptureReference") && same("scriptureText")));
+    // What reaches the screen: a reference kept while Scripture is off is saved without a render. Placement is compared
+    // with the clip's own stored value, never the church's: a clip with none (made before placement existed) may have
+    // been rendered leaning left, so its first save with a placement renders it once.
+    const onScreen = same("captionStyle") && same("showTitle") && same("captionPlacement") && same("scriptureDisplay") && (next.scriptureDisplay === "off" || (same("scriptureReference") && same("scriptureText")));
     if (onScreen) {
       if ((Object.keys(next) as (keyof typeof next)[]).every(same)) return json(toClipSummary(c));
       const [row] = await tx.update(clips).set(next).where(eq(clips.id, c.id)).returning();
@@ -168,7 +169,8 @@ export async function getBranding(db: Db, churchId: string): Promise<Response> {
 
 /**
  * `PUT /api/churches/:id/branding`: colours, font, logo, speaker name, caption placement. New and re-rendered clips
- * use them from now on (placement: every clip that hasn't been given its own in the style picker).
+ * use them from now on, except placement: like the caption style, Make clips copies it onto each new clip, so clips
+ * already made keep theirs (a clip made before placement existed has none and follows the church's until saved).
  * A logo uploaded since the page loaded is staged until here (spec criterion 5: nothing changes before Save).
  */
 export async function saveBranding(deps: CaptionStyleDeps, churchId: string, req: Request): Promise<Response> {
