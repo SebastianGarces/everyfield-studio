@@ -1,0 +1,195 @@
+import { describe, expect, test } from "bun:test";
+import { CAPTION_STYLE_IDS, type CaptionLayerProps, REGIONS, SAFE_ZONE } from "@studio/captions";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { run } from "../media/ffmpeg.ts";
+import { captionBundle, captionRenderer, captionStyle, fpsArg, parseRate, renderCaptionLayer, sentenceCaseLines } from "./remotion-captions.ts";
+
+describe("caption renderer settings", () => {
+  test("STUDIO_CAPTION_RENDERER defaults to the resvg pipeline; only resvg or remotion are accepted", () => {
+    expect(captionRenderer({})).toBe("resvg");
+    expect(captionRenderer({ STUDIO_CAPTION_RENDERER: "remotion" })).toBe("remotion");
+    expect(() => captionRenderer({ STUDIO_CAPTION_RENDERER: "chrome" })).toThrow();
+  });
+
+  test("AC:default-style STUDIO_CAPTION_STYLE picks a style; blank means none chosen (the default look); unknown ones are rejected", () => {
+    expect(captionStyle({})).toBeNull();
+    expect(captionStyle({ STUDIO_CAPTION_STYLE: " " })).toBeNull();
+    expect(captionStyle({ STUDIO_CAPTION_STYLE: "Bold" })).toBe("Bold");
+    expect(() => captionStyle({ STUDIO_CAPTION_STYLE: "Comic" })).toThrow();
+  });
+
+  test("NTSC rates stay exact, so layer frames land on the cut's frames", () => {
+    expect(parseRate("30000/1001")).toBe(30000 / 1001);
+    expect(parseRate("477960000/15948227")).toBe(30000 / 1001);
+    expect(fpsArg(30000 / 1001)).toBe("30000/1001");
+    expect(fpsArg(25)).toBe("25");
+  });
+});
+
+describe("sentence case from the transcript", () => {
+  test("caption words take the transcript's casing; retyped words are lower-cased, capitalised after a sentence end; counts never change", () => {
+    const transcript = [
+      { text: "I", startSeconds: 100.4 },
+      { text: "think", startSeconds: 100.48 },
+      { text: "God", startSeconds: 100.8 },
+      { text: "saves.", startSeconds: 101.1 },
+      { text: "Jesus", startSeconds: 101.5 },
+      { text: "wept.", startSeconds: 101.9 },
+    ];
+    const lines = [
+      { text: "I THINK GOD SAVES.", startSeconds: 0.4, endSeconds: 1.4, words: [0.4, 0.48, 0.8, 1.1] },
+      // "WEPT." retyped by the pastor as "CRIED." and "AMEN" added: no transcript match.
+      { text: "JESUS CRIED. AMEN", startSeconds: 1.5, endSeconds: 2.5, words: [1.5, 1.9, 2.2] },
+    ];
+    const out = sentenceCaseLines(lines, transcript, 100);
+    expect(out.map((l) => l.text)).toEqual(["I think God saves.", "Jesus cried. Amen"]);
+    expect(out.map((l) => l.words)).toEqual(lines.map((l) => l.words));
+  });
+});
+
+const FPS = 30000 / 1001;
+const LONG = "When Our Greatest Problem Was Never Ignorance but the Hearts We Carry Into Every Room";
+
+/** Worst case for space: a long title, a logo, a speaker and church name, scripture, a long caption line. */
+function worstCase(display: "card" | "tag", logo: string): CaptionLayerProps {
+  return {
+    fps: FPS,
+    durationSeconds: 8,
+    noScrims: true,
+    title: LONG,
+    showTitle: true,
+    speaker: "Pastor Alexandra Montgomery-Whitfield",
+    brand: { name: "Vertical Church of the Valley", colors: ["#e0457b", "#2a9d8f"], logo, font: undefined },
+    scripture: { reference: "1 Corinthians 13:4-7", text: "Love is patient, love is kind. It does not envy, it does not boast.", display, startSeconds: 0.5, endSeconds: 7.5 },
+    lines: [
+      { text: "UNDERSTANDABLY EVERYTHING WE EXPERIENCED WAS EXTRAORDINARY", startSeconds: 0.2, endSeconds: 7.8, words: [0.2, 1, 2, 3, 4, 5, 6] },
+    ],
+  };
+}
+
+/** Bounding box of pixels with alpha above `min` in an RGBA PNG (1080x1920). */
+async function inkBox(png: string, min = 48) {
+  const stdout = await new Response(Bun.spawn(["ffmpeg", "-v", "error", "-i", png, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { stdout: "pipe" }).stdout).bytes();
+  let left = Infinity, top = Infinity, right = -1, bottom = -1;
+  for (let y = 0; y < 1920; y++)
+    for (let x = 0; x < 1080; x++)
+      if (stdout[(y * 1080 + x) * 4 + 3]! > min) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+  return { left, top, right: right + 1, bottom: bottom + 1 };
+}
+
+describe("safe zone, measured on rendered frames", () => {
+  test(
+    "AC:safe-zone every style keeps captions, title, logo, lower third and scripture inside the safe zone (Chrome render, scrims off)",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "studio-safezone-"));
+      try {
+        // A placeholder logo: a wide synthetic PNG (the logo box must contain any aspect ratio).
+        const logoPng = join(dir, "logo.png");
+        await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=white:s=600x200", "-frames:v", "1", logoPng]);
+        const logo = `data:image/png;base64,${Buffer.from(await Bun.file(logoPng).arrayBuffer()).toString("base64")}`;
+        const { renderStill, selectComposition } = await import("@remotion/renderer");
+        const serveUrl = await captionBundle({});
+        for (const id of CAPTION_STYLE_IDS) {
+          for (const display of ["card", "tag"] as const) {
+            const inputProps = worstCase(display, logo) as unknown as Record<string, unknown>;
+            const composition = await selectComposition({ serveUrl, id, inputProps });
+            // Entrances (frames 1, 3, 8, 20), everything up (120: lower third, scripture, a caption line), the
+            // lower third leaving (200) and scripture leaving (230).
+            for (const frame of [1, 3, 8, 20, 120, 200, 230]) {
+              const out = join(dir, `${id}-${display}-${frame}.png`);
+              await renderStill({ serveUrl, composition, inputProps, frame, output: out, imageFormat: "png" });
+              const b = await inkBox(out);
+              if (frame === 120) {
+                // Not vacuous: something is drawn at the top (title/logo) and in the caption region.
+                expect(b.top).toBeLessThan(REGIONS.title.top + 40);
+                expect(b.bottom).toBeGreaterThan(REGIONS.captions.top);
+              }
+              expect({ id, display, frame, inside: b.left >= SAFE_ZONE.left && b.top >= SAFE_ZONE.top && b.right <= SAFE_ZONE.right && b.bottom <= SAFE_ZONE.bottom, b }).toEqual({ id, display, frame, inside: true, b });
+            }
+          }
+        }
+        // A very long title (no short title) with a logo and a scripture card: the top block stays inside its region.
+        for (const id of CAPTION_STYLE_IDS) {
+          const inputProps = {
+            ...worstCase("card", logo),
+            title: Array.from({ length: 4 }, () => LONG).join(" "),
+            speaker: undefined,
+            brand: { colors: ["#e0457b"], logo },
+            lines: [],
+          } as unknown as Record<string, unknown>;
+          const composition = await selectComposition({ serveUrl, id, inputProps });
+          const out = join(dir, `${id}-longtitle.png`);
+          await renderStill({ serveUrl, composition, inputProps, frame: 120, output: out, imageFormat: "png" });
+          // Solid ink only: panels and text are opaque; soft shadows (at most 35% alpha) may spill a few px, and
+          // stay inside the safe zone (checked above).
+          const b = await inkBox(out, 128);
+          const r = REGIONS.title;
+          expect(b.bottom).toBeGreaterThan(REGIONS.logo.bottom); // the title and card are drawn, not just the logo
+          expect({ id, inside: b.left >= r.left && b.top >= r.top && b.right <= r.right && b.bottom <= r.bottom, b }).toEqual({ id, inside: true, b });
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    900_000,
+  );
+});
+
+/** Every frame of a PNG sequence (ffmpeg image2 input args) as raw RGBA, one Uint8Array per frame. */
+async function rgbaFrames(input: string[]): Promise<Uint8Array[]> {
+  const buf = await new Response(Bun.spawn(["ffmpeg", "-v", "error", ...input, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { stdout: "pipe" }).stdout).bytes();
+  const size = 1080 * 1920 * 4;
+  return Array.from({ length: buf.length / size }, (_, i) => buf.subarray(i * size, (i + 1) * size));
+}
+
+describe("drawing only the frames that change", () => {
+  test(
+    "AC:caption-timing every style: the layer drawn from unique frames is pixel-identical, frame for frame, to drawing every frame",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "studio-uniq-"));
+      try {
+        const { renderFrames, selectComposition } = await import("@remotion/renderer");
+        const serveUrl = await captionBundle({});
+        // 8 s: the title entrance, the On air lower third in (0.3 s) and out (6.5 s), scripture in and out, words
+        // 1 to 6 frames apart (Pop's spring and Clean's fade overlap the next word).
+        const props = {
+          title: "Grace Changes Everything",
+          showTitle: true,
+          speaker: "Pastor Example",
+          brand: { name: "Example Church" },
+          scripture: { reference: "John 3:16", text: "For God so loved the world.", display: "card" as const, startSeconds: 2, endSeconds: 5 },
+          lines: [
+            { text: "GRACE IS NOT A REWARD", startSeconds: 0.2, endSeconds: 2.0, words: [0.2, 0.5, 0.55, 0.6, 1.4] },
+            { text: "IT IS A GIFT", startSeconds: 2.0, endSeconds: 4.0, words: [2.0, 2.04, 2.5, 3.0] },
+            { text: "FOR EVERYONE WHO ASKS", startSeconds: 4.5, endSeconds: 7.9, words: [4.5, 5.0, 6.0, 7.88] },
+          ],
+        };
+        for (const id of CAPTION_STYLE_IDS) {
+          const full = join(dir, `${id}-full`);
+          const layerProps = { ...props, fps: FPS, durationSeconds: 8 } as unknown as Record<string, unknown>;
+          const composition = await selectComposition({ serveUrl, id, inputProps: layerProps });
+          await renderFrames({ serveUrl, composition, inputProps: layerProps, imageFormat: "png", outputDir: full, onStart: () => {}, onFrameUpdate: () => {} });
+          const names = (await Array.fromAsync(new Bun.Glob("*.png").scan(full))).sort();
+          const m = names[0]!.match(/^(.*?)(\d+)\.png$/)!;
+          const a = await rgbaFrames(["-framerate", "30000/1001", "-start_number", "0", "-i", join(full, `${m[1]}%0${m[2]!.length}d.png`)]);
+          const work = join(dir, `${id}-uniq`);
+          const layer = await renderCaptionLayer({ style: id, props, fps: FPS, durationSeconds: 8, workDir: work, env: {} });
+          const b = await rgbaFrames(layer.layerInput);
+          expect(b.length).toBe(a.length);
+          const differ = a.flatMap((fa, i) => (Buffer.compare(Buffer.from(fa), Buffer.from(b[i]!)) === 0 ? [] : [i]));
+          expect({ id, drawn: layer.drawn < layer.frames, differ }).toEqual({ id, drawn: true, differ: [] });
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    600_000,
+  );
+});

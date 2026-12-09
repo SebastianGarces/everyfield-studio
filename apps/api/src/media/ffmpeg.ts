@@ -301,8 +301,11 @@ export function reelArgs(opts: {
   endSeconds: number;
   /** A steady 9:16 crop, or the whole frame centred over a blurred fill (`fit`). */
   frame: { framing: "crop"; x: number; width: number; height: number } | { framing: "fit" };
-  /** ffconcat list of caption strips, or null for no captions. */
-  captions: { list: string; top: number } | null;
+  /**
+   * Captions: an ffconcat list of PNG strips placed at `top` (resvg renderer), or a full-frame transparent layer
+   * given as ffmpeg input args (Remotion renderer, `remotion-captions.ts`), or null for none.
+   */
+  captions: { list: string; top: number } | { layerInput: string[] } | null;
 }): string[] {
   const { width, height } = REEL_ASPECT;
   const d = opts.endSeconds - opts.startSeconds;
@@ -315,8 +318,10 @@ export function reelArgs(opts: {
         `[bgsrc]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=30,eq=brightness=-0.12[bg];` +
         `[fgsrc]scale=${width}:-2:flags=lanczos[fg];[bg][fg]overlay=0:(H-h)/2,setsar=1`;
   const fades = `fade=t=in:d=0.2,fade=t=out:st=${fadeOut}:d=0.3,format=yuv420p`;
+  const capTop = opts.captions && "list" in opts.captions ? opts.captions.top : 0;
+  const capInput = !opts.captions ? [] : "list" in opts.captions ? ["-f", "concat", "-safe", "0", "-i", opts.captions.list] : opts.captions.layerInput;
   const video = opts.captions
-    ? `${base}[base];[1:v:0]format=rgba[cap];[base][cap]overlay=0:${opts.captions.top}:eof_action=pass:format=auto,${fades}[v]`
+    ? `${base}[base];[1:v:0]format=rgba[cap];[base][cap]overlay=0:${capTop}:eof_action=pass:format=auto,${fades}[v]`
     : `${base},${fades}[v]`;
   const audio = `[0:a:0]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,afade=t=in:d=0.15,afade=t=out:st=${fadeOut}:d=0.3[a]`;
   return [
@@ -324,7 +329,7 @@ export function reelArgs(opts: {
     "-ss", opts.startSeconds.toFixed(3),
     "-t", d.toFixed(3),
     "-i", opts.input,
-    ...(opts.captions ? ["-f", "concat", "-safe", "0", "-i", opts.captions.list] : []),
+    ...capInput,
     "-filter_complex", `${video};${audio}`,
     "-map", "[v]", "-map", "[a]",
     "-t", d.toFixed(3),

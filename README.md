@@ -128,6 +128,15 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
 - **Build on the machine that runs it.** `bun run build` copies the native caption renderer (`@resvg/resvg-js`) for
   the build machine's platform only (darwin-arm64 on an Apple Silicon Mac). A `dist/` built there fails at import on
   an Intel Mac or Linux; run `bun install && bun run build` on the target machine instead of copying `dist/`.
+- **Caption styles (Remotion), off by default.** `STUDIO_CAPTION_RENDERER=remotion` makes reel-render draw captions
+  with one of seven styles (`packages/captions`: CaptionsOnly, KaraokeBanner, Bold, Pop, Clean, OnAir, Glow; pick with
+  `STUDIO_CAPTION_STYLE`; blank uses the default look, Captions only). Remotion draws only the graphics as a transparent PNG sequence and the
+  same ffmpeg pass overlays it, so crop, fades, loudness and encode don't change. Blank or `resvg` keeps today's
+  captions. Fonts are bundled (SIL OFL, `packages/captions/public/fonts`); nothing is fetched at render time. The
+  first render downloads Remotion's headless Chrome (~140 MB) into `node_modules`, and on Linux Chrome needs the
+  usual shared libraries (nss, atk, cups, gbm). Remotion is free for teams of up to 3 people; past that it needs a
+  company license. `STUDIO_REMOTION_CONCURRENCY` sets Chrome tabs per render. Render a real clip through the handler
+  against a throwaway database: `bun apps/api/scripts/caption-proof.ts <master.mp4> <clip.json> <words.json> <out>`.
 - **Run with `bun run build && bun run start`, not `dev`.** `dev` restarts the API and worker on every file save; a
   render in progress is stopped and starts over from the beginning (no attempt is lost, and no half-written master
   is kept, but a 90-minute render begins again).
