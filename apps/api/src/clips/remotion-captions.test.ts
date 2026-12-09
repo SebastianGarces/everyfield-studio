@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CAPTION_STYLE_IDS, type CaptionLayerProps, SAFE_ZONE } from "@studio/captions";
+import { CAPTION_STYLE_IDS, type CaptionLayerProps, REGIONS, SAFE_ZONE } from "@studio/captions";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -96,7 +96,6 @@ describe("safe zone, measured on rendered frames", () => {
         const logo = `data:image/png;base64,${Buffer.from(await Bun.file(logoPng).arrayBuffer()).toString("base64")}`;
         const { renderStill, selectComposition } = await import("@remotion/renderer");
         const serveUrl = await captionBundle({});
-        const boxes: Record<string, unknown> = {};
         for (const id of CAPTION_STYLE_IDS) {
           for (const display of ["card", "tag"] as const) {
             const inputProps = worstCase(display, logo) as unknown as Record<string, unknown>;
@@ -105,7 +104,9 @@ describe("safe zone, measured on rendered frames", () => {
             const out = join(dir, `${id}-${display}.png`);
             await renderStill({ serveUrl, composition, inputProps, frame: 120, output: out, imageFormat: "png" });
             const b = await inkBox(out);
-            boxes[`${id}/${display}`] = b;
+            // Not vacuous: something is drawn at the top (title/logo) and in the caption region.
+            expect(b.top).toBeLessThan(REGIONS.title.top + 40);
+            expect(b.bottom).toBeGreaterThan(REGIONS.captions.top);
             expect({ id, display, inside: b.left >= SAFE_ZONE.left && b.top >= SAFE_ZONE.top && b.right <= SAFE_ZONE.right && b.bottom <= SAFE_ZONE.bottom, b }).toEqual({ id, display, inside: true, b });
           }
         }
