@@ -23,8 +23,11 @@ const hasFfmpeg = Bun.which("ffmpeg") !== null && Bun.which("ffprobe") !== null;
 const mediaDir = await mkdtemp(join(tmpdir(), "studio-reel-remotion-"));
 const saved = { renderer: process.env.STUDIO_CAPTION_RENDERER, style: process.env.STUDIO_CAPTION_STYLE };
 afterAll(async () => {
-  process.env.STUDIO_CAPTION_RENDERER = saved.renderer;
-  process.env.STUDIO_CAPTION_STYLE = saved.style;
+  // Test files share one process: put the env back exactly (assigning undefined would store the string "undefined").
+  for (const [k, v] of [["STUDIO_CAPTION_RENDERER", saved.renderer], ["STUDIO_CAPTION_STYLE", saved.style]] as const) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   setCaptionPropsSource(async () => ({}));
   await tdb?.drop();
   await rm(mediaDir, { recursive: true, force: true });
