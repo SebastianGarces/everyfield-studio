@@ -7,7 +7,7 @@ import { run } from "../media/ffmpeg.ts";
 import type { Clip, Db } from "@studio/db";
 import type { AiModel } from "../ai/model.ts";
 import { overlayTitle } from "./caption-look.ts";
-import { captionBundle, captionRenderer, fpsArg, parseRate, plainCaptionError, renderCaptionLayer, sentenceCaseLines } from "./remotion-captions.ts";
+import { captionBundle, captionRenderer, fpsArg, parseRate, plainCaptionError, recaseLegacyLines, renderCaptionLayer } from "./remotion-captions.ts";
 
 describe("caption renderer settings", () => {
   test("AC:renderer-default STUDIO_CAPTION_RENDERER unset means Remotion (styles and branding); resvg is the kill switch; nothing else is accepted", () => {
@@ -58,24 +58,31 @@ describe("caption renderer settings", () => {
   });
 });
 
-describe("sentence case from the transcript", () => {
-  test("caption words take the transcript's casing; retyped words are lower-cased, capitalised after a sentence end; counts never change", () => {
-    const transcript = [
-      { text: "I", startSeconds: 100.4 },
-      { text: "think", startSeconds: 100.48 },
-      { text: "God", startSeconds: 100.8 },
-      { text: "saves.", startSeconds: 101.1 },
-      { text: "Jesus", startSeconds: 101.5 },
-      { text: "wept.", startSeconds: 101.9 },
-    ];
+describe("recasing captions stored in capitals (clips made before captions kept their case)", () => {
+  const transcript = [
+    { text: "Thank", startSeconds: 10.0 },
+    { text: "you,", startSeconds: 10.3 },
+    { text: "Brian,", startSeconds: 10.6 },
+    { text: "I", startSeconds: 11.0 },
+    { text: "think", startSeconds: 11.2 },
+    { text: "God", startSeconds: 11.5 },
+    { text: "saves.", startSeconds: 11.8 },
+  ];
+
+  test("AC:CAPTION-CASE-4 only a word that is exactly the transcript word in capitals is recased; a retyped word stays exactly as stored", () => {
     const lines = [
-      { text: "I THINK GOD SAVES.", startSeconds: 0.4, endSeconds: 1.4, words: [0.4, 0.48, 0.8, 1.1] },
-      // "WEPT." retyped by the pastor as "CRIED." and "AMEN" added: no transcript match.
-      { text: "JESUS CRIED. AMEN", startSeconds: 1.5, endSeconds: 2.5, words: [1.5, 1.9, 2.2] },
+      // "BRIAN," retyped by a person as "BRYAN,": not the transcript's word, so it is left in capitals for them to fix.
+      { text: "THANK YOU, BRYAN,", startSeconds: 0, endSeconds: 0.9, words: [0, 0.3, 0.6] },
+      // "SAVES." retyped as "Saves!" and a word added: neither matches, both stay as stored.
+      { text: "I THINK GOD Saves! AMEN", startSeconds: 1.0, endSeconds: 2.5, words: [1.0, 1.2, 1.5, 1.8, 2.2] },
     ];
-    const out = sentenceCaseLines(lines, transcript, 100);
-    expect(out.map((l) => l.text)).toEqual(["I think God saves.", "Jesus cried. Amen"]);
-    expect(out.map((l) => l.words)).toEqual(lines.map((l) => l.words));
+    const out = recaseLegacyLines(lines, transcript, 10);
+    expect(out.lines.map((l) => l.text)).toEqual(["Thank you, BRYAN,", "I think God Saves! AMEN"]);
+    // "THANK", "YOU,", "THINK", "GOD": "I" already reads as the transcript does.
+    expect(out.words).toBe(4);
+    expect(out.lines.map((l) => l.words)).toEqual(lines.map((l) => l.words));
+    // Running it again on its own output changes nothing.
+    expect(recaseLegacyLines(out.lines, transcript, 10)).toEqual({ lines: out.lines, words: 0 });
   });
 });
 

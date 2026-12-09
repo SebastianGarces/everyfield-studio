@@ -7,7 +7,7 @@ import type { AiModel } from "../ai/model.ts";
 import { wordsKey } from "../jobs/handlers/make-clips.ts";
 import type { MediaStorage } from "../media/storage.ts";
 import { mediaPath } from "../routes/sermons.ts";
-import { sentenceCaseLines } from "./remotion-captions.ts";
+import { recaseLegacyLines } from "./remotion-captions.ts";
 
 /**
  * A clip's caption look as Studio stores it: the clip's choices (style, top title, scripture, overlay title), the
@@ -75,16 +75,88 @@ export function toClipLook(c: Clip): ClipLook {
 }
 
 /**
- * The caption lines as the styles draw them: sentence case from the transcript the captions came from, when it is
- * cached (else they stay in capitals, as stored).
+ * The caption lines as the styles draw them: as stored. A clip still in capitals (`captionsCased` false: made before
+ * captions kept their case, and not yet recased by `caseLegacyCaptions`) is recased the same strict way for the render
+ * when its transcript is cached, else drawn as stored.
  */
 export async function styledLines(storage: MediaStorage, clip: Clip, sermon: Pick<Sermon, "id" | "churchId">) {
   const lines = clip.captions.filter((l) => l.text.trim());
-  const wk = wordsKey(sermon.churchId, sermon.id, clip.editRevision);
-  if (!(await storage.exists(wk))) return lines;
-  const transcript = ((await storage.file(wk).json()) as { words: { text: string; startSeconds: number }[] }).words;
-  return sentenceCaseLines(lines, transcript, clip.startSeconds);
+  if (clip.captionsCased) return lines;
+  const transcript = await cachedWords(storage, sermon, clip.editRevision);
+  return transcript ? recaseLegacyLines(lines, transcript, clip.startSeconds).lines : lines;
 }
+
+async function cachedWords(storage: MediaStorage, sermon: Pick<Sermon, "id" | "churchId">, editRevision: number) {
+  const wk = wordsKey(sermon.churchId, sermon.id, editRevision);
+  if (!(await storage.exists(wk))) return null;
+  return ((await storage.file(wk).json()) as { words: { text: string; startSeconds: number }[] }).words;
+}
+
+/**
+ * At API start: clips made before captions kept their case have them in capitals. Recase each from its transcript
+ * (`recaseLegacyLines`: only words that are exactly the capitals of the transcript word at that time; a word a person
+ * retyped stays as stored) and mark it cased, so the editor shows and compares the real case. No re-render.
+ *
+ * The captions as they were go to `captionsBeforeRecase`, so `REVERT_RECASE_SQL` restores them exactly; any later
+ * edit or trim clears that copy. Idempotent: only clips still uncased are read, and a clip is written only while
+ * still uncased at the caption revision it was read at (so a concurrent edit wins). A clip whose transcript is gone
+ * stays as it is and is tried again next start.
+ */
+export async function caseLegacyCaptions(
+  db: Db,
+  storage: MediaStorage,
+  log: (message: string) => void = console.error,
+): Promise<{ clips: number; words: number; skipped: number }> {
+  const done = { clips: 0, words: 0, skipped: 0 };
+  // A data fix-up never keeps the app down: any failure is logged and that clip stays uncased (drawn as stored).
+  let rows: { clip: Clip; sermon: { id: string; churchId: string } }[];
+  try {
+    rows = await db
+      .select({ clip: clips, sermon: { id: sermons.id, churchId: sermons.churchId } })
+      .from(clips)
+      .innerJoin(sermons, eq(sermons.id, clips.sermonId))
+      .where(eq(clips.captionsCased, false));
+  } catch (err) {
+    log(`captions: recase skipped: ${err instanceof Error ? err.message : String(err)}`);
+    return done;
+  }
+  // One read of a sermon's transcript per edit, however many of its clips need it.
+  const transcripts = new Map<string, Promise<Awaited<ReturnType<typeof cachedWords>>>>();
+  for (const { clip, sermon } of rows) {
+    try {
+      const key = wordsKey(sermon.churchId, sermon.id, clip.editRevision);
+      if (!transcripts.has(key)) transcripts.set(key, cachedWords(storage, sermon, clip.editRevision));
+      const transcript = await transcripts.get(key)!;
+      if (!transcript) continue;
+      const { lines, words } = recaseLegacyLines(clip.captions, transcript, clip.startSeconds);
+      const updated = await db
+        .update(clips)
+        .set({ captions: lines, captionsCased: true, captionsBeforeRecase: clip.captions })
+        .where(and(eq(clips.id, clip.id), eq(clips.captionsCased, false), eq(clips.captionRevision, clip.captionRevision)))
+        .returning({ id: clips.id });
+      if (updated.length) {
+        done.clips++;
+        done.words += words;
+      }
+    } catch (err) {
+      done.skipped++;
+      log(`captions: recase skipped clip ${clip.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return done;
+}
+
+/**
+ * Undo `caseLegacyCaptions`: every recased clip nobody has edited or trimmed since gets its captions back exactly as
+ * stored before (capitals) and is marked uncased again. One statement; ROOT-CAUSE.md in the design repo shows the
+ * command.
+ */
+export const REVERT_RECASE_SQL =
+  "UPDATE clips SET captions = captions_before_recase, captions_cased = false, captions_before_recase = NULL WHERE captions_before_recase IS NOT NULL";
+
+/** The one start-up log line. */
+export const recaseLogLine = (r: { clips: number; words: number; skipped: number }) =>
+  `captions: recased ${r.words} words in ${r.clips} older clips (retyped words left as stored)${r.skipped ? `; ${r.skipped} skipped, see above` : ""}`;
 
 /**
  * Everything that decides the clip's caption layer. The logo goes to the render as a `data:` URL read from local

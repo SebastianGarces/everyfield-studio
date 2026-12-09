@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { env } from "./env.ts";
 import { describeLocalAi } from "./ai/model.ts";
 import { describeLocalAligner } from "./clips/aligner.ts";
+import { caseLegacyCaptions, recaseLogLine } from "./clips/caption-look.ts";
 import { warmCaptionBrowser } from "./clips/remotion-captions.ts";
 import { describeLocalTranscriber } from "./edit/transcriber.ts";
 import { handlers } from "./jobs/handlers/index.ts";
@@ -21,6 +22,7 @@ const { db, close } = createDb(env.databaseUrl);
 // Media URLs are same-origin paths (`/media/...`): the web app proxies them to this local-only API.
 const storage = createLocalStorage(env.mediaDir, "");
 await useChildRegistry(join(env.mediaDir, ".run", "children"));
+console.log(recaseLogLine(await caseLegacyCaptions(db, storage)));
 const youtube = await startYouTube(db);
 const server = startServer(db, storage, youtube);
 const controller = new AbortController();

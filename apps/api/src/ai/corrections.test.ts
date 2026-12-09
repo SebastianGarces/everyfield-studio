@@ -43,6 +43,6 @@ describe("caption corrections: applied to the words", () => {
     expect(out[2]).toEqual({ startSeconds: 2, endSeconds: 2.8, text: "navel", heard: "naval" });
     expect(out[6]!.text).toBe("naval"); // after the clip: unchanged
     expect(words[2]!.text).toBe("naval"); // the input is not modified
-    expect(captionLines(out, 0, 5).map((l) => l.text).join(" ")).toContain("NAVEL GAZING");
+    expect(captionLines(out, 0, 5).map((l) => l.text).join(" ")).toContain("navel gazing");
   });
 });

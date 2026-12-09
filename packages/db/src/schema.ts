@@ -221,6 +221,16 @@ export const clips = pgTable(
     score: doublePrecision("score"),
     /** Caption lines, timed from the clip start. Text is editable; timings come from the transcript. */
     captions: jsonb("captions").$type<CaptionLine[]>().notNull().default([]),
+    /**
+     * True when `captions` hold their real case (as transcribed or typed). False on clips made before that, whose
+     * captions were stored in capitals: the API recases them from the transcript at start (`caseLegacyCaptions`).
+     */
+    captionsCased: boolean("captions_cased").notNull().default(true),
+    /**
+     * The captions as stored before the start-up recase changed them (capitals), kept so the recase can be undone
+     * exactly (`REVERT_RECASE_SQL`). Null on clips never recased, and cleared by any later caption edit or trim.
+     */
+    captionsBeforeRecase: jsonb("captions_before_recase").$type<CaptionLine[]>(),
     /** Post text with hashtags for Instagram/TikTok/Shorts: AI-written, then the pastor's edits. */
     socialCaption: text("social_caption"),
     captionRevision: integer("caption_revision").notNull().default(0),
