@@ -285,6 +285,7 @@ const make = async (
       reason: c.why,
       socialCaption: clipCopy(i)?.socialCaption ?? null,
       captions: captionLines(captionWords, c.startSeconds, c.endSeconds),
+      captionsCased: true,
       captionStyle: look?.style ?? DEFAULT_CAPTION_STYLE,
       showTitle: look?.showTitle ?? null,
       captionPlacement: look?.placement ?? DEFAULT_CAPTION_PLACEMENT,

@@ -58,7 +58,7 @@ describe("caption renderer settings", () => {
   });
 });
 
-describe("sentence case from the transcript", () => {
+describe("recasing captions stored in capitals (clips made before captions kept their case)", () => {
   test("caption words take the transcript's casing; retyped words are lower-cased, capitalised after a sentence end; counts never change", () => {
     const transcript = [
       { text: "I", startSeconds: 100.4 },
@@ -76,6 +76,18 @@ describe("sentence case from the transcript", () => {
     const out = sentenceCaseLines(lines, transcript, 100);
     expect(out.map((l) => l.text)).toEqual(["I think God saves.", "Jesus cried. Amen"]);
     expect(out.map((l) => l.words)).toEqual(lines.map((l) => l.words));
+  });
+
+  test("AC:CAPTION-CASE-4 a retyped name keeps the capital of the word it replaced: BRIAN fixed to BRYAN reads Bryan, not bryan", () => {
+    const transcript = [
+      { text: "Thank", startSeconds: 10.0 },
+      { text: "you,", startSeconds: 10.3 },
+      { text: "Brian,", startSeconds: 10.6 },
+      { text: "for", startSeconds: 11.0 },
+      { text: "coming.", startSeconds: 11.2 },
+    ];
+    const lines = [{ text: "THANK YOU, BRYAN, FOR COMING.", startSeconds: 0, endSeconds: 1.5, words: [0, 0.3, 0.6, 1.0, 1.2] }];
+    expect(sentenceCaseLines(lines, transcript, 10).map((l) => l.text)).toEqual(["Thank you, Bryan, for coming."]);
   });
 });
 

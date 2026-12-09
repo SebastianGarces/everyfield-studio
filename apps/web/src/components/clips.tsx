@@ -1,9 +1,11 @@
-import { CLIP_RULES, CLIP_STEPS, clipKeep, formatClipLength, KEEP_LABELS, redoConfirmLine, redoPlan, sharePackName, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
-import { useMutation } from "@tanstack/react-query";
+import { CLIP_RULES, CLIP_STEPS, clipKeep, displayText, formatClipLength, KEEP_LABELS, redoConfirmLine, redoPlan, sharePackName, type ClipSummary, type SermonDetail, type YouTubeVisibility } from "@studio/shared";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { editCaptions, editClipPost, makeClips, postClipYouTube, redoClips, removeClip } from "../lib/api";
+import { captionPreviewQuery, editCaptions, editClipPost, makeClips, postClipYouTube, redoClips, removeClip } from "../lib/api";
 import { ConfirmDelete } from "./confirm-delete";
 import { StylePicker } from "./style-picker";
+import type { StudioPlayerHandle } from "./caption-studio-player";
+import { LazyCaptionStudioPlayer } from "./style-player";
 import { clipTools, redoAvailable, sharePackAvailable } from "../lib/clip-tools";
 import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
@@ -650,49 +652,59 @@ const pick = ({ visibility, publishAt }: { visibility: YouTubeVisibility; publis
 
 /* ------------------------------------------------------- caption studio */
 
+/** The caption editor's frame height (9:16). */
+const STUDIO_HEIGHT = 560;
+
 /**
- * Captions edited against the frame they will be burned into. The edited master plays the clip's range in the
- * clip's 9:16 crop with the caption overlaid exactly where the render puts it; the overlay shows what you type as
- * you type it. Focusing a line jumps the frame to that line; playing highlights the line on screen. A strip of
- * caption blocks under the frame is the clip's caption timeline.
+ * Captions edited against the frame they will be drawn on: the clip in its own caption style, placement and branding
+ * (the same Remotion layer the render draws), showing what you type as you type it, in the case you type it. Focusing
+ * a line jumps the frame to that line; playing highlights the line on screen. A strip of caption blocks under the
+ * frame is the clip's caption timeline.
  */
 export function CaptionStudio({ clip, sermon, onSaved }: { clip: ClipSummary; sermon: SermonDetail; onSaved: () => void }) {
   const refresh = useRefresh(sermon.id);
   const [texts, setTexts] = useState(clip.captions.map((l) => l.text));
-  const changedCount = texts.filter((t, i) => t.trim().toUpperCase() !== clip.captions[i]!.text).length;
+  // Exactly as the server stores it: "bryan" to "Bryan" is a change.
+  const isEdited = (i: number) => displayText(texts[i]!) !== clip.captions[i]!.text;
+  const changedCount = clip.captions.filter((_, i) => isEdited(i)).length;
   const save = useMutation({
     mutationFn: () => editCaptions(clip.id, clip.captionRevision, texts),
     onSuccess: onSaved,
     onSettled: refresh,
   });
+  // The frame plays the clip's own look (style, placement, branding) as the render draws it, with the lines as typed.
+  // Until the clip's first render there is no plain clip to draw on: the master plays with a plain overlay instead.
+  const preview = useQuery(captionPreviewQuery(clip.id, clip.captionRevision));
+  const styled = !preview.error;
+  const lines = useMemo(() => clip.captions.map((l, i) => ({ ...l, text: displayText(texts[i]!) })).filter((l) => l.text), [clip.captions, texts]);
 
+  const player = useRef<StudioPlayerHandle>(null);
   const video = useRef<HTMLVideoElement>(null);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
   const list = useRef<HTMLOListElement>(null);
-  // Open on the first caption's frame, so the overlay shows from the start.
-  const opening = clip.startSeconds + (clip.captions[0] ? clip.captions[0].startSeconds + 0.15 : 0);
-  const [time, setTime] = useState(opening);
+  // Open on the first caption's frame, so the caption shows from the start. Times are from the clip start.
+  const opening = clip.captions[0] ? clip.captions[0].startSeconds + 0.15 : 0;
+  const [rel, setRel] = useState(opening);
   const [playing, setPlaying] = useState(false);
   const length = clip.endSeconds - clip.startSeconds;
-  const rel = time - clip.startSeconds;
   const active = clip.captions.findIndex((l) => rel >= l.startSeconds && rel < l.endSeconds);
-  const overlay = active >= 0 ? texts[active]!.toUpperCase() : null;
+  const overlay = active >= 0 ? displayText(texts[active]!) || null : null;
 
-  // While playing: follow the video every frame and loop the clip's range.
+  // The plain fallback: follow the master every frame while playing and loop the clip's range.
   useEffect(() => {
-    if (!playing) return;
+    if (styled || !playing) return;
     let raf = 0;
     const tick = () => {
       const v = video.current;
       if (v) {
         if (v.currentTime >= clip.endSeconds) v.currentTime = clip.startSeconds;
-        setTime(v.currentTime);
+        setRel(v.currentTime - clip.startSeconds);
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, clip.startSeconds, clip.endSeconds]);
+  }, [styled, playing, clip.startSeconds, clip.endSeconds]);
 
   // Keep the line on screen visible in the list while playing, without stealing focus.
   useEffect(() => {
@@ -702,24 +714,26 @@ export function CaptionStudio({ clip, sermon, onSaved }: { clip: ClipSummary; se
   }, [active, playing]);
 
   const seekTo = (t: number) => {
-    const v = video.current;
-    if (!v) return;
-    v.currentTime = t;
-    setTime(t);
+    if (styled) player.current?.seek(t);
+    else if (video.current) video.current.currentTime = clip.startSeconds + t;
+    setRel(t);
   };
+  const pause = () => (styled ? player.current?.pause() : video.current?.pause());
   const showLine = (i: number) => {
-    video.current?.pause();
+    pause();
     const l = clip.captions[i]!;
     // A little after the line starts, so the frame is the one the caption first appears on.
-    seekTo(clip.startSeconds + l.startSeconds + Math.min(0.15, (l.endSeconds - l.startSeconds) / 2));
+    seekTo(l.startSeconds + Math.min(0.15, (l.endSeconds - l.startSeconds) / 2));
   };
   const togglePlay = () => {
+    if (playing) return pause();
+    if (styled) return player.current?.play();
     const v = video.current;
     if (!v) return;
-    if (playing) return v.pause();
     if (v.currentTime < clip.startSeconds || v.currentTime >= clip.endSeconds - 0.05) v.currentTime = clip.startSeconds;
     void v.play().catch(() => setPlaying(false));
   };
+  const focusActive = () => active >= 0 && inputs.current[active]?.focus();
 
   if (!sermon.masterUrl) return null;
 
@@ -733,18 +747,42 @@ export function CaptionStudio({ clip, sermon, onSaved }: { clip: ClipSummary; se
       data-testid="caption-editor"
     >
       <div className="mx-auto w-fit space-y-3">
-        <LivePreview
-          clip={clip}
-          src={sermon.masterUrl}
-          videoRef={video}
-          caption={overlay}
-          onPlaying={setPlaying}
-          onTime={setTime}
-          start={opening}
-          height={560}
-          onCaptionClick={() => active >= 0 && inputs.current[active]?.focus()}
-          hint={false}
-        />
+        {styled ? (
+          // Clicking the frame edits the line on screen.
+          <div
+            className="relative cursor-text overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-line"
+            style={{ width: STUDIO_HEIGHT * (9 / 16), height: STUDIO_HEIGHT }}
+            onClick={focusActive}
+            data-testid="caption-studio-frame"
+          >
+            {preview.data ? (
+              <LazyCaptionStudioPlayer
+                ref={player}
+                preview={preview.data}
+                lines={lines}
+                start={opening}
+                onTime={setRel}
+                onPlaying={setPlaying}
+                label={`Preview of ${clip.title} with its captions`}
+              />
+            ) : (
+              <div className="shimmer size-full bg-white/[0.04]" aria-hidden />
+            )}
+          </div>
+        ) : (
+          <LivePreview
+            clip={clip}
+            src={sermon.masterUrl}
+            videoRef={video}
+            caption={overlay}
+            onPlaying={setPlaying}
+            onTime={(t) => setRel(t - clip.startSeconds)}
+            start={clip.startSeconds + opening}
+            height={STUDIO_HEIGHT}
+            onCaptionClick={focusActive}
+            hint={false}
+          />
+        )}
         <div className="flex items-center gap-3">
           <button type="button" className="grid size-10 place-items-center rounded-full bg-cream text-canvas transition-transform duration-150 active:scale-95" onClick={togglePlay} aria-label={playing ? "Pause" : "Play"} data-testid="captions-play">
             <Icon name={playing ? "pause" : "play"} className={`size-4 ${playing ? "" : "translate-x-px"}`} />
@@ -763,7 +801,7 @@ export function CaptionStudio({ clip, sermon, onSaved }: { clip: ClipSummary; se
                 showLine(i);
                 inputs.current[i]?.focus();
               }}
-              className={`absolute inset-y-1 rounded-[4px] transition-colors duration-150 ${i === active ? "bg-ember" : texts[i]!.trim().toUpperCase() !== l.text ? "bg-brand/50" : "bg-white/20 hover:bg-white/35"}`}
+              className={`absolute inset-y-1 rounded-[4px] transition-colors duration-150 ${i === active ? "bg-ember" : isEdited(i) ? "bg-brand/50" : "bg-white/20 hover:bg-white/35"}`}
               style={{ left: `calc(${(l.startSeconds / length) * 100}% + 1px)`, width: `calc(${((l.endSeconds - l.startSeconds) / length) * 100}% - 2px)` }}
             />
           ))}
@@ -782,7 +820,7 @@ export function CaptionStudio({ clip, sermon, onSaved }: { clip: ClipSummary; se
         </div>
         <ol ref={list} className="mt-4 max-h-[min(56vh,520px)] space-y-1 overflow-y-auto pr-1">
           {clip.captions.map((l, i) => {
-            const edited = texts[i]!.trim().toUpperCase() !== l.text;
+            const edited = isEdited(i);
             const on = i === active;
             return (
               <li
@@ -800,7 +838,7 @@ export function CaptionStudio({ clip, sermon, onSaved }: { clip: ClipSummary; se
                     inputs.current[i] = el;
                   }}
                   id={`cap-${clip.id}-${i}`}
-                  className={`w-full rounded-lg bg-white/[0.04] px-3 py-2 text-sm font-semibold uppercase ring-1 ring-inset focus-visible:bg-white/[0.08] focus-visible:outline-2 focus-visible:outline-brand ${edited ? "ring-brand/50" : "ring-line"}`}
+                  className={`w-full rounded-lg bg-white/[0.04] px-3 py-2 text-sm font-semibold ring-1 ring-inset focus-visible:bg-white/[0.08] focus-visible:outline-2 focus-visible:outline-brand ${edited ? "ring-brand/50" : "ring-line"}`}
                   value={texts[i]}
                   maxLength={80}
                   onFocus={() => showLine(i)}

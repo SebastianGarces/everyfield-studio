@@ -104,9 +104,13 @@ export function captionLines(words: Word[], clipStartSeconds: number, clipEndSec
   });
 }
 
-/** Captions read in capitals; stray spaces go. */
+/**
+ * A caption line as stored: stray spaces go, casing stays exactly as transcribed or typed ("Bryan" stays "Bryan").
+ * Styles that read in capitals uppercase when they draw, never in storage, so the editor and its change check see
+ * the real case.
+ */
 export function displayText(text: string): string {
-  return text.replace(/\s+/g, " ").trim().toUpperCase();
+  return text.replace(/\s+/g, " ").trim();
 }
 
 // ── 9:16 framing ──

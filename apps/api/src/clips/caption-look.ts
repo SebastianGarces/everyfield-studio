@@ -75,15 +75,49 @@ export function toClipLook(c: Clip): ClipLook {
 }
 
 /**
- * The caption lines as the styles draw them: sentence case from the transcript the captions came from, when it is
- * cached (else they stay in capitals, as stored).
+ * The caption lines as the styles draw them: as stored. A clip whose captions are still in capitals
+ * (`captionsCased` false, when `caseLegacyCaptions` couldn't recase it) gets sentence case from its transcript when
+ * that is cached, else stays in capitals.
  */
 export async function styledLines(storage: MediaStorage, clip: Clip, sermon: Pick<Sermon, "id" | "churchId">) {
   const lines = clip.captions.filter((l) => l.text.trim());
-  const wk = wordsKey(sermon.churchId, sermon.id, clip.editRevision);
-  if (!(await storage.exists(wk))) return lines;
-  const transcript = ((await storage.file(wk).json()) as { words: { text: string; startSeconds: number }[] }).words;
-  return sentenceCaseLines(lines, transcript, clip.startSeconds);
+  if (clip.captionsCased) return lines;
+  const transcript = await cachedWords(storage, sermon, clip.editRevision);
+  return transcript ? sentenceCaseLines(lines, transcript, clip.startSeconds) : lines;
+}
+
+async function cachedWords(storage: MediaStorage, sermon: Pick<Sermon, "id" | "churchId">, editRevision: number) {
+  const wk = wordsKey(sermon.churchId, sermon.id, editRevision);
+  if (!(await storage.exists(wk))) return null;
+  return ((await storage.file(wk).json()) as { words: { text: string; startSeconds: number }[] }).words;
+}
+
+/**
+ * Once, at API start: clips made before captions kept their case have them in capitals. Recase each from its
+ * transcript (`sentenceCaseLines`, the case the render already drew) and mark it cased, so the caption editor shows
+ * and compares the real case. No re-render: the picture is unchanged. Safe to run twice and alongside an edit: a
+ * clip is written only while it is still uncased at the caption revision it was read at. A clip whose transcript is
+ * gone stays as it is. Returns how many it recased.
+ */
+export async function caseLegacyCaptions(db: Db, storage: MediaStorage): Promise<number> {
+  const rows = await db
+    .select({ clip: clips, sermon: { id: sermons.id, churchId: sermons.churchId } })
+    .from(clips)
+    .innerJoin(sermons, eq(sermons.id, clips.sermonId))
+    .where(eq(clips.captionsCased, false));
+  let done = 0;
+  for (const { clip, sermon } of rows) {
+    const transcript = await cachedWords(storage, sermon, clip.editRevision);
+    if (!transcript) continue;
+    const captions = sentenceCaseLines(clip.captions, transcript, clip.startSeconds);
+    const updated = await db
+      .update(clips)
+      .set({ captions, captionsCased: true })
+      .where(and(eq(clips.id, clip.id), eq(clips.captionsCased, false), eq(clips.captionRevision, clip.captionRevision)))
+      .returning({ id: clips.id });
+    done += updated.length;
+  }
+  return done;
 }
 
 /**

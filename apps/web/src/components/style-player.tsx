@@ -17,3 +17,17 @@ export function LazyStylePlayer(props: React.ComponentProps<typeof StylePlayer>)
     </ClientOnly>
   );
 }
+
+const CaptionStudioPlayer = lazy(() => import("./caption-studio-player"));
+
+/** The caption editor's frame (`caption-studio-player.tsx`), browser only, with the same placeholder. */
+export function LazyCaptionStudioPlayer(props: React.ComponentProps<typeof CaptionStudioPlayer>) {
+  const placeholder = <div className="shimmer size-full bg-black" aria-hidden />;
+  return (
+    <ClientOnly fallback={placeholder}>
+      <Suspense fallback={placeholder}>
+        <CaptionStudioPlayer {...props} />
+      </Suspense>
+    </ClientOnly>
+  );
+}

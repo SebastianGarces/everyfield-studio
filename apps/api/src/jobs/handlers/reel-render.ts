@@ -98,8 +98,8 @@ export const reelRender: JobKindHandler = {
         const font = await captionFont().catch((err: Error) => {
           throw new NonRetryableError(err.message);
         });
-        // Each line grows a word at a time, each word on screen from when it is spoken.
-        const states = captionStates(lines);
+        // Each line grows a word at a time, each word on screen from when it is spoken. This look reads in capitals.
+        const states = captionStates(lines.map((l) => ({ ...l, text: l.text.toUpperCase() })));
         const files = await Promise.all(
           states.map(async (st, i) => {
             const path = join(workDir, `cap-${String(i).padStart(4, "0")}.png`);

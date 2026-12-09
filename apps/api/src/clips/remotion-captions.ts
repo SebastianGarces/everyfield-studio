@@ -23,10 +23,11 @@ export function captionRenderer(env: Record<string, string | undefined> = proces
 }
 
 /**
- * Captions are stored in capitals (`displayText`). Styles that read in sentence case get each word's casing back from
- * the transcript the captions were built from: a caption word takes the transcript word that starts at the same time
- * and reads the same in capitals. A word the pastor retyped has no match and is lower-cased ("I" stays "I"), with a
- * capital after a sentence end. Word counts never change, so timing is untouched.
+ * Recase captions stored in capitals (clips made before captions kept their case: `captionsCased` false). A caption
+ * word takes the transcript word that starts at the same time and reads the same in capitals. A word the pastor
+ * retyped ("BRIAN" fixed to "BRYAN") has no such match: it keeps the capital of the transcript word it replaced
+ * ("Brian", so "Bryan"), else it is lower-cased ("I" stays "I"), with a capital after a sentence end. Word counts
+ * never change, so timing is untouched.
  */
 export function sentenceCaseLines(lines: CaptionLine[], transcript: { text: string; startSeconds: number }[], clipStartSeconds: number): CaptionLine[] {
   const tokens = transcript.flatMap((w) => w.text.trim().split(/\s+/).filter(Boolean).map((text) => ({ text, start: Math.max(0, w.startSeconds - clipStartSeconds) })));
@@ -35,9 +36,11 @@ export function sentenceCaseLines(lines: CaptionLine[], transcript: { text: stri
     const words = l.text.split(" ");
     const cased = words.map((caption, k) => {
       const start = l.words?.[k] ?? l.startSeconds;
-      const match = tokens.find((t) => Math.abs(t.start - start) < 0.0015 && t.text.toUpperCase() === caption);
+      const at = tokens.filter((t) => Math.abs(t.start - start) < 0.0015);
+      const match = at.find((t) => t.text.toUpperCase() === caption);
       let out = match ? match.text : caption === "I" || caption.startsWith("I'") ? caption.charAt(0) + caption.slice(1).toLowerCase() : caption.toLowerCase();
-      if (!match && sentenceStart) out = out.charAt(0).toUpperCase() + out.slice(1);
+      const capitalised = !match && at.length === 1 && /^[^a-z]*[A-Z]/.test(at[0]!.text);
+      if (!match && (sentenceStart || capitalised)) out = out.replace(/[a-z]/, (c) => c.toUpperCase());
       sentenceStart = /[.!?]["”’)]?$/.test(caption);
       return out;
     });

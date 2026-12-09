@@ -372,7 +372,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       expect(await work()).toBe(1);
       const after = (await detail(id)).publishing.clips.clips.find((c) => c.id === first.id)!;
       expect(after).toMatchObject({ status: "ready", captionRevision: 1 });
-      expect(after.captions[0]!.text).toBe("MICAH SAYS");
+      expect(after.captions[0]!.text).toBe("Micah says"); // stored as typed
       expect(after.url).not.toBe(first.url);
       expect((await call(first.url!)).status).toBe(404); // the old render is replaced
 
