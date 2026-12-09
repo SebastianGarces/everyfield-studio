@@ -24,28 +24,29 @@ export function captionRenderer(env: Record<string, string | undefined> = proces
 
 /**
  * Recase captions stored in capitals (clips made before captions kept their case: `captionsCased` false). A caption
- * word takes the transcript word that starts at the same time and reads the same in capitals. A word the pastor
- * retyped ("BRIAN" fixed to "BRYAN") has no such match: it keeps the capital of the transcript word it replaced
- * ("Brian", so "Bryan"), else it is lower-cased ("I" stays "I"), with a capital after a sentence end. Word counts
- * never change, so timing is untouched.
+ * word is recased only when it is exactly the capitals of the transcript word that starts at the same time: it takes
+ * that word's case ("GOD" from "God" becomes "God"). Any other word was typed by a person ("BRYAN" where the transcript
+ * says "Brian") and is left exactly as stored, capitals included, for them to fix. Word counts never change, so timing
+ * is untouched. Returns the lines and how many words changed.
  */
-export function sentenceCaseLines(lines: CaptionLine[], transcript: { text: string; startSeconds: number }[], clipStartSeconds: number): CaptionLine[] {
+export function recaseLegacyLines(
+  lines: CaptionLine[],
+  transcript: { text: string; startSeconds: number }[],
+  clipStartSeconds: number,
+): { lines: CaptionLine[]; words: number } {
   const tokens = transcript.flatMap((w) => w.text.trim().split(/\s+/).filter(Boolean).map((text) => ({ text, start: Math.max(0, w.startSeconds - clipStartSeconds) })));
-  let sentenceStart = true;
-  return lines.map((l) => {
-    const words = l.text.split(" ");
-    const cased = words.map((caption, k) => {
+  let words = 0;
+  const out = lines.map((l) => {
+    const cased = l.text.split(" ").map((stored, k) => {
       const start = l.words?.[k] ?? l.startSeconds;
-      const at = tokens.filter((t) => Math.abs(t.start - start) < 0.0015);
-      const match = at.find((t) => t.text.toUpperCase() === caption);
-      let out = match ? match.text : caption === "I" || caption.startsWith("I'") ? caption.charAt(0) + caption.slice(1).toLowerCase() : caption.toLowerCase();
-      const capitalised = !match && at.length === 1 && /^[^a-z]*[A-Z]/.test(at[0]!.text);
-      if (!match && (sentenceStart || capitalised)) out = out.replace(/[a-z]/, (c) => c.toUpperCase());
-      sentenceStart = /[.!?]["”’)]?$/.test(caption);
-      return out;
+      const match = tokens.find((t) => Math.abs(t.start - start) < 0.0015 && t.text.toUpperCase() === stored);
+      if (!match || match.text === stored) return stored;
+      words++;
+      return match.text;
     });
     return { ...l, text: cased.join(" ") };
   });
+  return { lines: out, words };
 }
 
 /** Remotion's Chrome tabs per render. Measured best on the 18-core dev Mac (SPEED.md); override per machine. */

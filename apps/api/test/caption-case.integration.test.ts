@@ -8,12 +8,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { churches, churchSettings, clips, processingJobs, sermons } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
 import type { CaptionLine, ClipSummary } from "@studio/shared";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app.ts";
-import { caseLegacyCaptions, styledLines } from "../src/clips/caption-look.ts";
+import { caseLegacyCaptions, REVERT_RECASE_SQL, styledLines } from "../src/clips/caption-look.ts";
 import { wordsKey } from "../src/jobs/handlers/make-clips.ts";
 import { createLocalStorage } from "../src/media/storage.ts";
 
@@ -83,18 +83,36 @@ describe.skipIf(!tdb)("caption case (throwaway Postgres)", () => {
     expect((await styledLines(storage, clip, sermon)).map((l) => l.text)).toEqual(["Thank you, Bryan, for coming."]);
   });
 
-  test("AC:CAPTION-CASE-4 a clip stored in capitals is recased once at start; a retyped name keeps its capital; no re-render", async () => {
-    // As stored before this change: capitals, with "BRIAN" already retyped as "BRYAN".
-    const { clip } = await seed({ captions: [line("THANK YOU, BRYAN, FOR COMING.", 0, 1.9, [0, 0.3, 0.6, 1.0, 1.2]), line("GOD IS NEAR.", 2, 2.9, [2, 2.3, 2.5])], captionsCased: false });
-    expect(await caseLegacyCaptions(db, storage)).toBeGreaterThanOrEqual(1);
+  test("AC:CAPTION-CASE-4 AC:CAPTION-CASE-5 a clip stored in capitals is recased at start without touching retyped words, idempotently, with no re-render; one statement undoes it exactly", async () => {
+    // As stored before this change: capitals, with "BRIAN" already retyped by the pastor as "BRYAN".
+    const before = [line("THANK YOU, BRYAN, FOR COMING.", 0, 1.9, [0, 0.3, 0.6, 1.0, 1.2]), line("GOD IS NEAR.", 2, 2.9, [2, 2.3, 2.5])];
+    const { clip } = await seed({ captions: before, captionsCased: false });
+    // A second old clip the pastor fixes after the recase: the revert must leave their fix alone.
+    const { clip: edited } = await seed({ captions: [line("GOD IS NEAR.", 2, 2.9, [2, 2.3, 2.5])], captionsCased: false });
+
+    const first = await caseLegacyCaptions(db, storage);
+    expect(first.clips).toBeGreaterThanOrEqual(2);
     const row = await reload(clip.id);
     expect({ captions: row.captions.map((l) => l.text), cased: row.captionsCased, revision: row.captionRevision }).toEqual({
-      captions: ["Thank you, Bryan, for coming.", "God is near."],
+      // The retyped name stays exactly as stored, in capitals, for the pastor to fix.
+      captions: ["Thank you, BRYAN, for coming.", "God is near."],
       cased: true,
       revision: 0,
     });
-    expect(row.captions.map((l) => l.words)).toEqual(clip.captions.map((l) => l.words));
-    // Safe to run again: nothing left to recase.
-    expect(await caseLegacyCaptions(db, storage)).toBe(0);
+    expect(row.captions.map((l) => l.words)).toEqual(before.map((l) => l.words));
+    expect(row.captionsBeforeRecase).toEqual(before);
+    // Idempotent: nothing left to recase, nothing changes.
+    expect(await caseLegacyCaptions(db, storage)).toEqual({ clips: 0, words: 0 });
+    expect((await reload(clip.id)).captions).toEqual(row.captions);
+
+    // The pastor fixes the second clip after the recase: their edit clears its revert copy.
+    expect((await send(`/api/clips/${edited.id}/captions`, { captionRevision: 0, texts: ["God is so near."] })).status).toBe(202);
+    expect((await reload(edited.id)).captionsBeforeRecase).toBeNull();
+
+    // The revert: the recased clip is back exactly as stored before; the edited one keeps the pastor's text.
+    await db.execute(sql.raw(REVERT_RECASE_SQL));
+    const reverted = await reload(clip.id);
+    expect({ captions: reverted.captions, cased: reverted.captionsCased, copy: reverted.captionsBeforeRecase }).toEqual({ captions: before, cased: false, copy: null });
+    expect((await reload(edited.id)).captions.map((l) => l.text)).toEqual(["God is so near."]);
   });
 });

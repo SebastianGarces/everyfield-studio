@@ -325,7 +325,7 @@ export async function editCaptions(db: Db, clipId: string, req: Request): Promis
     if (captions.every((l, i) => l.text === c.captions[i]!.text)) return json(toClipSummary(c));
     const [next] = await tx
       .update(clips)
-      .set({ captions, captionRevision: c.captionRevision + 1, status: "pending", lastError: null, handEditedAt: new Date() })
+      .set({ captions, captionsBeforeRecase: null, captionRevision: c.captionRevision + 1, status: "pending", lastError: null, handEditedAt: new Date() })
       .where(eq(clips.id, c.id))
       .returning();
     await enqueueReel(tx, next!);
@@ -363,6 +363,7 @@ export async function trimClip(db: Db, storage: MediaStorage, clipId: string, re
         ...window,
         captions: captionLines(words, window.startSeconds, window.endSeconds),
         captionsCased: true,
+        captionsBeforeRecase: null,
         captionRevision: c.captionRevision + 1,
         status: "pending",
         lastError: null,
