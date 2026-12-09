@@ -3,7 +3,7 @@ import type React from "react";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { continueRender, delayRender, Img, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { type ResolvedColors, resolveColors } from "../brand.ts";
-import { boxWidth, layoutCaption, REGIONS, titleLeft } from "../layout.ts";
+import { type Box, boxWidth, layoutCaption, REGIONS, regionsFor, titleLeft } from "../layout.ts";
 import { SPRINGS } from "../motion.ts";
 import { titleShown } from "../styles.ts";
 import { CAPTION_STYLES } from "../styles.ts";
@@ -22,6 +22,8 @@ export interface StyleContext {
   colors: ResolvedColors;
   hasLogo: boolean;
   hasTitle: boolean;
+  /** Where the lower-left stack, captions and scripture tag go on this clip (they move up when the tag is on). */
+  regions: { lowerLeft: Box; captions: Box; tag: Box };
   /** The church's font, or the style's own `fallback`. */
   font: (fallback: FontFace) => FontFace;
 }
@@ -37,6 +39,7 @@ export const StyleProvider: React.FC<{ id: CaptionStyleId; props: CaptionLayerPr
       colors: resolveColors(id, props.brand),
       hasLogo: nonBlank(props.brand?.logo),
       hasTitle: titleShown(id, props),
+      regions: regionsFor(props.scripture?.display === "tag" && nonBlank(props.scripture.reference)),
       font: (fallback) => (props.brand?.font ? FONTS[props.brand.font] : fallback),
     }),
     [id, props],
@@ -132,8 +135,9 @@ export const Logo: React.FC = () => {
 };
 
 /**
- * A spring that lands exactly on 1 once it is within 1e-3 of it (Pop's slowest spring takes about 1 s; see motion.ts). Remotion's springs only
- * approach 1, which would keep repainting a settled element by sub-pixel amounts; motion.ts relies on this.
+ * A spring that lands exactly on 1 once it is within 1e-3 of it (Pop's slowest spring takes about 1 s; see
+ * motion.ts). Remotion's springs only approach 1, which would keep repainting a settled element by sub-pixel amounts;
+ * motion.ts relies on this.
  */
 export function settledSpring(o: Parameters<typeof spring>[0]): number {
   const v = spring(o);
@@ -174,14 +178,17 @@ export const ScriptureCard: React.FC<{ font: FontFace }> = ({ font }) => {
   );
 };
 
-/** The scripture tag: a small pill, lower left, above the captions. */
+/** The scripture tag: a small pill in the lower-left corner of the safe zone, under the captions. */
 export const ScriptureTag: React.FC<{ font: FontFace }> = ({ font }) => {
-  const { colors, font: pick } = useStyle();
+  const { colors, font: pick, regions } = useStyle();
   const sc = useScripture("tag");
   if (!sc) return null;
+  const r = regions.tag;
   return (
-    <div style={{ opacity: sc.v, alignSelf: "flex-start", background: colors.scripture.background, borderRadius: 10, padding: "8px 18px", ...fontCss(pick(font), 700), fontSize: 30, color: colors.scripture.text, marginTop: 12 }}>
-      {sc.reference}
+    <div style={{ position: "absolute", left: r.left, top: r.top, width: boxWidth(r), height: r.bottom - r.top, display: "flex", alignItems: "flex-end", justifyContent: "flex-start" }}>
+      <div style={{ opacity: sc.v, maxWidth: "100%", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "clip", background: colors.scripture.background, borderRadius: 10, padding: "8px 18px", ...fontCss(pick(font), 700), fontSize: 30, lineHeight: 1.2, color: colors.scripture.text }}>
+        {sc.reference}
+      </div>
     </div>
   );
 };
@@ -203,20 +210,21 @@ export const TopBlock: React.FC<{ children?: React.ReactNode; cardFont: FontFace
   );
 };
 
-/** The lower-left stack (On air lower third, then the scripture tag), bottom-anchored just above the captions. */
+/** The lower-left stack (On air lower third), bottom-anchored just above the captions; the scripture tag, under them. */
 export const LowerLeft: React.FC<{ children?: React.ReactNode; tagFont: FontFace }> = ({ children, tagFont }) => {
-  const r = REGIONS.lowerLeft;
+  const r = useStyle().regions.lowerLeft;
   return (
-    <div style={{ position: "absolute", left: r.left, width: boxWidth(r), top: r.top, height: r.bottom - r.top, display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
-      {children}
+    <>
+      <div style={{ position: "absolute", left: r.left, width: boxWidth(r), top: r.top, height: r.bottom - r.top, display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>{children}</div>
       <ScriptureTag font={tagFont} />
-    </div>
+    </>
   );
 };
 
 /** Rows of a caption line at a size that fits the caption region (2 rows), the same for every frame of the line. */
 export function useCaptionLayout(line: TimedLine | null, o: { font: FontFace; weight: number; sizes: number[]; gap: number; padX?: number; upper?: boolean; maxLines?: number; slack?: number }) {
   const { font: pick } = useStyle();
+  // The caption region only moves up or down with the tag; its width (all the layout uses) is the same.
   const font = pick(o.font);
   return useMemo(() => {
     if (!line) return null;
@@ -231,7 +239,7 @@ export function useCaptionLayout(line: TimedLine | null, o: { font: FontFace; we
 
 /** The caption region, rows centred in it. `word(i)` draws one word (global index), hidden ones keep their place. */
 export const CaptionRows: React.FC<{ line: TimedLine; rows: number[][]; rowGap: number; gap: number; word: (globalIndex: number, k: number) => React.ReactNode }> = ({ line, rows, rowGap, gap, word }) => {
-  const r = REGIONS.captions;
+  const r = useStyle().regions.captions;
   return (
     <div style={{ position: "absolute", left: r.left, top: r.top, width: boxWidth(r), height: r.bottom - r.top, display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", gap: rowGap }}>
       {rows.map((row, ri) => (

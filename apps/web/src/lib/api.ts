@@ -313,9 +313,12 @@ export function saveBranding(churchId: string, input: SaveBrandingInput) {
   return request(`/api/churches/${churchId}/branding`, ChurchBranding, { method: "PUT", body: JSON.stringify(input) });
 }
 
-/** Upload a PNG logo; Studio scales it down and stages it. Clips use it once Save names it. */
-export function uploadLogo(churchId: string, file: File) {
-  return request(`/api/churches/${churchId}/branding/logo`, LogoUpload, { method: "PUT", body: file, headers: { "content-type": file.type }, signal: AbortSignal.timeout(60_000) });
+/**
+ * Upload a PNG logo; Studio scales it down and stages it. Clips use it once Save names it. `replaces`: this page's
+ * earlier unsaved upload, which the server drops.
+ */
+export function uploadLogo(churchId: string, file: File, replaces?: string) {
+  return request(`/api/churches/${churchId}/branding/logo${replaces ? `?replaces=${encodeURIComponent(replaces)}` : ""}`, LogoUpload, { method: "PUT", body: file, headers: { "content-type": file.type }, signal: AbortSignal.timeout(60_000) });
 }
 
 /**
@@ -332,9 +335,4 @@ export const captionPreviewQuery = (clipId: string, captionRevision: number) =>
 /** Use for this clip only, or Set as church default: the clip renders again with the look. */
 export function saveClipLook(clipId: string, input: SaveClipLookInput) {
   return request(`/api/clips/${clipId}/look`, ClipSummary, { method: "PUT", body: JSON.stringify(input) });
-}
-
-/** The speaker on this sermon's clips (kept apart from its preacher); null uses the church's speaker name. */
-export function saveSpeaker(sermonId: string, speaker: string | null) {
-  return request(`/api/sermons/${sermonId}/speaker`, z.object({ speaker: z.string().nullable() }), { method: "PUT", body: JSON.stringify({ speaker }) });
 }

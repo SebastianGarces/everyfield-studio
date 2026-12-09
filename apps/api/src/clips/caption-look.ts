@@ -147,7 +147,13 @@ export async function overlayTitle(
       resolve(null);
     }, timeoutMs);
   });
-  const asked = writeShortTitle(clip.title, model, { signal, onError: (err) => o.log?.("short title failed", { error: err instanceof Error ? err.message : String(err) }) }).catch((err: unknown) => {
+  const asked = writeShortTitle(clip.title, model, {
+    signal,
+    // The deadline's own abort is reported once, by the note below; only other failures are logged here.
+    onError: (err) => {
+      if (!stop.signal.aborted) o.log?.("short title failed", { error: err instanceof Error ? err.message : String(err) });
+    },
+  }).catch((err: unknown) => {
     if (o.signal?.aborted || !stop.signal.aborted) throw err;
     return null; // stopped by the deadline
   });

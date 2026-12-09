@@ -332,6 +332,14 @@ export type ClipSummary = z.infer<typeof ClipSummary>;
  * Set as church default, which also gives this clip the look (clips already made keep theirs). Either way the clip
  * renders again when its look changed. Guarded by `captionRevision` like a caption edit.
  */
+/** A sermon's speaker name for On air; empty or blank means "use the church's". */
+const SpeakerName = z
+  .string()
+  .trim()
+  .max(BRANDING_RULES.speakerMaxLength)
+  .nullable()
+  .transform((v) => v || null);
+
 export const SaveClipLookInput = z.object({
   captionRevision: z.number().int().nonnegative(),
   scope: z.enum(["clip", "church"]),
@@ -342,6 +350,11 @@ export const SaveClipLookInput = z.object({
     reference: z.string().trim().max(BRANDING_RULES.scriptureReferenceMaxLength).nullable(),
     text: z.string().trim().max(BRANDING_RULES.scriptureTextMaxLength).nullable(),
   }),
+  /**
+   * The sermon's speaker override, saved in the same transaction as the look, so a 409 on the look leaves it
+   * unchanged. Left out: the speaker isn't touched.
+   */
+  sermonSpeaker: SpeakerName.optional(),
 });
 export type SaveClipLookInput = z.infer<typeof SaveClipLookInput>;
 
@@ -398,17 +411,6 @@ export const SaveBrandingInput = z.object({
     .transform((v) => v || null),
 });
 export type SaveBrandingInput = z.infer<typeof SaveBrandingInput>;
-
-/** `PUT /api/sermons/:id/speaker`: the speaker name for this sermon's clips (not its preacher); null uses the church's. */
-export const SaveSpeakerInput = z.object({
-  speaker: z
-    .string()
-    .trim()
-    .max(BRANDING_RULES.speakerMaxLength)
-    .nullable()
-    .transform((v) => v || null),
-});
-export type SaveSpeakerInput = z.infer<typeof SaveSpeakerInput>;
 
 /**
  * `GET /api/clips/:id/caption-preview`: everything the picker needs to play any style on this clip in the browser,

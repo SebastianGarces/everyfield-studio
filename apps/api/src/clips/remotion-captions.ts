@@ -79,13 +79,17 @@ export function warmCaptionBrowser(env: Record<string, string | undefined> = pro
   ensureCaptionBrowser().catch((err: unknown) => console.error(`remotion browser: not ready, renders will try again (${err instanceof Error ? err.message : String(err)})`));
 }
 
+const BROWSER_DOWNLOAD_FAILED = /^Could not download (Chrome Headless Shell|Chrome for Testing) from /;
+
 /**
  * One plain line for a clip whose caption layer failed (Remotion's own error is long and technical; the worker log
  * keeps it in full).
  */
 export function plainCaptionError(err: unknown): string {
-  const text = err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err);
-  if (/chrome|headless|browser/i.test(text) && /download|could not|ENOTFOUND|ECONN|fetch|timed out/i.test(text)) {
+  // Only the message, and only the renderer's own download failure (`@remotion/renderer` BrowserFetcher: "Could not
+  // download Chrome Headless Shell from <url>: …"). Stack frames name the browser code for unrelated failures too.
+  const message = err instanceof Error ? err.message : String(err);
+  if (BROWSER_DOWNLOAD_FAILED.test(message)) {
     return "Studio couldn't download the browser it draws captions with. Check the internet connection, then try the clip again.";
   }
   return "Studio couldn't draw this clip's captions. Try the clip again; if it keeps failing, the details are in the worker log.";

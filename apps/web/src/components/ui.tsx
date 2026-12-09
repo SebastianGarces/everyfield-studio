@@ -276,11 +276,14 @@ export function Tabs<T extends string>({
   options,
   onChange,
   label,
+  compact = false,
 }: {
   value: T;
   options: readonly { value: T; label: string; icon?: IconName; testId?: string }[];
   onChange: (v: T) => void;
   label: string;
+  /** Many tabs: on a phone, labels only with tighter padding, so every tab fits a 390 px screen without scrolling. */
+  compact?: boolean;
 }) {
   return (
     <div role="tablist" aria-label={label} className="inline-flex max-w-full gap-1 overflow-x-auto rounded-full bg-white/[0.05] p-1 ring-1 ring-line [scrollbar-width:none] ring-inset">
@@ -294,11 +297,11 @@ export function Tabs<T extends string>({
             aria-selected={on}
             data-testid={o.testId}
             onClick={() => onChange(o.value)}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium whitespace-nowrap transition-[background-color,color] duration-150 ${
-              on ? "bg-ink text-canvas" : "text-muted hover:text-ink"
-            }`}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full py-1.5 text-sm font-medium whitespace-nowrap transition-[background-color,color] duration-150 ${
+              compact ? "px-2.5 sm:px-3.5" : "px-3.5"
+            } ${on ? "bg-ink text-canvas" : "text-muted hover:text-ink"}`}
           >
-            {o.icon && <Icon name={o.icon} className="size-3.5" />}
+            {o.icon && <Icon name={o.icon} className={compact ? "hidden size-3.5 sm:block" : "size-3.5"} />}
             {o.label}
           </button>
         );

@@ -160,6 +160,9 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   logs to `~/studio-backups/app-<commit>-<time>.log`, and writes each stop and who asked for it into that log. A
   SIGTERM with no `live.sh stop` line above it came from outside the script. `scripts/live.sh status` shows what
   holds :3000 and :3001.
+- **`scripts/live.sh start` applies the database migrations first.** It runs `bun run db:migrate` and writes the
+  output into the app's log. If a migration fails, the app is not started, and the end of the log is printed. No
+  separate `db:migrate` step is needed when deploying. `scripts/live.sh migrate` runs the migration step on its own.
 
 ## Check, test, build
 

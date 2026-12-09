@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
+  boxHeight,
   boxWidth,
+  FRAME,
   CAPTION_STYLE_IDS,
   contrastRatio,
   fitTitle,
@@ -15,6 +17,7 @@ import {
   layoutCaption,
   MIN_CONTRAST,
   REGIONS,
+  regionsFor,
   captionLook,
   type LookInputs,
   scriptureFor,
@@ -106,6 +109,21 @@ describe("safe zone", () => {
     for (const [name, r] of Object.entries(REGIONS)) expect({ name, inside: inside(r, SAFE_ZONE) }).toEqual({ name, inside: true });
     expect(titleLeft(true)).toBeGreaterThanOrEqual(REGIONS.logo.right);
     expect(REGIONS.lowerLeft.bottom).toBeLessThanOrEqual(REGIONS.captions.top);
+  });
+
+  test("AC:safe-zone the scripture corner tag sits lower left, inside the safe zone, and never meets the captions", () => {
+    const withTag = regionsFor(true);
+    for (const [name, r] of Object.entries(withTag)) expect({ name, inside: inside(r, SAFE_ZONE) }).toEqual({ name, inside: true });
+    // Lower left: on the safe zone's bottom line (just above Meta's 35%), at the left margin.
+    expect(withTag.tag.bottom).toBe(SAFE_ZONE.bottom - 10);
+    expect(withTag.tag.top).toBeGreaterThan(0.6 * FRAME.height);
+    expect(withTag.tag.left).toBe(REGIONS.captions.left);
+    // Stacked, not overlapping: lower third, then captions, then the tag. The captions keep their height.
+    expect(withTag.lowerLeft.bottom).toBeLessThanOrEqual(withTag.captions.top);
+    expect(withTag.captions.bottom).toBeLessThanOrEqual(withTag.tag.top);
+    expect(boxHeight(withTag.captions)).toBe(boxHeight(REGIONS.captions));
+    // Without the tag nothing moves.
+    expect(regionsFor(false)).toEqual({ lowerLeft: REGIONS.lowerLeft, captions: REGIONS.captions, tag: REGIONS.tag });
   });
 
   test("caption lines are laid out to fit the caption width, shrinking before wrapping past 2 rows", () => {

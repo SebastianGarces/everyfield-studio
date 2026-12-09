@@ -1,5 +1,5 @@
 import { churchSettings, clips, type Db, sermons } from "@studio/db";
-import { BRANDING_RULES, type CaptionPreview, cropWidth, isClipOnlyStyle, type LogoUpload, SaveBrandingInput, SaveClipLookInput, SaveSpeakerInput } from "@studio/shared";
+import { BRANDING_RULES, type CaptionPreview, cropWidth, isClipOnlyStyle, type LogoUpload, SaveBrandingInput, SaveClipLookInput } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { readdir, stat } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -28,8 +28,8 @@ export interface CaptionStyleDeps {
 
 /**
  * `PUT /api/clips/:id/look`: Use for this clip only (`scope: "clip"`) or Set as church default (`"church"`, which also
- * gives this clip the look; clips already made keep theirs). The clip re-renders when its look changed. Guarded by
- * `captionRevision`, so a stale tab can't overwrite a newer change.
+ * gives this clip the look; clips already made keep theirs), and the sermon's speaker name when given. The clip
+ * re-renders when its look changed. Guarded by `captionRevision`, so a stale tab can't overwrite a newer change.
  */
 export async function saveClipLook(db: Db, clipId: string, req: Request): Promise<Response> {
   const input = await readJson(req, SaveClipLookInput);
@@ -44,6 +44,9 @@ export async function saveClipLook(db: Db, clipId: string, req: Request): Promis
     if (c.captionRevision !== d.captionRevision) return error(409, "The clip changed since this page loaded. Reload and try again.");
     const [s] = await tx.select({ editRevision: sermons.editRevision, churchId: sermons.churchId }).from(sermons).where(eq(sermons.id, c.sermonId));
     if (s?.editRevision !== c.editRevision) return error(409, "This clip was cut from an earlier edit of the sermon. Make clips again to change its style.");
+    // The sermon's speaker rides in the same transaction: a 409 above leaves it as it was. Its own column, so the
+    // sermon's preacher (podcast and YouTube copy) never changes here.
+    if (d.sermonSpeaker !== undefined) await tx.update(sermons).set({ speakerOverride: d.sermonSpeaker }).where(eq(sermons.id, c.sermonId));
     if (d.scope === "church") {
       await ensureSettings(tx, s.churchId);
       await tx.update(churchSettings).set({ captionStyle: d.style, captionShowTitle: d.showTitle }).where(eq(churchSettings.churchId, s.churchId));
@@ -151,17 +154,6 @@ export async function plainClip(deps: CaptionStyleDeps, clipId: string, req: Req
   return serveFile(deps.storage.file(key), req, { "cache-control": "private, max-age=86400" });
 }
 
-/**
- * `PUT /api/sermons/:id/speaker`: the speaker name on this sermon's clips; empty uses the church's. Its own column, so
- * the sermon's preacher (podcast and YouTube copy) never changes here.
- */
-export async function saveSpeaker(db: Db, sermonId: string, req: Request): Promise<Response> {
-  const input = await readJson(req, SaveSpeakerInput);
-  if (!input.ok) return input.response;
-  const [s] = await db.update(sermons).set({ speakerOverride: input.data.speaker }).where(eq(sermons.id, sermonId)).returning({ speaker: sermons.speakerOverride });
-  return s ? json({ speaker: s.speaker }) : error(404, "sermon not found");
-}
-
 // ── Branding ──
 
 /** `GET /api/churches/:id/branding`. */
@@ -183,23 +175,35 @@ export async function saveBranding(deps: CaptionStyleDeps, churchId: string, req
   const d = input.data;
   const [old] = await db.select({ key: churchSettings.brandLogoKey }).from(churchSettings).where(eq(churchSettings.churchId, churchId));
   let logoKey = old?.key ?? null;
+  // The staged upload this Save commits, moved to its final name before the row names it.
+  let committed: { pending: string; key: string } | null = null;
   if (d.logo === "remove") logoKey = null;
   else if (d.logo !== "keep") {
     const pending = pendingLogoKey(churchId, d.logo.upload);
     if (!(await storage.exists(pending))) return error(422, "That logo upload has expired. Upload it again, then save.");
     logoKey = `${brandDir(churchId)}/logo-${crypto.randomUUID()}.png`;
     await storage.move(pending, logoKey);
+    committed = { pending, key: logoKey };
   }
-  await db
-    .update(churchSettings)
-    .set({ brandColors: d.colors, brandFont: d.font, speakerName: d.speakerName, brandLogoKey: logoKey, brandLogoOn: d.logoOn && logoKey != null })
-    .where(eq(churchSettings.churchId, churchId));
+  try {
+    await db
+      .update(churchSettings)
+      .set({ brandColors: d.colors, brandFont: d.font, speakerName: d.speakerName, brandLogoKey: logoKey, brandLogoOn: d.logoOn && logoKey != null })
+      .where(eq(churchSettings.churchId, churchId));
+  } catch (err) {
+    // Nothing names the new file: put the upload back where it was staged, so no logo is left behind and a retry of
+    // the same Save still finds it.
+    const c = committed;
+    if (c) await storage.move(c.key, c.pending).catch(() => storage.remove(c.key));
+    throw err;
+  }
   if (old?.key && old.key !== logoKey) await storage.remove(old.key);
-  // Saved: any other upload from this page (replaced before Save) is now an orphan.
-  await sweepPendingLogos(storage, churchId, 0);
+  // Only stale uploads go: a logo staged in another Branding tab, not yet saved, stays until its own Save or a day.
+  await sweepPendingLogos(storage, churchId);
   return getBranding(db, churchId);
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const brandDir = (churchId: string) => `${churchDir(churchId)}/brand`;
 const pendingLogoKey = (churchId: string, upload: string) => `${brandDir(churchId)}/pending-${upload}.png`;
 /** How long an unsaved logo upload is kept: the pastor may take a while to decide, but a closed tab leaves it behind. */
@@ -215,6 +219,20 @@ async function sweepPendingLogos(storage: MediaStorage, churchId: string, olderT
     const at = await stat(storage.pathFor(`${dir}/${f}`)).then((st) => st.mtimeMs).catch(() => now);
     if (now - at >= olderThanMs) await storage.remove(`${dir}/${f}`);
   }
+}
+
+/**
+ * A PNG's width and height from its header (the signature, then IHDR as the first chunk), or null if the bytes don't
+ * start like a PNG. Read before ffmpeg decodes anything, so the pixel cap holds whatever the file claims to compress.
+ */
+export function pngSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.byteLength < 24 || SIGNATURE.some((b, i) => bytes[i] !== b)) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (String.fromCharCode(...bytes.subarray(12, 16)) !== "IHDR") return null;
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  return width > 0 && height > 0 ? { width, height } : null;
 }
 
 const MB = `${Math.round(BRANDING_RULES.logoMaxBytes / 1024 / 1024)} MB`;
@@ -233,6 +251,12 @@ export async function uploadLogo(deps: CaptionStyleDeps, churchId: string, req: 
   const bytes = await readCapped(req.body, BRANDING_RULES.logoMaxBytes);
   if (!bytes) return tooBig();
   if (bytes.byteLength === 0) return error(400, "The logo file is empty.");
+  const size = pngSize(bytes);
+  if (!size) return error(422, "That file isn't a PNG image Studio can read.");
+  const side = BRANDING_RULES.logoMaxSourceSide;
+  if (size.width > side || size.height > side || size.width * size.height > BRANDING_RULES.logoMaxSourcePixels) {
+    return error(413, `The logo is ${size.width} × ${size.height} pixels. Use one at most ${side} pixels on each side.`);
+  }
   const dir = brandDir(churchId);
   const upload = `${dir}/upload-${crypto.randomUUID()}.png`;
   const staged = crypto.randomUUID();
@@ -264,6 +288,9 @@ export async function uploadLogo(deps: CaptionStyleDeps, churchId: string, req: 
   } finally {
     await deps.storage.remove(upload);
   }
+  // The same page's earlier upload, replaced before Save, is no longer needed. Another tab's upload isn't named here.
+  const replaces = new URL(req.url).searchParams.get("replaces");
+  if (replaces && UUID.test(replaces) && replaces !== staged) await deps.storage.remove(pendingLogoKey(churchId, replaces));
   await sweepPendingLogos(deps.storage, churchId);
   const body: LogoUpload = { upload: staged, logoUrl: mediaPath(key) };
   return json(body);

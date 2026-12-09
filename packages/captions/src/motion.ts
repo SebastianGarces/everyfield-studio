@@ -5,7 +5,8 @@ import type { CaptionLayerProps, CaptionStyleId } from "./types.ts";
 /**
  * Most frames of a caption layer repeat the one before: captions only change when a word starts, and the entrance
  * animations are short. The renderer draws only the frames whose picture can differ and repeats the rest (the PNG
- * sequence keeps one file per frame, so timing stays frame-exact). This is what keeps Remotion under 2x today.
+ * sequence keeps one file per frame, so timing stays frame-exact). This is what keeps every style but Pop under 2x
+ * (Pop, opt-in, is about 2.3x).
  *
  * A frame's key is everything that can change the picture. Animations are covered by windows of MOTION_SECONDS.
  * Springs run on time (frame / fps), so they take more frames at higher frame rates: the slowest one (Pop's title
@@ -20,9 +21,9 @@ export const MOTION_SECONDS = 1.5;
 export const motionFrames = (fps: number) => Math.ceil(MOTION_SECONDS * fps);
 
 /**
- * Pop's word spring is cut at POP_WORD_SECONDS and lands on 1 there: by then it is within 1% of rest (about half a
- * pixel on the largest word), and words in a sermon are usually closer than that, so the cut rarely shows. It caps how
- * many frames a word that is held longer has to draw.
+ * Pop's word spring is cut at POP_WORD_SECONDS and lands on 1 there: by then it is within about 1% of rest (about 1 px
+ * at each edge of the widest word), and words in a sermon are usually closer than that, so the cut rarely shows. It
+ * caps how many frames a word that is held longer has to draw.
  */
 export const POP_WORD_SECONDS = 0.5;
 export const popWordFrames = (fps: number) => Math.ceil(POP_WORD_SECONDS * fps);

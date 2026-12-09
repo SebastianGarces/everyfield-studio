@@ -19,8 +19,14 @@ describe("caption renderer settings", () => {
   });
 
   test("a failed caption layer shows the pastor one plain line, not Remotion's error", () => {
-    const download = new Error("Could not download Chrome Headless Shell. getaddrinfo ENOTFOUND remotion.media\n    at downloadBrowser (...)");
-    expect(plainCaptionError(download)).toBe("Studio couldn't download the browser it draws captions with. Check the internet connection, then try the clip again.");
+    const DOWNLOAD = "Studio couldn't download the browser it draws captions with. Check the internet connection, then try the clip again.";
+    const download = new Error("Could not download Chrome Headless Shell from https://remotion.media/chromium-headless-shell-mac-arm64.zip: getaddrinfo ENOTFOUND remotion.media\nIf your network restricts outgoing traffic, allow the download hosts.");
+    expect(plainCaptionError(download)).toBe(DOWNLOAD);
+    // Not a download: a timeout thrown from the browser code, whose stack names the browser folder, isn't mislabelled.
+    const timeout = new Error("Timed out after 30000ms while waiting for the page to load. Could not render frame 12.");
+    timeout.stack = `Error: ${timeout.message}\n    at waitForReady (/app/node_modules/@remotion/renderer/dist/browser/BrowserPage.js:120:11)`;
+    expect(plainCaptionError(timeout)).toMatch(/^Studio couldn't draw this clip's captions\./);
+    expect(plainCaptionError(new Error("Chrome Headless Shell is not available for Windows for arm64 architecture."))).not.toBe(DOWNLOAD);
     expect(plainCaptionError(new Error("Composition Bold threw: TypeError: x is undefined\n  at ..."))).toMatch(/^Studio couldn't draw this clip's captions\. .+worker log\.$/);
   });
 
@@ -33,11 +39,15 @@ describe("caption renderer settings", () => {
     };
     const clip = { title: "When the greatest problem of all was never what we knew but who we loved", shortTitle: null, shortTitleFor: null } as unknown as Clip;
     const started = performance.now();
-    const got = await overlayTitle(null as unknown as Db, clip, hung, { timeoutMs: 50 });
+    const logged: string[] = [];
+    const got = await overlayTitle(null as unknown as Db, clip, hung, { timeoutMs: 50, log: (m) => logged.push(m) });
     expect(performance.now() - started).toBeLessThan(1000);
     expect(got.shortTitle).toBeNull();
     expect(got.note).toMatch(/took over/);
     expect(stopped).toBe(true);
+    // The deadline is reported once, in the note: the aborted call doesn't also log "short title failed".
+    await new Promise((r) => setTimeout(r, 0));
+    expect(logged).toEqual([]);
   });
 
   test("NTSC rates stay exact, so layer frames land on the cut's frames", () => {

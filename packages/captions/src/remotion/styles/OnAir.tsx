@@ -4,7 +4,6 @@ import { CaptionRows, fadeIn, inOut, LowerLeft, Scrims, TopBlock, useCaptionLayo
 import { LOWER_THIRD_SECONDS } from "../../styles.ts";
 import { fontCss, FONTS } from "../fonts.ts";
 
-
 export const TitleCard: React.FC = () => {
   const frame = useCurrentFrame();
   const { colors, font } = useStyle();

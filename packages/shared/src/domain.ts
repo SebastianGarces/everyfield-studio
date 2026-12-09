@@ -237,6 +237,9 @@ export const BRANDING_RULES = {
   maxColors: 3,
   /** The uploaded logo: a PNG, at most this big. Studio stores a copy scaled to fit `logoMaxPx`. */
   logoMaxBytes: 5 * 1024 * 1024,
+  /** The uploaded PNG's own size, checked from its header before ffmpeg decodes it: a small file can hold a huge image. */
+  logoMaxSourceSide: 4000,
+  logoMaxSourcePixels: 16_000_000,
   logoMaxPx: 600,
   /** Speaker name on the On air lower third. */
   speakerMaxLength: 60,
