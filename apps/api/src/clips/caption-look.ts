@@ -102,25 +102,45 @@ async function cachedWords(storage: MediaStorage, sermon: Pick<Sermon, "id" | "c
  * still uncased at the caption revision it was read at (so a concurrent edit wins). A clip whose transcript is gone
  * stays as it is and is tried again next start.
  */
-export async function caseLegacyCaptions(db: Db, storage: MediaStorage): Promise<{ clips: number; words: number }> {
-  const rows = await db
-    .select({ clip: clips, sermon: { id: sermons.id, churchId: sermons.churchId } })
-    .from(clips)
-    .innerJoin(sermons, eq(sermons.id, clips.sermonId))
-    .where(eq(clips.captionsCased, false));
-  const done = { clips: 0, words: 0 };
+export async function caseLegacyCaptions(
+  db: Db,
+  storage: MediaStorage,
+  log: (message: string) => void = console.error,
+): Promise<{ clips: number; words: number; skipped: number }> {
+  const done = { clips: 0, words: 0, skipped: 0 };
+  // A data fix-up never keeps the app down: any failure is logged and that clip stays uncased (drawn as stored).
+  let rows: { clip: Clip; sermon: { id: string; churchId: string } }[];
+  try {
+    rows = await db
+      .select({ clip: clips, sermon: { id: sermons.id, churchId: sermons.churchId } })
+      .from(clips)
+      .innerJoin(sermons, eq(sermons.id, clips.sermonId))
+      .where(eq(clips.captionsCased, false));
+  } catch (err) {
+    log(`captions: recase skipped: ${err instanceof Error ? err.message : String(err)}`);
+    return done;
+  }
+  // One read of a sermon's transcript per edit, however many of its clips need it.
+  const transcripts = new Map<string, Promise<Awaited<ReturnType<typeof cachedWords>>>>();
   for (const { clip, sermon } of rows) {
-    const transcript = await cachedWords(storage, sermon, clip.editRevision);
-    if (!transcript) continue;
-    const { lines, words } = recaseLegacyLines(clip.captions, transcript, clip.startSeconds);
-    const updated = await db
-      .update(clips)
-      .set({ captions: lines, captionsCased: true, captionsBeforeRecase: clip.captions })
-      .where(and(eq(clips.id, clip.id), eq(clips.captionsCased, false), eq(clips.captionRevision, clip.captionRevision)))
-      .returning({ id: clips.id });
-    if (updated.length) {
-      done.clips++;
-      done.words += words;
+    try {
+      const key = wordsKey(sermon.churchId, sermon.id, clip.editRevision);
+      if (!transcripts.has(key)) transcripts.set(key, cachedWords(storage, sermon, clip.editRevision));
+      const transcript = await transcripts.get(key)!;
+      if (!transcript) continue;
+      const { lines, words } = recaseLegacyLines(clip.captions, transcript, clip.startSeconds);
+      const updated = await db
+        .update(clips)
+        .set({ captions: lines, captionsCased: true, captionsBeforeRecase: clip.captions })
+        .where(and(eq(clips.id, clip.id), eq(clips.captionsCased, false), eq(clips.captionRevision, clip.captionRevision)))
+        .returning({ id: clips.id });
+      if (updated.length) {
+        done.clips++;
+        done.words += words;
+      }
+    } catch (err) {
+      done.skipped++;
+      log(`captions: recase skipped clip ${clip.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return done;
@@ -135,7 +155,8 @@ export const REVERT_RECASE_SQL =
   "UPDATE clips SET captions = captions_before_recase, captions_cased = false, captions_before_recase = NULL WHERE captions_before_recase IS NOT NULL";
 
 /** The one start-up log line. */
-export const recaseLogLine = (r: { clips: number; words: number }) => `captions: recased ${r.words} words in ${r.clips} older clips (retyped words left as stored)`;
+export const recaseLogLine = (r: { clips: number; words: number; skipped: number }) =>
+  `captions: recased ${r.words} words in ${r.clips} older clips (retyped words left as stored)${r.skipped ? `; ${r.skipped} skipped, see above` : ""}`;
 
 /**
  * Everything that decides the clip's caption layer. The logo goes to the render as a `data:` URL read from local

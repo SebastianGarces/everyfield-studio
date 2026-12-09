@@ -102,7 +102,7 @@ describe.skipIf(!tdb)("caption case (throwaway Postgres)", () => {
     expect(row.captions.map((l) => l.words)).toEqual(before.map((l) => l.words));
     expect(row.captionsBeforeRecase).toEqual(before);
     // Idempotent: nothing left to recase, nothing changes.
-    expect(await caseLegacyCaptions(db, storage)).toEqual({ clips: 0, words: 0 });
+    expect(await caseLegacyCaptions(db, storage)).toEqual({ clips: 0, words: 0, skipped: 0 });
     expect((await reload(clip.id)).captions).toEqual(row.captions);
 
     // The pastor fixes the second clip after the recase: their edit clears its revert copy.
@@ -114,5 +114,16 @@ describe.skipIf(!tdb)("caption case (throwaway Postgres)", () => {
     const reverted = await reload(clip.id);
     expect({ captions: reverted.captions, cased: reverted.captionsCased, copy: reverted.captionsBeforeRecase }).toEqual({ captions: before, cased: false, copy: null });
     expect((await reload(edited.id)).captions.map((l) => l.text)).toEqual(["God is so near."]);
+  });
+
+  test("AC:CAPTION-CASE-6 a broken transcript file skips that clip (left uncased, logged) and never stops start-up", async () => {
+    const { clip, sermon } = await seed({ captions: [line("GOD IS NEAR.", 2, 2.9, [2, 2.3, 2.5])], captionsCased: false });
+    await storage.write(wordsKey(sermon.churchId, sermon.id, 1), "{ not json");
+    const logged: string[] = [];
+    const r = await caseLegacyCaptions(db, storage, (m) => logged.push(m));
+    expect(r.skipped).toBe(1);
+    expect(logged.join("\n")).toContain(clip.id);
+    const row = await reload(clip.id);
+    expect({ cased: row.captionsCased, captions: row.captions.map((l) => l.text) }).toEqual({ cased: false, captions: ["GOD IS NEAR."] });
   });
 });
