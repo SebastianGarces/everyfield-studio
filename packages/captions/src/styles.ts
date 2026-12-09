@@ -27,6 +27,9 @@ export const CAPTION_STYLES: Record<CaptionStyleId, CaptionStyleInfo> = {
   Glow: { label: "Glow", reveal: "whole", titleByDefault: true, spoken: "text", colors: { titleBox: DARK_CARD, spoken: "#ffd23f", nameBlock: DARK_CARD, scripture: DARK_CARD, accent: "#ffc94d" } },
 };
 
+/** On air's lower third is up from `from` to `to` (seconds). OnAir.tsx draws it; motion.ts keys its frames. */
+export const LOWER_THIRD_SECONDS = { from: 0.3, to: 6.5 } as const;
+
 /** Whether a style draws its top title for these props. */
 export function titleShown(id: CaptionStyleId, p: { title?: string; showTitle?: boolean }): boolean {
   if (!p.title?.trim()) return false;

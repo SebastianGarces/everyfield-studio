@@ -3,7 +3,7 @@
  * THROWAWAY database (createTestDatabase: created, migrated, dropped) and a temp media dir. Never the live app's
  * database or media: the master is only read (symlinked into the temp dir).
  *
- *   bun apps/api/scripts/caption-proof.ts <master.mp4> <clip.json> <words.json> <out-dir> [variant ...]
+ *   [PROOF_RUNS=n] bun apps/api/scripts/caption-proof.ts <master.mp4> <clip.json> <words.json> <out-dir> [variant ...]
  *
  * clip.json: { title, start_seconds, end_seconds, crop_x, captions }. words.json: { words: [{text, start}] } (for
  * sentence case). Each variant is set up as Studio stores it: the church's branding row and the clip's own look. Writes <out-dir>/<variant>.mp4 and <out-dir>/proof-times.json.
@@ -15,6 +15,7 @@ import { eq } from "drizzle-orm";
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { captionBundle } from "../src/clips/remotion-captions.ts";
 import { wordsKey } from "../src/jobs/handlers/make-clips.ts";
 import { reelRender } from "../src/jobs/handlers/reel-render.ts";
 import { run } from "../src/media/ffmpeg.ts";
@@ -52,7 +53,10 @@ const variants: Variant[] = [
   // Today's pipeline again, so the ratio uses the load at both ends of the run.
   { name: "resvg-baseline-end", renderer: "resvg" },
 ];
-const chosen = only.length ? variants.filter((v) => only.includes(v.name)) : variants;
+const picked = only.length ? variants.filter((v) => only.includes(v.name)) : variants;
+// PROOF_RUNS=n repeats the picked variants n times, interleaved (a, b, a, b, ...), named "<variant>#k".
+const runs = Math.max(1, Number(process.env.PROOF_RUNS) || 1);
+const chosen = runs === 1 ? picked : Array.from({ length: runs }, (_, k) => picked.map((v) => ({ ...v, name: `${v.name}#${k + 1}` }))).flat();
 
 const tdb = await createTestDatabase();
 if (!tdb) throw new Error("Postgres is not reachable for a throwaway database");
@@ -62,6 +66,8 @@ const times: Record<string, unknown> = (await Bun.file(timesPath).exists()) ? JS
 try {
   const db = tdb.db;
   const storage = createLocalStorage(media, "http://127.0.0.1/media");
+  // Bundle the compositions first, as a long-running worker already has, so the first Remotion run isn't charged for it.
+  if (chosen.some((v) => v.renderer === "remotion")) await captionBundle();
   for (const v of chosen) {
     const [church] = await db.insert(churches).values({ name: "Proof Church", slug: `proof-${v.name}-${Date.now()}` }).returning();
     const { logo, ...settings } = v.settings ?? {};

@@ -1,10 +1,9 @@
 import type React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { CaptionRows, fadeIn, inOut, LowerLeft, Scrims, TopBlock, useCaptionLayout, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
+import { LOWER_THIRD_SECONDS } from "../../styles.ts";
 import { fontCss, FONTS } from "../fonts.ts";
 
-/** The lower third is up from 0.3 s to 6.5 s. */
-const LOWER_THIRD_SECONDS = { from: 0.3, to: 6.5 };
 
 export const TitleCard: React.FC = () => {
   const frame = useCurrentFrame();
