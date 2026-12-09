@@ -133,7 +133,7 @@ for (const logo of logos) {
           // The logo as the frame draws it: with On air's lower third it sits higher (rule 5), so its box comes from the
           // pass that has the lower third on. Title, captions and tag don't move with the lower third.
           const logoBox = lowerThird ? ltLogo : t.logo;
-          const expected = logoLayout({ position, size, aspect: logoBox ? (logoBox.right - logoBox.left) / (logoBox.bottom - logoBox.top) : 1, placement, hasTag: true, hasLowerThird: lowerThird });
+          const expected = logoLayout({ position, size, aspect: logoBox ? (logoBox.right - logoBox.left) / (logoBox.bottom - logoBox.top) : 1, placement, hasTag: true, hasLowerThird: lowerThird, style });
           const tb = titleBox(placement);
           const titleCentre = t.above ? (t.above.left + t.above.right) / 2 : null;
           const row = {

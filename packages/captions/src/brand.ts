@@ -156,6 +156,15 @@ export const MIN_HUE_CHROMA = 0.01;
  */
 export const LIGHTENED_CHROMA = 0.13;
 
+/**
+ * Whether a colour reads as black on video: dark (OKLCH lightness under 0.35) with little chroma (under 0.08). A box in
+ * it would look black, not like the brand colour; #1a1c25 (l 0.23, c 0.02) does, #1b2a6b (l 0.30, c 0.10) doesn't.
+ */
+export const looksBlack = (color: string) => {
+  const o = toOklch(color);
+  return o.l < 0.35 && o.c < 0.08;
+};
+
 /** How far from white the spoken word must be to stand apart from the white words around it. */
 export const MIN_WHITE_DISTANCE = 120;
 
@@ -230,7 +239,10 @@ export function resolveColors(id: CaptionStyleId, brand?: Brand): ResolvedColors
   const titleBox = panel(c1 ?? d.titleBox, "title");
   // The spoken word's highlight: its own colour when picked, else the main colour, else the style's.
   const hl = brand?.highlight && parseHex(brand.highlight) ? brand.highlight : c1;
-  const spokenBox = panel(hl ?? d.spoken, "spoken word");
+  // The box behind the spoken word (Karaoke) gets the same lift as the text when the colour would read as black: a
+  // dark, nearly hueless colour (his navy #1a1c25) becomes the same blue the text styles draw, then white or dark text
+  // is picked for it as for any panel.
+  const spokenBox = panel(hl && looksBlack(hl) ? fixSpokenText(hl, d.spoken).color : (hl ?? d.spoken), "spoken word");
   const spoken = hl ? fixSpokenText(hl, d.spoken) : { color: d.spoken, changed: false as const, reason: undefined };
   if (spoken.changed && info.spoken === "text") {
     notes.push(

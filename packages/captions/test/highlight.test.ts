@@ -32,6 +32,18 @@ describe("highlight colour", () => {
     for (const c of ["#000000", "#111111", "#222222"]) expect(fixSpokenText(c, "#ffd43b")).toEqual({ color: "#ffd43b", changed: true, reason: "grey" });
   });
 
+  test("AC:highlight the Karaoke box behind the spoken word is the same blue for a near-black navy, with readable text", () => {
+    const k = resolveColors("KaraokeBanner", { colors: ["#1a1c25", "#ff5231"] });
+    const o = toOklch(k.spokenBox.background);
+    expect(hueGap(o.h, 275)).toBeLessThan(3);
+    expect(o.c).toBeGreaterThanOrEqual(0.1);
+    expect(contrastRatio(k.spokenBox.text, k.spokenBox.background)).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    // The same colour the text styles draw the spoken word in.
+    expect(k.spokenBox.background).toBe(resolveColors("Bold", { colors: ["#1a1c25"] }).spokenText);
+    // A dark colour that already reads as itself (#1b2a6b, a clear navy) stays the box as it is.
+    expect(resolveColors("KaraokeBanner", { colors: ["#1b2a6b"] }).spokenBox.background).toBe("#1b2a6b");
+  });
+
   test("AC:highlight a readable pick is used exactly as chosen", () => {
     for (const c of ["#ff5231", "#e63946", "#ffd43b", "#4fc3f7"]) expect(fixSpokenText(c, "#ffd43b")).toEqual({ color: c, changed: false });
   });
@@ -77,6 +89,11 @@ describe("highlight colour", () => {
     expect(captionLook(inputs({ clipHighlight: "#4fc3f7", churchHighlight: "#ff5231" })).props.brand?.highlight).toBe("#4fc3f7");
     expect(captionLook(inputs({ churchHighlight: "#FF5231" })).props.brand?.highlight).toBe("#ff5231");
     expect(captionLook(inputs({ clipHighlight: "main", churchHighlight: "#ff5231" })).props.brand?.highlight).toBeUndefined();
+    // A role reads the church's colour when drawn: editing colour 2 moves the highlight with it.
+    expect(captionLook(inputs({ churchHighlight: "second" })).props.brand?.highlight).toBe("#ff5231");
+    expect(captionLook(inputs({ churchHighlight: "second", brand: { name: "", colors: ["#1a1c25", "#22aa55"], font: null, logo: null, logoOn: false } })).props.brand?.highlight).toBe("#22aa55");
+    // A role whose colour was removed falls back to the main colour.
+    expect(captionLook(inputs({ churchHighlight: "third" })).props.brand?.highlight).toBeUndefined();
     expect(captionLook(inputs({})).props.brand?.highlight).toBeUndefined();
   });
 });

@@ -1,4 +1,5 @@
 import { CAPTION_STYLES, fixSpokenText, resolveColors } from "@studio/captions";
+import { highlightHex as hexFor } from "@studio/shared";
 import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, DEFAULT_CAPTION_PLACEMENT, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, HIGHLIGHT_MAIN, type BrandFontId, type CaptionPlacement, type CaptionPreview, type ChurchBranding, type LogoPosition, type LogoSize, type SaveBrandingInput } from "@studio/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
@@ -89,7 +90,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   const validColors = colors.filter((c) => /^#[0-9a-f]{6}$/i.test(c));
   const dirty = logo.change !== "keep" || JSON.stringify([validColors, font, logoOn, placement, logoPosition, logoSize, highlight, speaker.trim() || null]) !==
       JSON.stringify([saved.colors, saved.font, saved.logoOn, savedPlacement, savedLogoPosition, savedLogoSize, savedHighlight, saved.speakerName]);
-  const highlightHex = highlight === HIGHLIGHT_MAIN ? undefined : highlight;
+  const highlightHex = hexFor(highlight, validColors);
   const notes = useMemo(
     () => [...new Set(CAPTION_STYLE_IDS.flatMap((id) => resolveColors(id, { colors: validColors, highlight: highlightHex }).notes))],
     [validColors.join(), highlightHex],
@@ -268,9 +269,10 @@ function BrandPreview({ clipId, brand, placement, logo, highlight, churchSpeaker
   if (!preview.data) return <div className="shimmer aspect-[9/16] w-40 rounded-xl bg-surface" />;
   const p: CaptionPreview = preview.data;
   return (
-    // Tiles grow with the window: each is as wide as lets two rows of 9:16 tiles (and their labels) fit its height, so
-    // the sticky panel stays in view, never under 9rem (two columns on a phone); as many columns as fit the width.
-    <ul className="grid gap-3 [--tile:max(9rem,calc((100dvh-17rem)*9/32))] [grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--tile)),var(--tile)))]" data-testid="brand-preview">
+    // Tiles grow with the window: each is as wide as lets two rows of 9:16 tiles, their labels, the page header above
+    // and the Save bar below (about 25rem in all) fit its height, so both rows show on load and the sticky panel stays
+    // in view; never under 9rem (two columns on a phone); as many columns as fit the width.
+    <ul className="grid gap-3 [--tile:max(9rem,calc((100dvh-25rem)*9/32))] [grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--tile)),var(--tile)))]" data-testid="brand-preview">
       {CAPTION_STYLE_IDS.map((id) => (
         <li key={id} className="min-w-0">
           <span className="relative block aspect-[9/16] overflow-hidden rounded-xl bg-black ring-1 ring-line">
@@ -285,24 +287,31 @@ function BrandPreview({ clipId, brand, placement, logo, highlight, churchSpeaker
 }
 
 const HEX6 = /^#[0-9a-f]{6}$/i;
-const COLOR_NAMES = ["Main color", "Second color", "Third color"] as const;
-/** The styles' own spoken-word yellow, used when there is no brand colour or the pick has no hue to keep. */
-const STYLE_YELLOW = "#ffd43b";
+const ROLES = [
+  { role: "main", label: "Main color" },
+  { role: "second", label: "Second color" },
+  { role: "third", label: "Third color" },
+] as const;
 
 /**
- * The spoken word's highlight: the main brand colour (default), another brand colour, or a custom one. Shows the
- * colour the video actually uses, and says so in a line when it had to be lightened or deepened to read.
+ * The spoken word's highlight: a brand colour by role (Main by default; kept as the role, so editing that colour
+ * moves the highlight with it) or a custom one. Shows what clips actually draw, from the same `resolveColors` the
+ * render uses: the spoken word's text (Captions only, On air, Bold, Glow) and the Karaoke box, with a plain line when
+ * a colour had to be adjusted to read.
  */
 function HighlightSection({ value, onChange, colors }: { value: string; onChange: (v: string) => void; colors: string[] }) {
-  const picked = value === HIGHLIGHT_MAIN ? colors[0] : value;
-  const used = picked ? fixSpokenText(picked, STYLE_YELLOW) : { color: STYLE_YELLOW, changed: false, reason: undefined };
-  const isBrand = value === HIGHLIGHT_MAIN || colors.slice(1).includes(value);
-  const [mode, setMode] = useState<"brand" | "custom">(isBrand ? "brand" : "custom");
-  const [custom, setCustom] = useState(!isBrand && HEX6.test(value) ? value : "#4fc3f7");
-  const pickBrand = (v: string) => {
-    setMode("brand");
-    onChange(v);
-  };
+  const isRole = (ROLES as readonly { role: string }[]).some((r) => r.role === value);
+  const [mode, setMode] = useState<"role" | "custom">(isRole ? "role" : "custom");
+  const [custom, setCustom] = useState(!isRole && HEX6.test(value) ? value : "#4fc3f7");
+  const hex = hexFor(value, colors);
+  // A role whose colour was removed draws the main colour: show Main as picked.
+  const shown = value !== "main" && (ROLES as readonly { role: string }[]).some((r) => r.role === value) && !hex ? "main" : value;
+  const brand = { colors, ...(hex ? { highlight: hex } : {}) };
+  const text = resolveColors("CaptionsOnly", brand).spokenText;
+  const box = resolveColors("KaraokeBanner", brand).spokenBox.background;
+  // What the pick was before any adjustment (the main colour by default), and how it was adjusted for text.
+  const picked = hex ?? colors[0];
+  const fix = picked ? fixSpokenText(picked, text) : null;
   const chip = (key: string, label: string, swatch: string | undefined, on: boolean, pick: () => void) => (
     <button
       key={key}
@@ -313,9 +322,17 @@ function HighlightSection({ value, onChange, colors }: { value: string; onChange
       className={`flex items-center gap-2 rounded-full py-1 pr-3 pl-1 text-sm ring-1 transition-colors duration-150 ring-inset ${on ? "bg-cream text-black ring-cream" : "text-muted ring-line hover:text-ink"}`}
       data-testid={`brand-highlight-${key}`}
     >
-      <span aria-hidden className="size-6 rounded-full ring-1 ring-black/20" style={{ background: swatch ?? STYLE_YELLOW }} />
+      <span aria-hidden className="size-6 rounded-full ring-1 ring-black/20" style={{ background: swatch ?? text }} />
       {label}
     </button>
+  );
+  const swatch = (c: string, what: string, testId: string) => (
+    <span className="flex items-center gap-2" data-testid={testId}>
+      <span aria-hidden className="size-4 shrink-0 rounded ring-1 ring-black/20" style={{ background: c }} />
+      <span>
+        <span className="font-mono">{c}</span> {what}
+      </span>
+    </span>
   );
   return (
     <section aria-labelledby="brand-highlight" className="panel p-4">
@@ -324,8 +341,12 @@ function HighlightSection({ value, onChange, colors }: { value: string; onChange
       </h2>
       <p className="mt-1 text-xs text-faint text-pretty">The spoken word, as it's said. New clips start with it; clips already made keep theirs.</p>
       <div role="radiogroup" aria-label="Highlight color" className="mt-3 flex flex-wrap gap-2">
-        {chip("main", colors[0] ? "Main color" : "Style's yellow", colors[0], mode === "brand" && value === HIGHLIGHT_MAIN, () => pickBrand(HIGHLIGHT_MAIN))}
-        {colors.slice(1).map((c, i) => chip(`color-${i + 1}`, COLOR_NAMES[i + 1]!, c, mode === "brand" && value === c, () => pickBrand(c)))}
+        {ROLES.filter((r, i) => i === 0 || colors[i]).map((r, i) =>
+          chip(r.role, i === 0 && !colors[0] ? "Style's color" : r.label, colors[i], mode === "role" && shown === r.role, () => {
+            setMode("role");
+            onChange(r.role);
+          }),
+        )}
         {chip("custom", "Custom", custom, mode === "custom", () => {
           setMode("custom");
           onChange(custom);
@@ -347,18 +368,20 @@ function HighlightSection({ value, onChange, colors }: { value: string; onChange
           <span className="font-mono text-xs text-faint">{custom}</span>
         </label>
       )}
-      <p className="mt-3 flex items-center gap-2 text-xs text-faint" data-testid="brand-highlight-used">
-        <span aria-hidden className="size-4 shrink-0 rounded ring-1 ring-black/20" style={{ background: used.color }} />
-        <span className="text-pretty">
-          On your clips: <span className="font-mono">{used.color}</span>
-          {used.changed &&
-            (used.reason === "grey"
-              ? ". Your pick is too close to white, grey or black to stand out, so the style's yellow is used."
-              : used.reason === "tooDark"
-                ? `. Lightened from ${picked} (same hue) so it reads against the dark outline.`
-                : `. Deepened from ${picked} (same hue) so it stands out from the white words.`)}
-        </span>
-      </p>
+      <div className="mt-3 space-y-1.5 text-xs text-faint" data-testid="brand-highlight-used">
+        <p>On your clips:</p>
+        {swatch(text, "spoken word (Captions only, On air, Bold, Glow)", "brand-highlight-used-text")}
+        {swatch(box, "box behind the spoken word (Karaoke + banner)", "brand-highlight-used-box")}
+        {fix?.changed && (
+          <p className="text-pretty">
+            {fix.reason === "grey"
+              ? "Your pick is too close to white, grey or black to stand out, so the style's own color is used."
+              : fix.reason === "tooDark"
+                ? `Lightened from ${picked}, same hue, so it reads against the dark outline${box !== picked ? " and as a box" : ""}.`
+                : `Deepened from ${picked}, same hue, so it stands out from the white words.`}
+          </p>
+        )}
+      </div>
     </section>
   );
 }

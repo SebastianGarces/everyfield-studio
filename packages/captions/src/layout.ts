@@ -1,4 +1,4 @@
-import { type CaptionPlacement, DEFAULT_CAPTION_PLACEMENT, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, type LogoPosition, type LogoSize } from "@studio/shared";
+import { type CaptionPlacement, type CaptionStyleId, DEFAULT_CAPTION_PLACEMENT, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, type LogoPosition, type LogoSize } from "@studio/shared";
 
 /**
  * Where things may go on the 1080x1920 frame. Data, not CSS, so tests can check every style against it.
@@ -109,6 +109,28 @@ export const LOWER_THIRD_SLOT = 160;
  */
 export const TITLE_MAX_HEIGHT = 240;
 
+/**
+ * The tallest caption block each style draws (two rows at its largest size, with line height and row gap, plus a few
+ * px for strokes, halos and shadows). Rows are centred in the caption region, so the block's top is where a bottom
+ * logo may come down to.
+ */
+export const CAPTION_BLOCK_HEIGHT: Record<CaptionStyleId, number> = {
+  CaptionsOnly: 180, // Poppins 70 x 1.2, 2 rows + 4
+  OnAir: 180,
+  KaraokeBanner: 192, // Montserrat 76 x 1.15, 2 rows + 6, the spoken-word box
+  Bold: 262, // Anton 118 x 1.08, 2 rows
+  Pop: 200, // one word, up to 170 x 1.1, and its 6 px drop shadow
+  Clean: 176, // Inter 66 x 1.25, 2 rows + 4
+  Glow: 186, // Poppins 72 x 1.2, 2 rows + 4, the halo
+};
+const TALLEST_CAPTIONS = Math.max(...Object.values(CAPTION_BLOCK_HEIGHT));
+
+/** The top of the tallest caption block `style` can draw on a clip (rows centred in the caption region). */
+export function captionTextTop(hasTag: boolean, placement: CaptionPlacement = DEFAULT_CAPTION_PLACEMENT, style?: CaptionStyleId): number {
+  const r = regionsFor(hasTag, placement).captions;
+  return Math.floor((r.top + r.bottom) / 2 - (style ? CAPTION_BLOCK_HEIGHT[style] : TALLEST_CAPTIONS) / 2);
+}
+
 /** Width and height a logo of `aspect` (width / height) is drawn at for `size`. */
 export function logoRect(aspect: number, size: LogoSize = DEFAULT_LOGO_SIZE): { width: number; height: number } {
   const b = LOGO_SIZE_BOXES[size];
@@ -131,6 +153,8 @@ export interface LogoLayoutInput {
   hasTag: boolean;
   /** The style draws a lower third in the lower-left stack (On air, with a speaker or church name). */
   hasLowerThird: boolean;
+  /** The style, for how tall its captions get (CAPTION_BLOCK_HEIGHT). Omitted: the tallest of any style. */
+  style?: CaptionStyleId;
 }
 
 /**
@@ -141,9 +165,11 @@ export interface LogoLayoutInput {
  *     leave the title where it is without a logo.
  *  2. Top right: the right edge is the placement's own (x 1008 centred, mirroring top left; x 872 clear of the
  *     buttons). The Reels/Shorts button column is the lower right of the frame, so it never reaches a top logo.
- *  3. Bottom logos sit above the captions (LOGO_GAP over the caption region): Meta keeps the bottom 35% free of text
- *     and logos, so there is no room under them. With the scripture tag on they rise with the captions; the tag stays
- *     under the captions, so bottom left never meets it.
+ *  3. Bottom logos sit as low as is safe: LOGO_GAP above the tallest caption block the style draws (its rows are
+ *     centred in the caption region, CAPTION_BLOCK_HEIGHT). Lower is not safe: the captions run down to the safe
+ *     zone's bottom line, and Meta keeps the bottom 35% of the frame free of text and logos (the app's own caption,
+ *     name and buttons go there). With the scripture tag on they rise with the captions; the tag stays under the
+ *     captions, so bottom left never meets it.
  *  4. Bottom right keeps its right edge at x 872 whatever the placement: that is where the button column runs.
  *  5. With On air's lower third (lower left, over the captions), a bottom logo, on either side, sits above
  *     LOWER_THIRD_SLOT too, so a long speaker name never runs into it.
@@ -164,7 +190,7 @@ export function logoLayout(i: LogoLayoutInput): { logo: Box; titleTop: number } 
     return { logo, titleTop: logo.bottom + LOGO_GAP };
   }
   const r = regionsFor(i.hasTag, placement);
-  const bottom = i.hasLowerThird ? r.lowerLeft.bottom - LOWER_THIRD_SLOT - LOGO_GAP : r.captions.top - LOGO_GAP;
+  const bottom = i.hasLowerThird ? r.lowerLeft.bottom - LOWER_THIRD_SLOT - LOGO_GAP : captionTextTop(i.hasTag, placement, i.style) - LOGO_GAP;
   const room = bottom - (REGIONS.title.top + TITLE_MAX_HEIGHT + LOGO_GAP);
   const k = Math.min(1, room / height);
   const w = Math.round(width * k);

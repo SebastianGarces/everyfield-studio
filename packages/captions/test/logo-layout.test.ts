@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   CAPTION_PLACEMENTS,
+  CAPTION_STYLE_IDS,
   captionLook,
+  captionTextTop,
   FRAME,
   inside,
   LOGO_GAP,
@@ -99,17 +101,23 @@ describe("logo placement", () => {
     }
   });
 
-  test("AC:logo-collisions bottom logos sit above the captions and never meet the scripture tag or the button column", () => {
-    for (const c of combos()) {
+  test("AC:logo-collisions bottom logos sit as low as is safe: just above each style's tallest captions, never meeting the tag or the button column", () => {
+    for (const c of combos())
+      for (const style of CAPTION_STYLE_IDS) {
       if (!c.position.startsWith("bottom")) continue;
-      const { logo } = logoLayout(c);
+      const { logo } = logoLayout({ ...c, style });
       const r = regionsFor(c.hasTag, c.placement);
-      const key = { ...c };
-      expect({ ...key, aboveCaptions: logo.bottom <= r.captions.top - LOGO_GAP }).toEqual({ ...key, aboveCaptions: true });
+      const key = { ...c, style };
+      const textTop = captionTextTop(c.hasTag, c.placement, style);
+      expect({ ...key, aboveCaptions: logo.bottom <= textTop - LOGO_GAP }).toEqual({ ...key, aboveCaptions: true });
+      // As low as that allows (unless On air's lower third or the title's room holds it higher).
+      if (!c.hasLowerThird) expect({ ...key, low: logo.bottom }).toEqual({ ...key, low: textTop - LOGO_GAP });
+      // The tallest captions still fit their region, so this never reaches into a caption.
+      expect(textTop).toBeGreaterThanOrEqual(r.captions.top);
       if (c.hasTag) expect({ ...key, tag: overlaps(logo, r.tag) }).toEqual({ ...key, tag: false });
       // The Reels/Shorts button column (x 880 and right) runs down the lower right, whatever the placement.
       expect({ ...key, right: logo.right <= 872 }).toEqual({ ...key, right: true });
-    }
+      }
   });
 
   test("AC:logo-collisions with On air's lower third, a bottom logo sits above its slot on either side", () => {

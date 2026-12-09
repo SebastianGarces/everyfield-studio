@@ -361,8 +361,17 @@ describe.skipIf(!tdb || !hasFfmpeg)("caption styles and branding (throwaway Post
       await db.update(clips).set({ highlightColor: null }).where(eq(clips.id, a.id));
       expect((await look(a, { captionRevision: (await row(a.id)).captionRevision })).status).toBe(202);
       expect([(await row(a.id)).highlightColor, (await row(a.id)).handEditedAt, await reelJobs(a.id)]).toEqual(["#ff5231", null, 2]);
-      // Back to the main colour: "main" is accepted too.
+      // A brand colour is kept by its role, so editing that colour later moves the highlight with it.
+      expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "second" })).json()).toMatchObject({ highlightColor: "second" });
+      expect((await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "fourth" })).status).toBe(422);
       expect(await (await send("PUT", `/api/churches/${ch.id}/branding`, { ...body, highlightColor: "main" })).json()).toMatchObject({ highlightColor: "main" });
+      // The database refuses anything else, whatever writes it.
+      const refused = await db
+        .update(churchSettings)
+        .set({ highlightColor: "orange" })
+        .where(eq(churchSettings.churchId, ch.id))
+        .then(() => null, (err: { cause?: { constraint_name?: string } }) => err.cause?.constraint_name);
+      expect(refused).toBe("church_settings_highlight_color_check");
     },
     180_000,
   );

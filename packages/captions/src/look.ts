@@ -1,4 +1,4 @@
-import { type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId, DEFAULT_CAPTION_PLACEMENT, HIGHLIGHT_MAIN, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, type LogoPosition, type LogoSize, type ScriptureDisplay } from "@studio/shared";
+import { type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId, DEFAULT_CAPTION_PLACEMENT, HIGHLIGHT_MAIN, highlightHex, DEFAULT_LOGO_POSITION, DEFAULT_LOGO_SIZE, type LogoPosition, type LogoSize, type ScriptureDisplay } from "@studio/shared";
 import { DEFAULT_CAPTION_STYLE } from "./styles.ts";
 import type { CaptionStyleProps, Scripture } from "./types.ts";
 
@@ -24,7 +24,7 @@ export interface LookInputs {
    */
   clipLogo: { position: LogoPosition | null; size: LogoSize | null };
   churchLogo: { position: LogoPosition | null; size: LogoSize | null };
-  /** The spoken word's highlight: the clip's ("main" or a hex, copied at Make clips), else the church's, else "main". */
+  /** The spoken word's highlight: the clip's (a role or a hex, copied at Make clips), else the church's, else "main". */
   clipHighlight: string | null;
   churchHighlight: string | null;
   scripture: { display: ScriptureDisplay; reference: string | null; text: string | null };
@@ -44,7 +44,8 @@ export function captionLook(i: LookInputs): { style: CaptionStyleId; props: Capt
   const speaker = i.sermonSpeaker?.trim() || i.churchSpeaker?.trim() || undefined;
   const logo = i.brand.logoOn && i.brand.logo ? i.brand.logo : undefined;
   const pick = i.clipHighlight ?? i.churchHighlight ?? HIGHLIGHT_MAIN;
-  const highlight = /^#[0-9a-f]{6}$/i.test(pick) ? pick.toLowerCase() : undefined;
+  // A role ("second") reads the church's colour now, so editing that colour moves the highlight with it.
+  const highlight = highlightHex(pick, i.brand.colors);
   return {
     style,
     props: {

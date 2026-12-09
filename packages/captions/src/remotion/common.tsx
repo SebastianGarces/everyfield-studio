@@ -49,6 +49,7 @@ export const StyleProvider: React.FC<{ id: CaptionStyleId; props: CaptionLayerPr
             placement: props.placement,
             hasTag,
             hasLowerThird: id === "OnAir" && (nonBlank(props.speaker) || nonBlank(props.brand?.name)),
+            style: id,
           })
         : null;
     return {

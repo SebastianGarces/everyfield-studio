@@ -241,12 +241,23 @@ export type LogoPosition = z.infer<typeof LogoPosition>;
 export const DEFAULT_LOGO_POSITION: LogoPosition = "topLeft";
 
 /**
- * The spoken word's highlight colour (Settings > Branding): `main` follows the church's main brand colour (the
- * default), or a hex colour of its own (one of the brand colours, or a custom one). Made readable when drawn
- * (@studio/captions `fixSpokenText`, which keeps its hue).
+ * The spoken word's highlight colour (Settings > Branding): a brand colour by its role (`main`, the default;
+ * `second`; `third`), read from the church's colours when drawn so editing that colour moves the highlight with it, or
+ * a custom hex. Made readable when drawn (@studio/captions `fixSpokenText`, which keeps its hue). The database checks
+ * the same shape (`*_highlight_color_check`).
  */
 export const HIGHLIGHT_MAIN = "main";
-export const HighlightColor = z.union([z.literal(HIGHLIGHT_MAIN), z.string().trim().regex(/^#[0-9a-f]{6}$/i, "Use a hex color like #1d4ed8.").transform((c) => c.toLowerCase())]);
+export const HIGHLIGHT_ROLES = ["main", "second", "third"] as const;
+export type HighlightRole = (typeof HIGHLIGHT_ROLES)[number];
+export const HighlightColor = z.union([z.enum(HIGHLIGHT_ROLES), z.string().trim().regex(/^#[0-9a-f]{6}$/i, "Use a hex color like #1d4ed8.").transform((c) => c.toLowerCase())]);
+
+/** The hex a highlight draws from `colors` (the church's brand colours), or undefined for the main colour / style default. */
+export function highlightHex(pick: string | null | undefined, colors: readonly string[]): string | undefined {
+  if (!pick || pick === "main") return undefined;
+  if (pick === "second") return colors[1];
+  if (pick === "third") return colors[2];
+  return /^#[0-9a-f]{6}$/i.test(pick) ? pick.toLowerCase() : undefined;
+}
 export type HighlightColor = z.infer<typeof HighlightColor>;
 
 export const LOGO_SIZES = ["small", "medium", "large"] as const;
