@@ -2,7 +2,7 @@
 align() on made-up log-probabilities: no model, no audio, numpy only.
 
 Run: python3 -m unittest discover -s apps/api/aligner -p 'test_*.py'
-(`bun test` runs it too, through src/clips/aligner.test.ts, when a Python with numpy is found.)
+(`bun test` runs it too, through src/clips/align-py.test.ts, when a Python with numpy is found.)
 
 Each frame is 20 ms. A "heard" token gets log-probability log(0.9); every other token shares the rest. A frame
 heard as "-" is blank. The words are invented; nothing here comes from a real recording.
