@@ -1,5 +1,5 @@
 import type React from "react";
-import { Composition } from "remotion";
+import { Composition, Freeze, useCurrentFrame } from "remotion";
 import { CAPTION_STYLE_IDS, type CaptionLayerProps, type CaptionStyleId } from "../types.ts";
 import { StyleProvider, useFontsReady } from "./common.tsx";
 import { Bold } from "./styles/Bold.tsx";
@@ -16,8 +16,11 @@ export const STYLE_COMPONENTS: Record<CaptionStyleId, React.FC> = { CaptionsOnly
 /** A style as a transparent 1080x1920 layer: nothing is drawn until the bundled fonts are loaded. */
 const Layer: React.FC<{ id: CaptionStyleId; props: CaptionLayerProps }> = ({ id, props }) => {
   const ready = useFontsReady();
+  const frame = useCurrentFrame();
   const C = STYLE_COMPONENTS[id];
-  return <StyleProvider id={id} props={props}>{ready && <C />}</StyleProvider>;
+  const content = <StyleProvider id={id} props={props}>{ready && <C />}</StyleProvider>;
+  // Compressed render: this composition frame draws clip frame frameMap[frame].
+  return props.frameMap ? <Freeze frame={props.frameMap[frame] ?? 0}>{content}</Freeze> : content;
 };
 
 const EMPTY: CaptionLayerProps = { lines: [], fps: 30, durationSeconds: 1 };
@@ -37,6 +40,7 @@ export const Root: React.FC = () => (
         // The clip decides the frame rate and length: words land on round(t * source fps), as ffmpeg's frames do.
         calculateMetadata={({ props }) => {
           const p = props as unknown as CaptionLayerProps;
+          // Always the clip's full length: Remotion clamps a Freeze frame to it. A frameMap render draws frames 0..U-1.
           return { fps: p.fps, durationInFrames: Math.max(1, Math.round(p.durationSeconds * p.fps)) };
         }}
       />

@@ -67,6 +67,12 @@ export interface CaptionLayerProps extends CaptionStyleProps {
   /** Frames per second of the source (e.g. 30000/1001), so word frames land where ffmpeg puts the video frames. */
   fps: number;
   durationSeconds: number;
+  /**
+   * Draw these clip frames, in order: composition frame i draws clip frame frameMap[i], and the renderer renders frames
+   * 0..frameMap.length-1 only. It sets this to the frames whose picture can change (`uniqueFrames`) and repeats each
+   * one until the next.
+   */
+  frameMap?: number[];
   /** Check mode for tests: draw no scrims (the soft dark gradients), so only text, logo and boxes have alpha. */
   noScrims?: boolean;
 }

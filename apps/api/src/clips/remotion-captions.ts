@@ -1,6 +1,6 @@
-import { type CaptionLayerProps, type CaptionStyleId, type CaptionStyleProps, isCaptionStyleId } from "@studio/captions";
+import { type CaptionLayerProps, type CaptionStyleId, type CaptionStyleProps, isCaptionStyleId, uniqueFrames } from "@studio/captions";
 import type { CaptionLine } from "@studio/shared";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { link, mkdir, readdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /**
@@ -126,16 +126,24 @@ export interface CaptionLayerJob {
 
 /**
  * Render the style as a transparent layer: a PNG sequence at the source frame rate (the fastest correct option,
- * see SPEED.md). Returns the ffmpeg input args that read it, for `reelArgs({ captions: { layerInput } })`.
+ * see SPEED.md). Only frames whose picture can change are drawn (`uniqueFrames`); every other frame is a hard link to
+ * the last drawn one, so the sequence still has one file per clip frame. Returns the ffmpeg input args that read it,
+ * for `reelArgs({ captions: { layerInput } })`.
  */
-export async function renderCaptionLayer(job: CaptionLayerJob): Promise<{ layerInput: string[]; frames: number }> {
+export async function renderCaptionLayer(job: CaptionLayerJob): Promise<{ layerInput: string[]; frames: number; drawn: number }> {
   const { renderFrames, selectComposition, makeCancelSignal } = await import("@remotion/renderer");
   const serveUrl = await captionBundle(job.env);
-  const inputProps: CaptionLayerProps = { ...job.props, fps: job.fps, durationSeconds: job.durationSeconds };
-  const composition = await selectComposition({ serveUrl, id: job.style, inputProps: inputProps as unknown as Record<string, unknown> });
+  const base: CaptionLayerProps = { ...job.props, fps: job.fps, durationSeconds: job.durationSeconds };
+  const total = Math.max(1, Math.round(job.durationSeconds * job.fps));
+  const frameMap = uniqueFrames(job.style, base);
+  const inputProps = { ...base, frameMap } as unknown as Record<string, unknown>;
+  const composition = await selectComposition({ serveUrl, id: job.style, inputProps });
+  const drawnDir = join(job.workDir, "layer-drawn");
   const dir = join(job.workDir, "layer");
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
+  for (const d of [drawnDir, dir]) {
+    await rm(d, { recursive: true, force: true });
+    await mkdir(d, { recursive: true });
+  }
   const cancel = makeCancelSignal();
   const abort = () => cancel.cancel();
   job.signal?.addEventListener("abort", abort, { once: true });
@@ -143,27 +151,31 @@ export async function renderCaptionLayer(job: CaptionLayerJob): Promise<{ layerI
     await renderFrames({
       serveUrl,
       composition,
-      inputProps: inputProps as unknown as Record<string, unknown>,
+      inputProps,
       imageFormat: "png",
-      outputDir: dir,
+      outputDir: drawnDir,
+      frameRange: [0, frameMap.length - 1],
       concurrency: captionConcurrency(job.env),
       cancelSignal: cancel.cancelSignal,
       onStart: () => {},
-      onFrameUpdate: (done) => job.onProgress?.(done / composition.durationInFrames),
+      onFrameUpdate: (done) => job.onProgress?.(done / frameMap.length),
       logLevel: "error",
     });
   } finally {
     job.signal?.removeEventListener("abort", abort);
   }
   job.signal?.throwIfAborted();
-  const files = (await readdir(dir)).filter((f) => f.endsWith(".png")).sort();
-  const m = files[0]?.match(/^(.*?)(\d+)\.png$/);
-  if (!m || files.length !== composition.durationInFrames) throw new Error(`caption layer rendered ${files.length} of ${composition.durationInFrames} frames`);
+  const drawn = (await readdir(drawnDir)).filter((f) => f.endsWith(".png")).sort();
+  if (drawn.length !== frameMap.length) throw new Error(`caption layer drew ${drawn.length} of ${frameMap.length} frames`);
+  // Clip frame x shows the last drawn frame at or before it.
+  const width = String(total - 1).length;
+  let k = 0;
+  for (let x = 0; x < total; x++) {
+    while (k + 1 < frameMap.length && frameMap[k + 1]! <= x) k++;
+    await link(join(drawnDir, drawn[k]!), join(dir, `f${String(x).padStart(width, "0")}.png`));
+  }
   // Frame n of the layer is shown at n / fps, the same instant as frame n of the cut (both start at 0).
-  return {
-    layerInput: ["-framerate", fpsArg(job.fps), "-start_number", String(Number(m[2])), "-i", join(dir, `${m[1]}%0${m[2]!.length}d.png`)],
-    frames: files.length,
-  };
+  return { layerInput: ["-framerate", fpsArg(job.fps), "-start_number", "0", "-i", join(dir, `f%0${width}d.png`)], frames: total, drawn: drawn.length };
 }
 
 /** A frame rate for ffmpeg: NTSC rates as exact fractions. */

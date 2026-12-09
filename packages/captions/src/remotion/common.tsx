@@ -130,10 +130,19 @@ export const Logo: React.FC = () => {
   );
 };
 
+/**
+ * A spring that lands exactly on 1 once it is within 1e-3 of it (within about 30 frames). Remotion's springs only
+ * approach 1, which would keep repainting a settled element by sub-pixel amounts; motion.ts relies on this.
+ */
+export function settledSpring(o: Parameters<typeof spring>[0]): number {
+  const v = spring(o);
+  return o.frame > 0 && Math.abs(v - 1) < 1e-3 ? 1 : v;
+}
+
 /** Slide in at `from`, out at `to` (frames). 0..1 visibility. */
 export function inOut(frame: number, from: number, to: number, fps: number): number {
-  const a = spring({ frame: frame - from, fps, config: { damping: 16 } });
-  const b = spring({ frame: frame - to, fps, config: { damping: 16 } });
+  const a = settledSpring({ frame: frame - from, fps, config: { damping: 16 } });
+  const b = settledSpring({ frame: frame - to, fps, config: { damping: 16 } });
   return Math.max(0, a - b);
 }
 

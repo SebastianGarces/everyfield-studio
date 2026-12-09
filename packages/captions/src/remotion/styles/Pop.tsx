@@ -1,8 +1,8 @@
 import { measureText } from "@remotion/layout-utils";
 import type React from "react";
-import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { boxWidth, REGIONS } from "../../layout.ts";
-import { LowerLeft, Scrims, TopBlock, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
+import { LowerLeft, Scrims, settledSpring, TopBlock, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
 import { fontCss, FONTS } from "../fonts.ts";
 
 /** Title (off by default): a pill in the main colour (white by default) that springs in. */
@@ -14,7 +14,7 @@ const Pill: React.FC = () => {
   const f = font(FONTS.Poppins);
   const fit = useTitleFit({ font: f, weight: 700, width: width - 100, sizes: [60, 54, 48, 42, 38] });
   if (!fit) return null;
-  const s = spring({ frame, fps, config: { damping: 14 } });
+  const s = settledSpring({ frame, fps, config: { damping: 14 } });
   return (
     <div style={{ transform: `scale(${0.8 + 0.2 * s})`, transformOrigin: "top center", opacity: s, background: colors.titleBox.background, borderRadius: fit.lines.length > 1 ? 44 : 999, padding: "22px 50px", boxShadow: "0 10px 40px rgba(0,0,0,0.35)", textAlign: "center" }}>
       {fit.lines.map((l, i) => (
@@ -34,7 +34,7 @@ export const Pop: React.FC = () => {
   const f = font(FONTS.Montserrat);
   const css = fontCss(f, 900);
   const word = st.active == null ? null : timeline.words[st.active]!.text;
-  const s = spring({ frame: st.frame.sinceActive, fps, config: { damping: 10, stiffness: 220, mass: 0.6 } });
+  const s = settledSpring({ frame: st.frame.sinceActive, fps, config: { damping: 10, stiffness: 220, mass: 0.6 } });
   const r = REGIONS.captions;
   // Long words shrink to fit one line, with room for the tilt.
   const fontSize = word ? (POP_SIZES.find((size) => measureText({ text: word, fontFamily: css.fontFamily, fontWeight: css.fontWeight, fontSize: size, validateFontIsLoaded: true }).width <= boxWidth(r) - 60) ?? POP_SIZES.at(-1)!) : 0;

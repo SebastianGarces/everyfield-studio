@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../media/ffmpeg.ts";
-import { captionBundle, captionRenderer, captionStyle, fpsArg, parseRate, sentenceCaseLines } from "./remotion-captions.ts";
+import { captionBundle, captionRenderer, captionStyle, fpsArg, parseRate, renderCaptionLayer, sentenceCaseLines } from "./remotion-captions.ts";
 
 describe("caption renderer settings", () => {
   test("STUDIO_CAPTION_RENDERER defaults to the resvg pipeline; only resvg or remotion are accepted", () => {
@@ -115,5 +115,57 @@ describe("safe zone, measured on rendered frames", () => {
       }
     },
     300_000,
+  );
+});
+
+/** Every frame of a PNG sequence (ffmpeg image2 input args) as raw RGBA, one Uint8Array per frame. */
+async function rgbaFrames(input: string[]): Promise<Uint8Array[]> {
+  const buf = await new Response(Bun.spawn(["ffmpeg", "-v", "error", ...input, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { stdout: "pipe" }).stdout).bytes();
+  const size = 1080 * 1920 * 4;
+  return Array.from({ length: buf.length / size }, (_, i) => buf.subarray(i * size, (i + 1) * size));
+}
+
+describe("drawing only the frames that change", () => {
+  test(
+    "AC:caption-timing every style: the layer drawn from unique frames is pixel-identical, frame for frame, to drawing every frame",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "studio-uniq-"));
+      try {
+        const { renderFrames, selectComposition } = await import("@remotion/renderer");
+        const serveUrl = await captionBundle({});
+        // 8 s: the title entrance, the On air lower third in (0.3 s) and out (6.5 s), scripture in and out, words
+        // 1 to 6 frames apart (Pop's spring and Clean's fade overlap the next word).
+        const props = {
+          title: "Grace Changes Everything",
+          showTitle: true,
+          speaker: "Pastor Example",
+          brand: { name: "Example Church" },
+          scripture: { reference: "John 3:16", text: "For God so loved the world.", display: "card" as const, startSeconds: 2, endSeconds: 5 },
+          lines: [
+            { text: "GRACE IS NOT A REWARD", startSeconds: 0.2, endSeconds: 2.0, words: [0.2, 0.5, 0.55, 0.6, 1.4] },
+            { text: "IT IS A GIFT", startSeconds: 2.0, endSeconds: 4.0, words: [2.0, 2.04, 2.5, 3.0] },
+            { text: "FOR EVERYONE WHO ASKS", startSeconds: 4.5, endSeconds: 7.9, words: [4.5, 5.0, 6.0, 7.88] },
+          ],
+        };
+        for (const id of CAPTION_STYLE_IDS) {
+          const full = join(dir, `${id}-full`);
+          const layerProps = { ...props, fps: FPS, durationSeconds: 8 } as unknown as Record<string, unknown>;
+          const composition = await selectComposition({ serveUrl, id, inputProps: layerProps });
+          await renderFrames({ serveUrl, composition, inputProps: layerProps, imageFormat: "png", outputDir: full, onStart: () => {}, onFrameUpdate: () => {} });
+          const names = (await Array.fromAsync(new Bun.Glob("*.png").scan(full))).sort();
+          const m = names[0]!.match(/^(.*?)(\d+)\.png$/)!;
+          const a = await rgbaFrames(["-framerate", "30000/1001", "-start_number", "0", "-i", join(full, `${m[1]}%0${m[2]!.length}d.png`)]);
+          const work = join(dir, `${id}-uniq`);
+          const layer = await renderCaptionLayer({ style: id, props, fps: FPS, durationSeconds: 8, workDir: work, env: {} });
+          const b = await rgbaFrames(layer.layerInput);
+          expect(b.length).toBe(a.length);
+          const differ = a.flatMap((fa, i) => (Buffer.compare(Buffer.from(fa), Buffer.from(b[i]!)) === 0 ? [] : [i]));
+          expect({ id, drawn: layer.drawn < layer.frames, differ }).toEqual({ id, drawn: true, differ: [] });
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    600_000,
   );
 });

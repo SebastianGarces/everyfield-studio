@@ -16,6 +16,7 @@ import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setCaptionPropsSource, setShortTitleSource } from "../src/clips/remotion-captions.ts";
+import { wordsKey } from "../src/jobs/handlers/make-clips.ts";
 import { reelRender } from "../src/jobs/handlers/reel-render.ts";
 import { run } from "../src/media/ffmpeg.ts";
 import { createLocalStorage, sermonKey } from "../src/media/storage.ts";
@@ -23,7 +24,7 @@ import { createLocalStorage, sermonKey } from "../src/media/storage.ts";
 const [master, clipPath, wordsPath, outDir, ...only] = process.argv.slice(2);
 if (!master || !clipPath || !wordsPath || !outDir) throw new Error("usage: caption-proof.ts <master.mp4> <clip.json> <words.json> <out-dir> [variant ...]");
 const clip = JSON.parse(await Bun.file(clipPath).text());
-const words: { text: string; start: number }[] = JSON.parse(await Bun.file(wordsPath).text()).words;
+const words: { text: string; start: number; end: number }[] = JSON.parse(await Bun.file(wordsPath).text()).words;
 await mkdir(outDir, { recursive: true });
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z']/g, "");
@@ -78,6 +79,11 @@ try {
     const masterKey = sermonKey(church!.id, s!.id, "master-r1.mp4");
     await symlink(master, await storage.prepareWrite(masterKey));
     await db.update(sermons).set({ status: "ready", editRevision: 1, masterStorageKey: masterKey }).where(eq(sermons.id, s!.id));
+    // The transcript cache make-clips leaves (master times), so captions get their sentence case back.
+    await storage.write(
+      wordsKey(church!.id, s!.id, 1),
+      JSON.stringify({ transcriber: "proof", words: words.map((w) => ({ text: w.text, startSeconds: w.start + clip.start_seconds, endSeconds: w.end + clip.start_seconds })) }),
+    );
     const [c] = await db
       .insert(clips)
       .values({ sermonId: s!.id, title: v.title ?? clip.title, startSeconds: clip.start_seconds, endSeconds: clip.end_seconds, editRevision: 1, captions: clip.captions, framing: "crop", cropX: clip.crop_x })
