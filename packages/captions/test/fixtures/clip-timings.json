@@ -1,0 +1,464 @@
+{
+ "note": "Word timings of a real 32.3 s clip (aligned with wav2vec2), text replaced with placeholder words. Includes a word that starts 0.02 s before its line ends.",
+ "fps": "30000/1001",
+ "durationSeconds": 32.3,
+ "lines": [
+  {
+   "text": "LOREM IPSUM DOLOR SIT",
+   "startSeconds": 0.4,
+   "endSeconds": 1.18,
+   "words": [
+    0.4,
+    0.48,
+    0.8,
+    1.1
+   ]
+  },
+  {
+   "text": "AMET CONSECTETUR ADIPISCING ELIT",
+   "startSeconds": 1.26,
+   "endSeconds": 2.86,
+   "words": [
+    1.26,
+    1.38,
+    1.88,
+    2.28
+   ]
+  },
+  {
+   "text": "SED DO EIUSMOD TEMPOR",
+   "startSeconds": 2.92,
+   "endSeconds": 3.86,
+   "words": [
+    2.92,
+    3.04,
+    3.34,
+    3.46
+   ]
+  },
+  {
+   "text": "INCIDIDUNT UT LABORE ET",
+   "startSeconds": 3.94,
+   "endSeconds": 4.84,
+   "words": [
+    3.94,
+    4.04,
+    4.14,
+    4.38
+   ]
+  },
+  {
+   "text": "DOLORE MAGNA ALIQUA ENIM",
+   "startSeconds": 4.96,
+   "endSeconds": 6.38,
+   "words": [
+    4.96,
+    5.54,
+    5.8,
+    6.36
+   ]
+  },
+  {
+   "text": "AD MINIM VENIAM QUIS",
+   "startSeconds": 6.46,
+   "endSeconds": 7.46,
+   "words": [
+    6.46,
+    7,
+    7.1,
+    7.24
+   ]
+  },
+  {
+   "text": "NOSTRUD",
+   "startSeconds": 7.5,
+   "endSeconds": 8.1,
+   "words": [
+    7.5
+   ]
+  },
+  {
+   "text": "EXERCITATION ULLAMCO",
+   "startSeconds": 8.24,
+   "endSeconds": 8.42,
+   "words": [
+    8.24,
+    8.32
+   ]
+  },
+  {
+   "text": "LABORIS NISI ALIQUIP",
+   "startSeconds": 8.42,
+   "endSeconds": 9.3,
+   "words": [
+    8.42,
+    8.6,
+    8.92
+   ]
+  },
+  {
+   "text": "EX EA",
+   "startSeconds": 9.36,
+   "endSeconds": 10.14,
+   "words": [
+    9.36,
+    9.7
+   ]
+  },
+  {
+   "text": "COMMODO CONSEQUAT LOREM IPSUM",
+   "startSeconds": 10.22,
+   "endSeconds": 11.02,
+   "words": [
+    10.22,
+    10.36,
+    10.46,
+    10.68
+   ]
+  },
+  {
+   "text": "DOLOR SIT AMET CONSECTETUR",
+   "startSeconds": 11.08,
+   "endSeconds": 11.96,
+   "words": [
+    11.08,
+    11.2,
+    11.46,
+    11.8
+   ]
+  },
+  {
+   "text": "ADIPISCING ELIT",
+   "startSeconds": 12.06,
+   "endSeconds": 12.66,
+   "words": [
+    12.06,
+    12.16
+   ]
+  },
+  {
+   "text": "SED DO EIUSMOD TEMPOR",
+   "startSeconds": 13.34,
+   "endSeconds": 14.1,
+   "words": [
+    13.34,
+    13.44,
+    13.56,
+    13.82
+   ]
+  },
+  {
+   "text": "INCIDIDUNT UT",
+   "startSeconds": 14.14,
+   "endSeconds": 14.98,
+   "words": [
+    14.14,
+    14.42
+   ]
+  },
+  {
+   "text": "LABORE ET DOLORE MAGNA",
+   "startSeconds": 15.02,
+   "endSeconds": 15.54,
+   "words": [
+    15.02,
+    15.12,
+    15.26,
+    15.4
+   ]
+  },
+  {
+   "text": "ALIQUA ENIM AD MINIM",
+   "startSeconds": 15.54,
+   "endSeconds": 16.16,
+   "words": [
+    15.54,
+    15.6,
+    16.02,
+    16.1
+   ]
+  },
+  {
+   "text": "VENIAM QUIS NOSTRUD EXERCITATION",
+   "startSeconds": 16.18,
+   "endSeconds": 16.68,
+   "words": [
+    16.18,
+    16.32,
+    16.48,
+    16.56
+   ]
+  },
+  {
+   "text": "ULLAMCO LABORIS NISI ALIQUIP",
+   "startSeconds": 16.68,
+   "endSeconds": 17.28,
+   "words": [
+    16.68,
+    16.78,
+    17.02,
+    17.16
+   ]
+  },
+  {
+   "text": "EX EA COMMODO",
+   "startSeconds": 17.34,
+   "endSeconds": 17.96,
+   "words": [
+    17.34,
+    17.48,
+    17.74
+   ]
+  },
+  {
+   "text": "CONSEQUAT LOREM IPSUM",
+   "startSeconds": 18.46,
+   "endSeconds": 19.48,
+   "words": [
+    18.46,
+    18.68,
+    19.08
+   ]
+  },
+  {
+   "text": "DOLOR SIT AMET CONSECTETUR",
+   "startSeconds": 19.78,
+   "endSeconds": 20.38,
+   "words": [
+    19.78,
+    19.94,
+    20.12,
+    20.24
+   ]
+  },
+  {
+   "text": "ADIPISCING ELIT SED DO",
+   "startSeconds": 20.44,
+   "endSeconds": 21.3,
+   "words": [
+    20.44,
+    20.56,
+    21.1,
+    21.2
+   ]
+  },
+  {
+   "text": "EIUSMOD TEMPOR INCIDIDUNT UT",
+   "startSeconds": 21.38,
+   "endSeconds": 22.42,
+   "words": [
+    21.38,
+    21.72,
+    21.82,
+    22.14
+   ]
+  },
+  {
+   "text": "LABORE ET DOLORE MAGNA",
+   "startSeconds": 22.76,
+   "endSeconds": 24.18,
+   "words": [
+    22.76,
+    22.96,
+    23.46,
+    23.7
+   ]
+  },
+  {
+   "text": "ALIQUA ENIM AD MINIM",
+   "startSeconds": 24.3,
+   "endSeconds": 25.04,
+   "words": [
+    24.3,
+    24.46,
+    24.76,
+    24.9
+   ]
+  },
+  {
+   "text": "VENIAM",
+   "startSeconds": 25.18,
+   "endSeconds": 25.7,
+   "words": [
+    25.18
+   ]
+  },
+  {
+   "text": "QUIS NOSTRUD EXERCITATION ULLAMCO",
+   "startSeconds": 25.7,
+   "endSeconds": 26.54,
+   "words": [
+    25.7,
+    25.86,
+    26.22,
+    26.36
+   ]
+  },
+  {
+   "text": "LABORIS NISI ALIQUIP EX",
+   "startSeconds": 26.6,
+   "endSeconds": 27.58,
+   "words": [
+    26.6,
+    26.7,
+    27.36,
+    27.46
+   ]
+  },
+  {
+   "text": "EA COMMODO CONSEQUAT",
+   "startSeconds": 27.64,
+   "endSeconds": 28.76,
+   "words": [
+    27.64,
+    27.8,
+    28.46
+   ]
+  },
+  {
+   "text": "LOREM IPSUM DOLOR SIT",
+   "startSeconds": 29.52,
+   "endSeconds": 30.36,
+   "words": [
+    29.52,
+    29.7,
+    29.98,
+    30.06
+   ]
+  },
+  {
+   "text": "AMET CONSECTETUR ADIPISCING ELIT",
+   "startSeconds": 30.48,
+   "endSeconds": 31.46,
+   "words": [
+    30.48,
+    30.58,
+    30.74,
+    31.4
+   ]
+  },
+  {
+   "text": "SED DO",
+   "startSeconds": 31.5,
+   "endSeconds": 32.1,
+   "words": [
+    31.5,
+    31.64
+   ]
+  }
+ ],
+ "alignedStarts": [
+  0.4,
+  0.48,
+  0.8,
+  1.1,
+  1.26,
+  1.38,
+  1.88,
+  2.28,
+  2.92,
+  3.04,
+  3.34,
+  3.46,
+  3.94,
+  4.04,
+  4.14,
+  4.38,
+  4.96,
+  5.54,
+  5.8,
+  6.36,
+  6.46,
+  7.0,
+  7.1,
+  7.24,
+  7.5,
+  8.24,
+  8.32,
+  8.42,
+  8.6,
+  8.92,
+  9.36,
+  9.7,
+  10.22,
+  10.36,
+  10.46,
+  10.68,
+  11.08,
+  11.2,
+  11.46,
+  11.8,
+  12.06,
+  12.16,
+  13.34,
+  13.44,
+  13.56,
+  13.82,
+  14.14,
+  14.42,
+  15.02,
+  15.12,
+  15.26,
+  15.4,
+  15.54,
+  15.6,
+  16.02,
+  16.1,
+  16.18,
+  16.32,
+  16.48,
+  16.56,
+  16.68,
+  16.78,
+  17.02,
+  17.16,
+  17.34,
+  17.48,
+  17.74,
+  18.46,
+  18.68,
+  19.08,
+  19.78,
+  19.94,
+  20.12,
+  20.24,
+  20.44,
+  20.56,
+  21.1,
+  21.2,
+  21.38,
+  21.72,
+  21.82,
+  22.14,
+  22.76,
+  22.96,
+  23.46,
+  23.7,
+  24.3,
+  24.46,
+  24.76,
+  24.9,
+  25.18,
+  25.7,
+  25.86,
+  26.22,
+  26.36,
+  26.6,
+  26.7,
+  27.36,
+  27.46,
+  27.64,
+  27.8,
+  28.46,
+  29.52,
+  29.7,
+  29.98,
+  30.06,
+  30.48,
+  30.58,
+  30.74,
+  31.4,
+  31.5,
+  31.64
+ ]
+}

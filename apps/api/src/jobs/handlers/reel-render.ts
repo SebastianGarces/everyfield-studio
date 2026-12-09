@@ -5,6 +5,9 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { blankStripPng, CAPTION_STRIP, captionConcatList, captionFont, captionStates, renderCaptionPng } from "../../clips/captions.ts";
 import { cropWidth, type Framing, findFraming } from "../../clips/framing.ts";
+import { captionPropsFor, captionRenderer, captionStyle, parseRate, renderCaptionLayer, sentenceCaseLines, shortTitleFor } from "../../clips/remotion-captions.ts";
+import { resolveCaptionLook } from "@studio/captions";
+import { wordsKey } from "./make-clips.ts";
 import { probe, reelArgs, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
 import { NonRetryableError } from "../errors.ts";
@@ -55,8 +58,47 @@ export const reelRender: JobKindHandler = {
     const workDir = await storage.prepareWrite(sermonKey(sermon.churchId, sermon.id, `work/${base}/x`)).then((p) => p.replace(/\/x$/, ""));
     try {
       const lines = clip.captions.filter((l) => l.text.trim());
-      let captions: { list: string; top: number } | null = null;
-      if (lines.length) {
+      let captions: { list: string; top: number } | { layerInput: string[] } | null = null;
+      const renderer = (() => {
+        try {
+          return captionRenderer();
+        } catch (err) {
+          throw new NonRetryableError((err as Error).message);
+        }
+      })();
+      if (renderer === "remotion") {
+        // Remotion draws captions + title as a transparent layer; the same ffmpeg pass overlays it (SPEED.md).
+        await step("render", "running", "captions");
+        const { style: chosen, ...extra } = await captionPropsFor({ id: clip.id, title: clip.title, churchId: sermon.churchId, sermonId: sermon.id });
+        let envStyle: ReturnType<typeof captionStyle>;
+        try {
+          envStyle = captionStyle();
+        } catch (err) {
+          throw new NonRetryableError((err as Error).message);
+        }
+        // No style chosen: the default look (On air captions only; title, lower third and scripture off).
+        const { style, overrides } = resolveCaptionLook(chosen ?? envStyle);
+        // Sentence case from the transcript the captions came from, when it is cached (else they stay in capitals).
+        const wk = wordsKey(sermon.churchId, sermon.id, clip.editRevision);
+        const transcript = (await storage.exists(wk)) ? ((await storage.file(wk).json()) as { words: { text: string; startSeconds: number }[] }).words : null;
+        captions = await renderCaptionLayer({
+          style,
+          props: {
+            lines: transcript ? sentenceCaseLines(lines, transcript, clip.startSeconds) : lines,
+            title: clip.title,
+            // No AI short title yet (shortTitleFor returns null): the title policy shrinks instead, never "…".
+            shortTitle: (await shortTitleFor(clip.title)) ?? undefined,
+            // Speaker: the sermon's preacher for now (a church setting with a per-sermon override comes later).
+            speaker: sermon.preacher?.trim() || undefined,
+            ...extra,
+            ...overrides,
+          },
+          fps: parseRate(source.fps),
+          durationSeconds: duration,
+          workDir,
+          signal,
+        });
+      } else if (lines.length) {
         const font = await captionFont().catch((err: Error) => {
           throw new NonRetryableError(err.message);
         });
