@@ -230,12 +230,14 @@ describe("centred placement, measured on rendered frames", () => {
             const composition = await selectComposition({ serveUrl, id, inputProps });
             const out = join(dir, `${id}-${c.name}.png`);
             await renderStill({ serveUrl, composition, inputProps, frame: Math.round(t * 30), output: out, imageFormat: "png" });
+            // A bottom logo may sit inside the caption region, above the style's tallest captions: measure them from under it.
+            const lay = c.logo ? logoLayout({ position: "logoPosition" in c ? c.logoPosition : undefined, aspect: 300 / 120, hasTag: c.tag, hasLowerThird: false, style: id }) : null;
             const caps = regionsFor(c.tag).captions;
-            const captions = offset(await inkBox(out, 48, { y0: caps.top, y1: caps.bottom, light: true }));
+            const capsTop = lay && lay.logo.bottom > caps.top ? lay.logo.bottom + 1 : caps.top;
+            const captions = offset(await inkBox(out, 48, { y0: capsTop, y1: caps.bottom, light: true }));
             // The title: its card with every opaque pixel, or without near-black ones; one of them is the card itself
             // (On air's dark accent bar and Bold's hard drop shadow each sit on one side by design).
             // A top logo sits above the title, never beside it: the title is measured from under it, across the whole width.
-            const lay = c.logo ? logoLayout({ position: "logoPosition" in c ? c.logoPosition : undefined, aspect: 300 / 120, hasTag: c.tag, hasLowerThird: false }) : null;
             const band = { y0: lay?.titleTop ?? REGIONS.title.top, y1: REGIONS.lowerLeft.top };
             const title = Math.min(Math.abs(offset(await inkBox(out, 128, band))), Math.abs(offset(await inkBox(out, 48, { ...band, light: true }))));
             expect({ id, case: c.name, captions: Math.abs(captions) <= 2, title: title <= 2, offsets: [captions, title] }).toEqual({ id, case: c.name, captions: true, title: true, offsets: [captions, title] });
