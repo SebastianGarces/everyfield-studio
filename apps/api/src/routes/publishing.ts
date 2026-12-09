@@ -320,11 +320,13 @@ export async function editCaptions(db: Db, clipId: string, req: Request): Promis
     if (input.data.texts.length !== c.captions.length) return error(422, `expected ${c.captions.length} caption lines, got ${input.data.texts.length}`);
     const [s] = await tx.select({ editRevision: sermons.editRevision }).from(sermons).where(eq(sermons.id, c.sermonId));
     if (s?.editRevision !== c.editRevision) return error(409, "This clip was cut from an earlier edit of the sermon. Make clips again to fix its captions.");
+    // Exact, case included: "bryan" to "Bryan" is a change. Text is stored as typed. `captionsCased` is left as it
+    // is: an old clip still uncased (no transcript to recase from) keeps drawing its text as stored.
     const captions = c.captions.map((l, i) => ({ ...l, text: displayText(input.data.texts[i]!) }));
     if (captions.every((l, i) => l.text === c.captions[i]!.text)) return json(toClipSummary(c));
     const [next] = await tx
       .update(clips)
-      .set({ captions, captionRevision: c.captionRevision + 1, status: "pending", lastError: null, handEditedAt: new Date() })
+      .set({ captions, captionsBeforeRecase: null, captionRevision: c.captionRevision + 1, status: "pending", lastError: null, handEditedAt: new Date() })
       .where(eq(clips.id, c.id))
       .returning();
     await enqueueReel(tx, next!);
@@ -361,6 +363,8 @@ export async function trimClip(db: Db, storage: MediaStorage, clipId: string, re
       .set({
         ...window,
         captions: captionLines(words, window.startSeconds, window.endSeconds),
+        captionsCased: true,
+        captionsBeforeRecase: null,
         captionRevision: c.captionRevision + 1,
         status: "pending",
         lastError: null,

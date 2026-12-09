@@ -71,7 +71,12 @@ export const bumpers = pgTable(
 );
 
 /** One row per church: publishing defaults and podcast feed metadata. */
-export const churchSettings = pgTable("church_settings", {
+/** What a highlight colour column may hold: a brand colour by role, or a lowercase hex. */
+const HIGHLIGHT_COLOR_SQL = "'^(main|second|third|#[0-9a-f]{6})$'";
+
+export const churchSettings = pgTable(
+  "church_settings",
+  {
   churchId: uuid("church_id")
     .primaryKey()
     .references(() => churches.id, { onDelete: "cascade" }),
@@ -110,14 +115,19 @@ export const churchSettings = pgTable("church_settings", {
   /** Where the logo sits and how big; Make clips copies both onto each new clip (like placement). Null: top left, small. */
   logoPosition: logoPosition("logo_position"),
   logoSize: logoSize("logo_size"),
-  /** The spoken word's highlight: "main" (the main brand colour) or a hex colour. Null: "main". Copied onto new clips. */
+  /**
+   * The spoken word's highlight: a brand colour by role ("main", "second", "third", read from `brandColors` when drawn,
+   * so editing that colour moves the highlight with it) or a custom lowercase hex. Null: "main". Copied onto new clips.
+   */
   highlightColor: text("highlight_color"),
   /** A font from the bundled list for every style; null keeps each style's own font. */
   brandFont: brandFont("brand_font"),
   /** Who is speaking, on the On air lower third. A sermon's `speakerOverride` replaces it; both empty hides the name line. */
   speakerName: text("speaker_name"),
   updatedAt: updatedAt(),
-});
+},
+  (t) => [check("church_settings_highlight_color_check", sql`${t.highlightColor} IS NULL OR ${t.highlightColor} ~ ${sql.raw(HIGHLIGHT_COLOR_SQL)}`)],
+);
 
 /** A sermon: the raw upload and everything produced from it. */
 export const sermons = pgTable(
@@ -228,6 +238,16 @@ export const clips = pgTable(
     score: doublePrecision("score"),
     /** Caption lines, timed from the clip start. Text is editable; timings come from the transcript. */
     captions: jsonb("captions").$type<CaptionLine[]>().notNull().default([]),
+    /**
+     * True when `captions` hold their real case (as transcribed or typed). False on clips made before that, whose
+     * captions were stored in capitals: the API recases them from the transcript at start (`caseLegacyCaptions`).
+     */
+    captionsCased: boolean("captions_cased").notNull().default(true),
+    /**
+     * The captions as stored before the start-up recase changed them (capitals), kept so the recase can be undone
+     * exactly (`REVERT_RECASE_SQL`). Null on clips never recased, and cleared by any later caption edit or trim.
+     */
+    captionsBeforeRecase: jsonb("captions_before_recase").$type<CaptionLine[]>(),
     /** Post text with hashtags for Instagram/TikTok/Shorts: AI-written, then the pastor's edits. */
     socialCaption: text("social_caption"),
     captionRevision: integer("caption_revision").notNull().default(0),
@@ -293,6 +313,7 @@ export const clips = pgTable(
   (t) => [
     index("clips_sermon_idx").on(t.sermonId),
     check("clips_range_check", sql`${t.endSeconds} > ${t.startSeconds} AND ${t.startSeconds} >= 0`),
+    check("clips_highlight_color_check", sql`${t.highlightColor} IS NULL OR ${t.highlightColor} ~ ${sql.raw(HIGHLIGHT_COLOR_SQL)}`),
   ],
 );
 

@@ -102,7 +102,7 @@ test("BUG-trim-preview: the words shown as cut off at a start are exactly the on
   const { before, after } = wordsAround(words, 698.71, "start");
   expect(before.map((w) => w.text)).toEqual(["him"]);
   expect(after.map((w) => w.text)).toEqual(["to", "speak"]);
-  expect(captionLines(words, 698.71, 730)[0]!.text).toBe("TO SPEAK");
+  expect(captionLines(words, 698.71, 730)[0]!.text).toBe("to speak");
 });
 
 describe("timeline zoom", () => {

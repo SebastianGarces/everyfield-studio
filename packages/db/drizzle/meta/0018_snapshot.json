@@ -1,5 +1,5 @@
 {
-  "id": "63131413-92bb-4710-8a31-4d3c4fea3de4",
+  "id": "7945dd5e-5829-435c-ba5b-24fb4327da78",
   "prevId": "4251b1ff-caf4-44c1-8f15-fe4238203e97",
   "version": "7",
   "dialect": "postgresql",
@@ -397,20 +397,6 @@
           "notNull": true,
           "default": false
         },
-        "logo_position": {
-          "name": "logo_position",
-          "type": "logo_position",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "logo_size": {
-          "name": "logo_size",
-          "type": "logo_size",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
         "brand_font": {
           "name": "brand_font",
           "type": "brand_font",
@@ -616,6 +602,19 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
+        "captions_cased": {
+          "name": "captions_cased",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "captions_before_recase": {
+          "name": "captions_before_recase",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "social_caption": {
           "name": "social_caption",
           "type": "text",
@@ -677,20 +676,6 @@
         "caption_placement": {
           "name": "caption_placement",
           "type": "caption_placement",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "logo_position": {
-          "name": "logo_position",
-          "type": "logo_position",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "logo_size": {
-          "name": "logo_size",
-          "type": "logo_size",
           "typeSchema": "public",
           "primaryKey": false,
           "notNull": false
@@ -1602,26 +1587,6 @@
         "succeeded",
         "failed",
         "cancelled"
-      ]
-    },
-    "public.logo_position": {
-      "name": "logo_position",
-      "schema": "public",
-      "values": [
-        "topLeft",
-        "topCenter",
-        "topRight",
-        "bottomLeft",
-        "bottomRight"
-      ]
-    },
-    "public.logo_size": {
-      "name": "logo_size",
-      "schema": "public",
-      "values": [
-        "small",
-        "medium",
-        "large"
       ]
     },
     "public.scripture_display": {

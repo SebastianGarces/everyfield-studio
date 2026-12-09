@@ -30,26 +30,54 @@ export interface PreviewLook {
 
 /** The props the render would draw for this look on this clip. */
 export function previewProps(p: CaptionPreview, look: PreviewLook): { style: CaptionStyleId; props: CaptionLayerProps } {
-  const b = p.branding;
-  const { style, props } = captionLook({
+  return layerProps(p, {
     clipStyle: look.style,
     clipShowTitle: look.showTitle,
+    clipPlacement: look.placement,
+    clipLogo: look.logo,
+    clipHighlight: look.highlight,
+    scripture: look.scripture,
+    sermonSpeaker: look.sermonSpeaker !== undefined ? look.sermonSpeaker : p.sermonSpeaker,
+    churchSpeaker: look.churchSpeaker !== undefined ? look.churchSpeaker : p.churchSpeaker,
+    brand: look.brand,
+  });
+}
+
+/**
+ * The props the clip's next render draws with these lines: its saved look (`p.look`, null style and placement
+ * following the church's, as in reel-render) and the saved branding. The caption editor plays this.
+ */
+export function savedLookProps(p: CaptionPreview, lines: CaptionPreview["lines"]): { style: CaptionStyleId; props: CaptionLayerProps } {
+  return layerProps(
+    { ...p, lines },
+    { clipStyle: p.look.style, clipShowTitle: p.look.showTitle, clipPlacement: p.look.placement, clipLogo: p.look.logo, clipHighlight: p.look.highlight, scripture: p.look.scripture, sermonSpeaker: p.sermonSpeaker, churchSpeaker: p.churchSpeaker },
+  );
+}
+
+function layerProps(
+  p: CaptionPreview,
+  c: Pick<LookInputs, "clipStyle" | "clipShowTitle" | "clipPlacement" | "clipLogo" | "clipHighlight" | "scripture" | "sermonSpeaker" | "churchSpeaker"> & { brand?: Partial<LookInputs["brand"]> },
+): { style: CaptionStyleId; props: CaptionLayerProps } {
+  const b = p.branding;
+  const { style, props } = captionLook({
+    clipStyle: c.clipStyle,
+    clipShowTitle: c.clipShowTitle,
     churchStyle: b.captionStyle,
     churchShowTitle: b.captionShowTitle,
-    clipPlacement: look.placement,
+    clipPlacement: c.clipPlacement,
     churchPlacement: b.captionPlacement,
-    clipLogo: look.logo,
+    clipLogo: c.clipLogo,
     churchLogo: { position: b.logoPosition, size: b.logoSize },
-    clipHighlight: look.highlight,
+    clipHighlight: c.clipHighlight,
     churchHighlight: b.highlightColor,
-    scripture: look.scripture,
+    scripture: c.scripture,
     lines: p.lines,
     title: p.title,
     shortTitle: p.shortTitle,
     durationSeconds: p.durationSeconds,
-    sermonSpeaker: look.sermonSpeaker !== undefined ? look.sermonSpeaker : p.sermonSpeaker,
-    churchSpeaker: look.churchSpeaker !== undefined ? look.churchSpeaker : p.churchSpeaker,
-    brand: { name: b.churchName, colors: b.colors, font: b.font, logo: b.logoUrl, logoOn: b.logoOn, ...look.brand },
+    sermonSpeaker: c.sermonSpeaker,
+    churchSpeaker: c.churchSpeaker,
+    brand: { name: b.churchName, colors: b.colors, font: b.font, logo: b.logoUrl, logoOn: b.logoOn, ...c.brand },
   });
   return { style, props: { ...props, fps: p.fps, durationSeconds: p.durationSeconds } };
 }

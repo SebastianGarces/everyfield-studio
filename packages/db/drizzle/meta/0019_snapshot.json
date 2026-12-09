@@ -1,6 +1,6 @@
 {
-  "id": "b0b799ed-1ff5-46ce-b550-562676fcbaee",
-  "prevId": "63131413-92bb-4710-8a31-4d3c4fea3de4",
+  "id": "50a47c78-6828-4455-99fb-7cc722f4a2a3",
+  "prevId": "7945dd5e-5829-435c-ba5b-24fb4327da78",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -411,12 +411,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "highlight_color": {
-          "name": "highlight_color",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "brand_font": {
           "name": "brand_font",
           "type": "brand_font",
@@ -622,6 +616,19 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
+        "captions_cased": {
+          "name": "captions_cased",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "captions_before_recase": {
+          "name": "captions_before_recase",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "social_caption": {
           "name": "social_caption",
           "type": "text",
@@ -698,12 +705,6 @@
           "name": "logo_size",
           "type": "logo_size",
           "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "highlight_color": {
-          "name": "highlight_color",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

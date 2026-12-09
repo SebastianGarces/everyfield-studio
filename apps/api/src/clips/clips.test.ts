@@ -138,13 +138,13 @@ describe("clip picking", () => {
 });
 
 describe("captions", () => {
-  test("groups words into short timed lines, in capitals, timed from the clip start", () => {
+  test("groups words into short timed lines in the case they were spoken, timed from the clip start", () => {
     const words = speak(["You were never meant to carry this alone.", "God is near."], 0.6, 100);
     // The clip ends 0.35 s after "alone." and just before "God": "God" must not become a caption.
-    expect(captionLines(words, 99.85, words[8]!.startSeconds - 0.05).map((l) => l.text).join(" ")).not.toContain("GOD");
+    expect(captionLines(words, 99.85, words[8]!.startSeconds - 0.05).map((l) => l.text).join(" ")).not.toContain("God");
     const lines = captionLines(words, 99.85, 106);
-    expect(lines[0]).toMatchObject({ startSeconds: 0.15, text: "YOU WERE NEVER MEANT" });
-    expect(lines.map((l) => l.text)).toContain("GOD IS NEAR.");
+    expect(lines[0]).toMatchObject({ startSeconds: 0.15, text: "You were never meant" });
+    expect(lines.map((l) => l.text)).toContain("God is near.");
     for (const l of lines) expect(l.text.length).toBeLessThanOrEqual(24);
     for (let i = 1; i < lines.length; i++) expect(lines[i]!.startSeconds).toBeGreaterThanOrEqual(lines[i - 1]!.endSeconds);
   });
@@ -161,7 +161,7 @@ describe("caption timing (BUG-#43)", () => {
     const spoken = [11.0, 11.5, 12.2, 12.6];
     const words: Word[] = ["God", "is", "near", "today."].map((text, i) => ({ text, startSeconds: spoken[i]!, endSeconds: spoken[i]! + 0.35 }));
     const lines = captionLines(words, 10, 14);
-    expect(lines.map((l) => l.text)).toEqual(["GOD IS NEAR TODAY."]);
+    expect(lines.map((l) => l.text)).toEqual(["God is near today."]);
     const dir = await mkdtemp(join(tmpdir(), "studio-captions-"));
     try {
       const master = join(dir, "master.mp4");
@@ -223,14 +223,14 @@ describe("caption re-timing keeps every clip whole (BUG-#43)", () => {
 
   test("BUG-#43: re-heard words 0.6 s earlier move the cut points, so the clip keeps its first and last word", async () => {
     // Kept as picked, the window would now cut "First" off: the sermon-long times put it 0.6 s later than it is said.
-    expect(captionLines(truth, picked.startSeconds, picked.endSeconds)[0]!.text).not.toMatch(/^FIRST/);
+    expect(captionLines(truth, picked.startSeconds, picked.endSeconds)[0]!.text).not.toMatch(/^First/);
     await withMaster(async (master, dir) => {
       const range = Math.max(0, picked.startSeconds - 10);
       const listener = { name: "test", transcribe: async () => truth.map((w) => ({ ...w, startSeconds: w.startSeconds - range, endSeconds: w.endSeconds - range })) };
       const out = await retimeClips(long, [picked], { master, transcriber: listener, masterSeconds: 120, workDir: dir, bounds: { lo: 0, hi: 60 } });
       const [win] = out.windows;
       const lines = captionLines(out.words, win!.startSeconds, win!.endSeconds);
-      expect(lines.map((l) => l.text).join(" ")).toBe("FIRST WORDS OF THE CLIP HERE. LAST WORDS END IT NOW.");
+      expect(lines.map((l) => l.text).join(" ")).toBe("First words of the clip here. Last words end it now.");
       expect(lines[0]!.words![0]).toBeCloseTo(truth[3]!.startSeconds - win!.startSeconds, 3);
       // Padded inside the pauses around it, never into "one." before or "After" behind.
       expect(win!.startSeconds).toBeGreaterThan(truth[2]!.endSeconds);
