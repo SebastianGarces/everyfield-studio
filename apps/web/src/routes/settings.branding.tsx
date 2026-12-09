@@ -26,7 +26,7 @@ function BrandingPage() {
   const loaded = Route.useLoaderData();
   const { data } = useQuery({ ...brandingQuery(loaded.branding?.churchId ?? ""), initialData: loaded.branding ?? undefined, enabled: Boolean(loaded.branding) });
   return (
-    <div className="mx-auto max-w-5xl px-4 pt-6 pb-28 sm:px-8 sm:pt-8">
+    <div className="mx-auto max-w-[160rem] px-4 pt-6 pb-28 sm:px-8 sm:pt-8">
       <header>
         <p className="text-xs font-medium tracking-[0.14em] text-faint uppercase">Settings</p>
         <h1 className="mt-1.5 text-3xl font-semibold tracking-tight">Branding</h1>
@@ -230,7 +230,8 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
         </section>
       </div>
 
-      <section aria-labelledby="brand-preview" className="min-w-0">
+      {/* Sticky beside the settings on a wide screen, so the preview stays in view while they scroll. */}
+      <section aria-labelledby="brand-preview" className="min-w-0 lg:sticky lg:top-6 lg:self-start">
         <h2 id="brand-preview" className="mb-1 text-sm font-semibold">
           Preview on your clip
         </h2>
@@ -239,13 +240,13 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
       </section>
 
       <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-canvas/90 px-4 py-3 backdrop-blur md:left-56 sm:px-8">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
+        <div className="mx-auto flex max-w-[160rem] flex-wrap items-center justify-between gap-3">
           <p className="min-w-0 flex-1 basis-48 text-xs text-faint text-pretty">{save.isSuccess && !dirty ? "Saved. New clips, and clips that render again, use it." : "New clips, and clips that render again, use these settings."}</p>
           <button type="button" className="btn-primary" disabled={!dirty || save.isPending || validColors.length !== colors.length} onClick={() => save.mutate()} data-testid="brand-save">
             {save.isPending ? "Saving…" : "Save"}
           </button>
         </div>
-        <div className="mx-auto max-w-5xl">
+        <div className="mx-auto max-w-[160rem]">
           <ErrorNote error={save.error} />
         </div>
       </div>
@@ -259,9 +260,11 @@ function BrandPreview({ clipId, brand, placement, logo, churchSpeaker, churchSty
   if (!preview.data) return <div className="shimmer aspect-[9/16] w-40 rounded-xl bg-surface" />;
   const p: CaptionPreview = preview.data;
   return (
-    <ul className="-mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-3 sm:overflow-visible sm:px-0 xl:grid-cols-4" data-testid="brand-preview">
+    // Tiles grow with the window: each is as wide as lets two rows of 9:16 tiles (and their labels) fit its height, so
+    // the sticky panel stays in view, never under 9rem (two columns on a phone); as many columns as fit the width.
+    <ul className="grid gap-3 [--tile:max(9rem,calc((100dvh-17rem)*9/32))] [grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--tile)),var(--tile)))]" data-testid="brand-preview">
       {CAPTION_STYLE_IDS.map((id) => (
-        <li key={id} className="w-[38vw] max-w-44 shrink-0 snap-start sm:w-auto sm:max-w-none">
+        <li key={id} className="min-w-0">
           <span className="relative block aspect-[9/16] overflow-hidden rounded-xl bg-black ring-1 ring-line">
             <LazyStylePlayer preview={p} look={{ style: id, showTitle: null, placement, logo, scripture: { display: "off", reference: null, text: null }, brand, churchSpeaker }} playing label={`${CAPTION_STYLES[id].label} with your branding`} />
           </span>
