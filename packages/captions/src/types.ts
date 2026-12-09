@@ -1,4 +1,4 @@
-import { CAPTION_STYLE_IDS, type BrandFontId, type CaptionLine, type CaptionStyleId } from "@studio/shared";
+import { CAPTION_STYLE_IDS, type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId } from "@studio/shared";
 
 /**
  * The one interface every caption style plugs into. A style is a function of these props and the frame; it draws
@@ -26,6 +26,11 @@ export interface CaptionStyleProps {
   speaker?: string;
   /** Optional scripture extra, on any style. Suggesting one is later work; for now it is only a prop. */
   scripture?: Scripture;
+  /**
+   * Captions and title centred on the frame (`center`, the default when omitted) or kept left of the Reels/Shorts
+   * button column (`clearButtons`). The logo, lower third and scripture tag stay lower left / top left either way.
+   */
+  placement?: CaptionPlacement;
 }
 
 export interface Brand {
@@ -43,8 +48,8 @@ export interface Brand {
 }
 
 // The ids are domain enums (the database stores them), defined once in @studio/shared.
-export { BRAND_FONT_IDS, CAPTION_STYLE_IDS } from "@studio/shared";
-export type { BrandFontId, CaptionStyleId } from "@studio/shared";
+export { BRAND_FONT_IDS, CAPTION_PLACEMENTS, CAPTION_STYLE_IDS } from "@studio/shared";
+export type { BrandFontId, CaptionPlacement, CaptionStyleId } from "@studio/shared";
 
 export interface Scripture {
   /** "Matthew 1:21" */

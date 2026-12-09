@@ -221,6 +221,16 @@ export type CaptionStyleId = z.infer<typeof CaptionStyleId>;
 export const CLIP_ONLY_STYLES: readonly CaptionStyleId[] = ["Pop"];
 export const isClipOnlyStyle = (id: CaptionStyleId) => CLIP_ONLY_STYLES.includes(id);
 
+/**
+ * Where a clip's captions and top title sit across the frame. `center`: on the frame's centre line (the default).
+ * `clearButtons`: in the room left of the Reels/Shorts button column on the right, so a long line never runs under
+ * it; text centres in that room, which sits left of the frame's centre (owner call, Dec 9, 2026).
+ */
+export const CAPTION_PLACEMENTS = ["center", "clearButtons"] as const;
+export const CaptionPlacement = z.enum(CAPTION_PLACEMENTS);
+export type CaptionPlacement = z.infer<typeof CaptionPlacement>;
+export const DEFAULT_CAPTION_PLACEMENT: CaptionPlacement = "center";
+
 /** The fonts Studio bundles for captions; a church may pick one (Branding). Unpicked: each style keeps its own. */
 export const BRAND_FONT_IDS = ["Montserrat", "Poppins", "Inter", "Anton", "Playfair"] as const;
 export const BrandFontId = z.enum(BRAND_FONT_IDS);

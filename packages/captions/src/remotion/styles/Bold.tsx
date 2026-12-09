@@ -15,7 +15,7 @@ const Hook: React.FC = () => {
   // Rises into place from below (never above the safe zone's top edge).
   const y = interpolate(frame, [0, 8], [24, 0], { extrapolateRight: "clamp" });
   return (
-    <div style={{ display: "flex", transform: `translateY(${y}px) rotate(-2deg)`, opacity: fadeIn(frame, 6), marginTop: 12 }}>
+    <div style={{ display: "flex", justifyContent: "center", transform: `translateY(${y}px) rotate(-2deg)`, opacity: fadeIn(frame, 6), marginTop: 12 }}>
       <div style={{ background: colors.titleBox.background, padding: "14px 30px 10px", boxShadow: "10px 10px 0 #111", textAlign: "center" }}>
         {fit.lines.map((l, i) => (
           <div key={i} style={{ ...fontCss(f, 400), fontSize: fit.fontSize, lineHeight: 1.08, color: colors.titleBox.text, letterSpacing: 1 }}>{l}</div>

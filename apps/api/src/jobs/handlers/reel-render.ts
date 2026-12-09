@@ -93,6 +93,8 @@ export const reelRender: JobKindHandler = {
           }
         }
       } else if (lines.length) {
+        // The resvg kill switch: plain captions centred on the frame, no styles. It ignores the clip's look, placement
+        // included ("Leave room for app buttons" applies to the Remotion styles only).
         const font = await captionFont().catch((err: Error) => {
           throw new NonRetryableError(err.message);
         });

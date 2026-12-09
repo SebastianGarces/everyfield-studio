@@ -1,6 +1,6 @@
 import { DEFAULT_CAPTION_STYLE } from "@studio/captions";
 import { churches, churchSettings, clips, type Db, type DbTx, sermons } from "@studio/db";
-import { CLIP_RULES, formatClipLength } from "@studio/shared";
+import { CLIP_RULES, DEFAULT_CAPTION_PLACEMENT, formatClipLength } from "@studio/shared";
 import { and, eq, inArray } from "drizzle-orm";
 import { redoPicks, replaceable } from "../../clips/redo.ts";
 import { clipsForRedo } from "../../routes/publishing.ts";
@@ -271,8 +271,9 @@ const make = async (
       if (corrected.length) log("caption words corrected", { corrected });
     }
 
-    // Each new clip starts with the church's caption style (copied, so changing the church's later never changes it).
-    const [look] = await db.select({ style: churchSettings.captionStyle, showTitle: churchSettings.captionShowTitle }).from(churchSettings).where(eq(churchSettings.churchId, sermon.churchId));
+    // Each new clip starts with the church's caption style and placement (copied, so changing the church's later never
+    // changes it).
+    const [look] = await db.select({ style: churchSettings.captionStyle, showTitle: churchSettings.captionShowTitle, placement: churchSettings.captionPlacement }).from(churchSettings).where(eq(churchSettings.churchId, sermon.churchId));
     const newRow = (c: (typeof picked)[number], i: number, round: number) => ({
       sermonId: sermon.id,
       title: clipCopy(i)?.title ?? c.title,
@@ -286,6 +287,7 @@ const make = async (
       captions: captionLines(captionWords, c.startSeconds, c.endSeconds),
       captionStyle: look?.style ?? DEFAULT_CAPTION_STYLE,
       showTitle: look?.showTitle ?? null,
+      captionPlacement: look?.placement ?? DEFAULT_CAPTION_PLACEMENT,
       // AI suggestions the pastor turns on and edits in the style picker: scripture stays off until then.
       scriptureReference: clipCopy(i)?.scripture?.reference ?? null,
       scriptureText: clipCopy(i)?.scripture?.text ?? null,

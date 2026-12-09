@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AiFeature, BRANDING_RULES, BrandFontId, CaptionStyleId, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, ScriptureDisplay, SermonStatus, StepStatus, YouTubeConnectProblem, YouTubeVisibility } from "./domain.ts";
+import { AiFeature, BRANDING_RULES, BrandFontId, CaptionPlacement, CaptionStyleId, CLIP_FRAMINGS, ClipStatus, JobKind, JobStatus, OrderConfidence, RECORDING_PARTS, ScriptureDisplay, SermonStatus, StepStatus, YouTubeConnectProblem, YouTubeVisibility } from "./domain.ts";
 
 /** Wire contracts for the Bun API. Dates travel as ISO strings. */
 
@@ -283,6 +283,11 @@ export const ClipLook = z.object({
   style: CaptionStyleId.nullable(),
   /** Top title on or off; null keeps the style's default. */
   showTitle: z.boolean().nullable(),
+  /**
+   * Captions and title centred, or clear of the app buttons. Make clips copies the church's here. Null only on clips
+   * made before placement existed: they follow the church's (else centred) until their look is saved.
+   */
+  placement: CaptionPlacement.nullable(),
   scripture: ClipScripture,
   /** The shorter overlay title, used only when the title can't fit on 2 lines. Null when there is none yet. */
   shortTitle: z.string().nullable(),
@@ -345,6 +350,8 @@ export const SaveClipLookInput = z.object({
   scope: z.enum(["clip", "church"]),
   style: CaptionStyleId,
   showTitle: z.boolean().nullable(),
+  /** Left out (a page loaded before placement existed): the clip keeps its own. */
+  placement: CaptionPlacement.optional(),
   scripture: z.object({
     display: ScriptureDisplay,
     reference: z.string().trim().max(BRANDING_RULES.scriptureReferenceMaxLength).nullable(),
@@ -375,6 +382,8 @@ export const ChurchBranding = z.object({
   /** The church's caption style (null: none picked, so Captions only) and its top-title setting. */
   captionStyle: CaptionStyleId.nullable(),
   captionShowTitle: z.boolean().nullable(),
+  /** Where new clips put captions and title; Make clips copies it onto each (null: none picked, so centred). */
+  captionPlacement: CaptionPlacement.nullable(),
   /** The church's latest finished clip, to preview styles on; null before any clip is made. */
   previewClipId: z.string().uuid().nullable(),
 });
@@ -403,6 +412,8 @@ export const SaveBrandingInput = z.object({
   font: BrandFontId.nullable(),
   logo: z.union([z.literal("keep"), z.literal("remove"), z.object({ upload: z.string().uuid() })]).default("keep"),
   logoOn: z.boolean(),
+  /** The church's caption placement, copied onto clips made from now on (clips already made keep theirs). Left out: unchanged. */
+  captionPlacement: CaptionPlacement.optional(),
   speakerName: z
     .string()
     .trim()

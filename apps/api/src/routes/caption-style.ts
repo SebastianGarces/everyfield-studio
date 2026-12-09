@@ -47,20 +47,25 @@ export async function saveClipLook(db: Db, clipId: string, req: Request): Promis
     // The sermon's speaker rides in the same transaction: a 409 above leaves it as it was. Its own column, so the
     // sermon's preacher (podcast and YouTube copy) never changes here.
     if (d.sermonSpeaker !== undefined) await tx.update(sermons).set({ speakerOverride: d.sermonSpeaker }).where(eq(sermons.id, c.sermonId));
+    // Placement left out (a tab still on the page from before placement existed): the clip keeps its own.
+    const placement = d.placement ?? c.captionPlacement;
     if (d.scope === "church") {
       await ensureSettings(tx, s.churchId);
-      await tx.update(churchSettings).set({ captionStyle: d.style, captionShowTitle: d.showTitle }).where(eq(churchSettings.churchId, s.churchId));
+      await tx.update(churchSettings).set({ captionStyle: d.style, captionShowTitle: d.showTitle, ...(placement ? { captionPlacement: placement } : {}) }).where(eq(churchSettings.churchId, s.churchId));
     }
     const next = {
       captionStyle: d.style,
       showTitle: d.showTitle,
+      captionPlacement: placement,
       scriptureDisplay: d.scripture.display,
       scriptureReference: reference,
       scriptureText: d.scripture.text || null,
     };
     const same = (k: keyof typeof next) => c[k] === next[k];
-    // What reaches the screen: a reference kept while Scripture is off is saved without a render.
-    const onScreen = same("captionStyle") && same("showTitle") && same("scriptureDisplay") && (next.scriptureDisplay === "off" || (same("scriptureReference") && same("scriptureText")));
+    // What reaches the screen: a reference kept while Scripture is off is saved without a render. Placement is compared
+    // with the clip's own stored value, never the church's: a clip with none (made before placement existed) may have
+    // been rendered leaning left, so its first save with a placement renders it once.
+    const onScreen = same("captionStyle") && same("showTitle") && same("captionPlacement") && same("scriptureDisplay") && (next.scriptureDisplay === "off" || (same("scriptureReference") && same("scriptureText")));
     if (onScreen) {
       if ((Object.keys(next) as (keyof typeof next)[]).every(same)) return json(toClipSummary(c));
       const [row] = await tx.update(clips).set(next).where(eq(clips.id, c.id)).returning();
@@ -163,7 +168,9 @@ export async function getBranding(db: Db, churchId: string): Promise<Response> {
 }
 
 /**
- * `PUT /api/churches/:id/branding`: colours, font, logo, speaker name. New and re-rendered clips use them from now on.
+ * `PUT /api/churches/:id/branding`: colours, font, logo, speaker name, caption placement. New and re-rendered clips
+ * use them from now on, except placement: like the caption style, Make clips copies it onto each new clip, so clips
+ * already made keep theirs (a clip made before placement existed has none and follows the church's until saved).
  * A logo uploaded since the page loaded is staged until here (spec criterion 5: nothing changes before Save).
  */
 export async function saveBranding(deps: CaptionStyleDeps, churchId: string, req: Request): Promise<Response> {
@@ -188,7 +195,7 @@ export async function saveBranding(deps: CaptionStyleDeps, churchId: string, req
   try {
     await db
       .update(churchSettings)
-      .set({ brandColors: d.colors, brandFont: d.font, speakerName: d.speakerName, brandLogoKey: logoKey, brandLogoOn: d.logoOn && logoKey != null })
+      .set({ brandColors: d.colors, brandFont: d.font, speakerName: d.speakerName, brandLogoKey: logoKey, brandLogoOn: d.logoOn && logoKey != null, ...(d.captionPlacement ? { captionPlacement: d.captionPlacement } : {}) })
       .where(eq(churchSettings.churchId, churchId));
   } catch (err) {
     // Nothing names the new file: put the upload back where it was staged, so no logo is left behind and a retry of

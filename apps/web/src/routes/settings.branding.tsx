@@ -1,10 +1,11 @@
 import { CAPTION_STYLES, resolveColors } from "@studio/captions";
-import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, type BrandFontId, type CaptionPreview, type ChurchBranding, type SaveBrandingInput } from "@studio/shared";
+import { BRAND_FONT_IDS, BRANDING_RULES, CAPTION_STYLE_IDS, DEFAULT_CAPTION_PLACEMENT, type BrandFontId, type CaptionPlacement, type CaptionPreview, type ChurchBranding, type SaveBrandingInput } from "@studio/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
 import type { PreviewLook } from "../components/caption-player";
 import { ErrorNote } from "../components/publishing";
+import { PLACEMENT_OPTIONS, placementNote, Segmented } from "../components/segmented";
 import { Switch } from "../components/style-picker";
 import { LazyStylePlayer } from "../components/style-player";
 import { Icon } from "../components/ui";
@@ -29,7 +30,7 @@ function BrandingPage() {
       <header>
         <p className="text-xs font-medium tracking-[0.14em] text-faint uppercase">Settings</p>
         <h1 className="mt-1.5 text-3xl font-semibold tracking-tight">Branding</h1>
-        <p className="mt-2 max-w-xl text-sm text-muted text-pretty">Your logo, colors and font on every clip's captions, and the speaker name on the On air style.</p>
+        <p className="mt-2 max-w-xl text-sm text-muted text-pretty">Your logo, colors and font on every clip's captions, where captions sit, and the speaker name on the On air style.</p>
       </header>
       {!data ? (
         <p className="note-muted mt-8">There's no church in Studio.</p>
@@ -49,6 +50,8 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   const [font, setFont] = useState<BrandFontId | null>(saved.font);
   const [logoOn, setLogoOn] = useState(saved.logoOn);
   const [speaker, setSpeaker] = useState(saved.speakerName ?? "");
+  const savedPlacement = saved.captionPlacement ?? DEFAULT_CAPTION_PLACEMENT;
+  const [placement, setPlacement] = useState<CaptionPlacement>(savedPlacement);
   // The logo as it will be after Save: the saved one, none, or an upload staged on the server until Save.
   const [logo, setLogo] = useState<{ url: string | null; change: SaveBrandingInput["logo"] }>({ url: saved.logoUrl, change: "keep" });
   const file = useRef<HTMLInputElement>(null);
@@ -69,7 +72,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
     setLogoOn(false);
   };
   const save = useMutation({
-    mutationFn: () => saveBranding(saved.churchId, { colors, font, logo: logo.change, logoOn, speakerName: speaker.trim() || null }),
+    mutationFn: () => saveBranding(saved.churchId, { colors, font, logo: logo.change, logoOn, captionPlacement: placement, speakerName: speaker.trim() || null }),
     onSuccess: async (b) => {
       setLogo({ url: b.logoUrl, change: "keep" });
       setLogoOn(b.logoOn);
@@ -78,7 +81,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   });
 
   const validColors = colors.filter((c) => /^#[0-9a-f]{6}$/i.test(c));
-  const dirty = logo.change !== "keep" || JSON.stringify([validColors, font, logoOn, speaker.trim() || null]) !== JSON.stringify([saved.colors, saved.font, saved.logoOn, saved.speakerName]);
+  const dirty = logo.change !== "keep" || JSON.stringify([validColors, font, logoOn, placement, speaker.trim() || null]) !== JSON.stringify([saved.colors, saved.font, saved.logoOn, savedPlacement, saved.speakerName]);
   const notes = useMemo(() => [...new Set(CAPTION_STYLE_IDS.flatMap((id) => resolveColors(id, { colors: validColors }).notes))], [validColors.join()]);
   const brand = useMemo(() => ({ colors: validColors, font, logo: logo.url, logoOn: logoOn && Boolean(logo.url) }), [validColors.join(), font, logo.url, logoOn]);
 
@@ -183,6 +186,16 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
           </label>
         </section>
 
+        <section aria-labelledby="brand-placement" className="panel p-4">
+          <h2 id="brand-placement" className="text-sm font-semibold">
+            Caption position
+          </h2>
+          <p className="mt-1 text-xs text-faint text-pretty">{placementNote(placement)} New clips start with it; clips already made keep theirs (change one in Caption style).</p>
+          <div className="mt-3">
+            <Segmented label="Caption position" value={placement} options={PLACEMENT_OPTIONS} onChange={setPlacement} testId="brand-placement" />
+          </div>
+        </section>
+
         <section aria-labelledby="brand-speaker" className="panel p-4">
           <label>
             <span id="brand-speaker" className="text-sm font-semibold">
@@ -199,7 +212,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
           Preview on your clip
         </h2>
         <p className="mb-3 text-xs text-faint text-pretty">Every style with these settings, before you save.</p>
-        {saved.previewClipId ? <BrandPreview clipId={saved.previewClipId} brand={brand} churchSpeaker={speaker.trim() || null} churchStyle={saved.captionStyle ?? "CaptionsOnly"} /> : <p className="note-muted">Make clips from a sermon to preview your branding on your own footage.</p>}
+        {saved.previewClipId ? <BrandPreview clipId={saved.previewClipId} brand={brand} placement={placement} churchSpeaker={speaker.trim() || null} churchStyle={saved.captionStyle ?? "CaptionsOnly"} /> : <p className="note-muted">Make clips from a sermon to preview your branding on your own footage.</p>}
       </section>
 
       <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-canvas/90 px-4 py-3 backdrop-blur md:left-56 sm:px-8">
@@ -217,7 +230,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
   );
 }
 
-function BrandPreview({ clipId, brand, churchSpeaker, churchStyle }: { clipId: string; brand: PreviewLook["brand"]; churchSpeaker: string | null; churchStyle: string }) {
+function BrandPreview({ clipId, brand, placement, churchSpeaker, churchStyle }: { clipId: string; brand: PreviewLook["brand"]; placement: CaptionPlacement; churchSpeaker: string | null; churchStyle: string }) {
   const preview = useQuery(captionPreviewQuery(clipId, 0));
   if (preview.error) return <ErrorNote error={preview.error} />;
   if (!preview.data) return <div className="shimmer aspect-[9/16] w-40 rounded-xl bg-surface" />;
@@ -227,7 +240,7 @@ function BrandPreview({ clipId, brand, churchSpeaker, churchStyle }: { clipId: s
       {CAPTION_STYLE_IDS.map((id) => (
         <li key={id} className="w-[38vw] max-w-44 shrink-0 snap-start sm:w-auto sm:max-w-none">
           <span className="relative block aspect-[9/16] overflow-hidden rounded-xl bg-black ring-1 ring-line">
-            <LazyStylePlayer preview={p} look={{ style: id, showTitle: null, scripture: { display: "off", reference: null, text: null }, brand, churchSpeaker }} playing label={`${CAPTION_STYLES[id].label} with your branding`} />
+            <LazyStylePlayer preview={p} look={{ style: id, showTitle: null, placement, scripture: { display: "off", reference: null, text: null }, brand, churchSpeaker }} playing label={`${CAPTION_STYLES[id].label} with your branding`} />
           </span>
           <span className="mt-1.5 block text-sm font-medium text-pretty">{CAPTION_STYLES[id].label}</span>
           {id === churchStyle && <span className="text-xs text-faint">Church default</span>}

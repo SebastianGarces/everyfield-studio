@@ -1,3 +1,5 @@
+import { type CaptionPlacement, DEFAULT_CAPTION_PLACEMENT } from "@studio/shared";
+
 /**
  * Where things may go on the 1080x1920 frame. Data, not CSS, so tests can check every style against it.
  *
@@ -6,8 +8,9 @@
  *    logos, and 6% (65 px) of each side.
  *  - The Reels/Shorts action buttons on the right: Reels ~x 880..970, Shorts organic ~178 px from the right.
  *    Everything stays left of x = 880.
- * Nothing a style draws (captions, title, logo, lower third, scripture) may leave this box. Soft scrims are not text
- * and may.
+ * That is the `clearButtons` placement. The default, `center`, centres captions and title on the frame instead: it keeps
+ * Meta's 6% on both sides (SAFE_ZONES.center), so a long line may run under the button column (owner call, Dec 9,
+ * 2026: centred by default, the button room as a setting). Soft scrims are not text and may leave either box.
  */
 export const FRAME = { width: 1080, height: 1920 } as const;
 
@@ -20,34 +23,50 @@ export interface Box {
 
 export const SAFE_ZONE: Box = { left: 65, top: 270, right: 880, bottom: 1248 };
 
-/** The regions styles lay out in, all inside SAFE_ZONE with a small margin. */
+/** The box nothing a style draws may leave, per placement. Centred: symmetric about the frame's centre line. */
+export const SAFE_ZONES: Record<CaptionPlacement, Box> = {
+  clearButtons: SAFE_ZONE,
+  center: { ...SAFE_ZONE, right: FRAME.width - SAFE_ZONE.left },
+};
+
+/** The right edge of text kept clear of the button column (a small margin inside SAFE_ZONE). */
+const BUTTONS_RIGHT = 872;
+
+/**
+ * The regions styles lay out in, with a small margin inside the safe zone. Captions and title are the centred
+ * placement's, symmetric about x = 540; `regionsFor` narrows them for `clearButtons`.
+ */
 export const REGIONS = {
   /** Logo: top-left corner. */
   logo: { left: 72, top: 278, right: 72 + 150, bottom: 278 + 90 },
-  /** Title block (and the scripture card under it). Starts right of the logo when there is one. */
-  title: { left: 72, top: 278, right: 872, bottom: 860 },
+  /** Title block (and the scripture card under it). Starts right of the logo when there is one (`titleBox`). */
+  title: { left: 72, top: 278, right: FRAME.width - 72, bottom: 860 },
   /** The On air lower third stacks up from here, left-aligned. */
-  lowerLeft: { left: 72, top: 700, right: 872, bottom: 958 },
+  lowerLeft: { left: 72, top: 700, right: BUTTONS_RIGHT, bottom: 958 },
   /** Captions. */
-  captions: { left: 72, top: 972, right: 872, bottom: 1238 },
+  captions: { left: 72, top: 972, right: FRAME.width - 72, bottom: 1238 },
   /**
    * The scripture corner tag: lower left, on the safe zone's bottom line. Used only with the tag on, when the
    * captions and the lower-left stack move up by TAG_ROOM (see `regionsFor`), so the tag never meets the captions.
    */
-  tag: { left: 72, top: 1180, right: 872, bottom: 1238 },
+  tag: { left: 72, top: 1180, right: BUTTONS_RIGHT, bottom: 1238 },
 } as const satisfies Record<string, Box>;
 
 /** How far the captions and the lower-left stack move up to make room for the scripture tag under them. */
 export const TAG_ROOM = 70;
 
 const up = (b: Box, by: number): Box => ({ ...b, top: b.top - by, bottom: b.bottom - by });
+const placed = (b: Box, placement: CaptionPlacement): Box => (placement === "clearButtons" ? { ...b, right: Math.min(b.right, BUTTONS_RIGHT) } : b);
 
 /**
  * The regions for one clip. With the scripture tag on, the captions and lower-left stack sit TAG_ROOM higher for the
- * whole clip (not only while the tag shows), so nothing jumps when it fades in.
+ * whole clip (not only while the tag shows), so nothing jumps when it fades in. `placement` sets the captions' width:
+ * centred on the frame, or ending left of the button column.
  */
-export const regionsFor = (hasTag: boolean): { lowerLeft: Box; captions: Box; tag: Box } =>
-  hasTag ? { lowerLeft: up(REGIONS.lowerLeft, TAG_ROOM), captions: up(REGIONS.captions, TAG_ROOM), tag: REGIONS.tag } : { lowerLeft: REGIONS.lowerLeft, captions: REGIONS.captions, tag: REGIONS.tag };
+export const regionsFor = (hasTag: boolean, placement: CaptionPlacement = DEFAULT_CAPTION_PLACEMENT): { lowerLeft: Box; captions: Box; tag: Box } => {
+  const captions = placed(REGIONS.captions, placement);
+  return hasTag ? { lowerLeft: up(REGIONS.lowerLeft, TAG_ROOM), captions: up(captions, TAG_ROOM), tag: REGIONS.tag } : { lowerLeft: REGIONS.lowerLeft, captions, tag: REGIONS.tag };
+};
 
 export const boxWidth = (b: Box) => b.right - b.left;
 export const boxHeight = (b: Box) => b.bottom - b.top;
@@ -55,6 +74,15 @@ export const inside = (inner: Box, outer: Box) => inner.left >= outer.left && in
 
 /** The title's left edge: right of the logo (plus a gap) when there is one. */
 export const titleLeft = (hasLogo: boolean) => (hasLogo ? REGIONS.logo.right + 20 : REGIONS.title.left);
+
+/**
+ * The title block's left and right edges. Centred: symmetric about x = 540, so with a logo it gives up as much on the
+ * right as the logo takes on the left. Clear of the buttons: from `titleLeft` to the button column.
+ */
+export function titleBox(hasLogo: boolean, placement: CaptionPlacement = DEFAULT_CAPTION_PLACEMENT): { left: number; right: number } {
+  const left = titleLeft(hasLogo);
+  return { left, right: placement === "center" ? FRAME.width - left : BUTTONS_RIGHT };
+}
 
 /**
  * Lay out one caption line in rows that fit `maxWidth`: the largest size where it needs at most `maxLines` rows,

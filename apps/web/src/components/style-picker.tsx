@@ -1,10 +1,11 @@
 import { CAPTION_STYLES } from "@studio/captions";
-import { BRANDING_RULES, CAPTION_STYLE_IDS, isClipOnlyStyle, type CaptionPreview, type CaptionStyleId, type ClipSummary, type ScriptureDisplay, type SermonDetail } from "@studio/shared";
+import { BRANDING_RULES, CAPTION_STYLE_IDS, DEFAULT_CAPTION_PLACEMENT, isClipOnlyStyle, type CaptionPlacement, type CaptionPreview, type CaptionStyleId, type ClipSummary, type ScriptureDisplay, type SermonDetail } from "@studio/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { captionPreviewQuery, saveClipLook } from "../lib/api";
 import type { PreviewLook } from "./caption-player";
 import { ErrorNote, useRefresh } from "./publishing";
+import { PLACEMENT_OPTIONS, placementNote, Segmented } from "./segmented";
 import { LazyStylePlayer } from "./style-player";
 
 /**
@@ -40,6 +41,7 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
   const clipStyle = clip.look.style ?? churchStyle;
   const [style, setStyle] = useState<CaptionStyleId>(clipStyle);
   const [showTitle, setShowTitle] = useState<boolean | null>(clip.look.style ? clip.look.showTitle : preview.branding.captionShowTitle);
+  const [placement, setPlacement] = useState<CaptionPlacement>(clip.look.placement ?? preview.branding.captionPlacement ?? DEFAULT_CAPTION_PLACEMENT);
   const [display, setDisplay] = useState<ScriptureDisplay>(clip.look.scripture.display);
   const [reference, setReference] = useState(clip.look.scripture.reference ?? "");
   const [verse, setVerse] = useState(clip.look.scripture.text ?? "");
@@ -48,8 +50,8 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
   const queryClient = useQueryClient();
 
   const look: PreviewLook = useMemo(
-    () => ({ style, showTitle, scripture: { display, reference: reference || null, text: verse || null }, sermonSpeaker: speaker.trim() || null }),
-    [style, showTitle, display, reference, verse, speaker],
+    () => ({ style, showTitle, placement, scripture: { display, reference: reference || null, text: verse || null }, sermonSpeaker: speaker.trim() || null }),
+    [style, showTitle, placement, display, reference, verse, speaker],
   );
   const titleOn = showTitle ?? CAPTION_STYLES[style].titleByDefault;
   const needsReference = display !== "off" && !reference.trim();
@@ -63,6 +65,7 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
         scope,
         style,
         showTitle,
+        placement,
         scripture: { display, reference: reference.trim() || null, text: verse.trim() || null },
         ...((speaker.trim() || null) !== (preview.sermonSpeaker ?? null) ? { sermonSpeaker: speaker.trim() || null } : {}),
       }),
@@ -111,23 +114,17 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
           </label>
 
           <div className="border-t border-line pt-4">
-            <span className="block text-sm font-medium" id="scripture-label">
-              Scripture
-            </span>
-            <div role="radiogroup" aria-labelledby="scripture-label" className="mt-2 inline-flex flex-wrap gap-1 rounded-full bg-white/[0.05] p-1 ring-1 ring-line ring-inset">
-              {SCRIPTURE_OPTIONS.map((o) => (
-                <button
-                  key={o.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={display === o.value}
-                  onClick={() => setDisplay(o.value)}
-                  className={`rounded-full px-3.5 py-1.5 text-sm transition-colors duration-150 ${display === o.value ? "bg-cream text-black" : "text-muted hover:text-ink"}`}
-                  data-testid={`scripture-${o.value}`}
-                >
-                  {o.label}
-                </button>
-              ))}
+            <span className="block text-sm font-medium">Position</span>
+            <span className="block text-xs text-faint text-pretty">{placementNote(placement)}</span>
+            <div className="mt-2">
+              <Segmented label="Position" value={placement} options={PLACEMENT_OPTIONS} onChange={setPlacement} testId="placement" />
+            </div>
+          </div>
+
+          <div className="border-t border-line pt-4">
+            <span className="block text-sm font-medium">Scripture</span>
+            <div className="mt-2">
+              <Segmented label="Scripture" value={display} options={SCRIPTURE_OPTIONS} onChange={setDisplay} testId="scripture" />
             </div>
             {display !== "off" && (
               <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]">
