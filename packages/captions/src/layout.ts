@@ -26,11 +26,28 @@ export const REGIONS = {
   logo: { left: 72, top: 278, right: 72 + 150, bottom: 278 + 90 },
   /** Title block (and the scripture card under it). Starts right of the logo when there is one. */
   title: { left: 72, top: 278, right: 872, bottom: 860 },
-  /** The scripture tag and the On air lower third stack up from here, left-aligned. */
+  /** The On air lower third stacks up from here, left-aligned. */
   lowerLeft: { left: 72, top: 700, right: 872, bottom: 958 },
   /** Captions. */
   captions: { left: 72, top: 972, right: 872, bottom: 1238 },
+  /**
+   * The scripture corner tag: lower left, on the safe zone's bottom line. Used only with the tag on, when the
+   * captions and the lower-left stack move up by TAG_ROOM (see `regionsFor`), so the tag never meets the captions.
+   */
+  tag: { left: 72, top: 1180, right: 872, bottom: 1238 },
 } as const satisfies Record<string, Box>;
+
+/** How far the captions and the lower-left stack move up to make room for the scripture tag under them. */
+export const TAG_ROOM = 70;
+
+const up = (b: Box, by: number): Box => ({ ...b, top: b.top - by, bottom: b.bottom - by });
+
+/**
+ * The regions for one clip. With the scripture tag on, the captions and lower-left stack sit TAG_ROOM higher for the
+ * whole clip (not only while the tag shows), so nothing jumps when it fades in.
+ */
+export const regionsFor = (hasTag: boolean): { lowerLeft: Box; captions: Box; tag: Box } =>
+  hasTag ? { lowerLeft: up(REGIONS.lowerLeft, TAG_ROOM), captions: up(REGIONS.captions, TAG_ROOM), tag: REGIONS.tag } : { lowerLeft: REGIONS.lowerLeft, captions: REGIONS.captions, tag: REGIONS.tag };
 
 export const boxWidth = (b: Box) => b.right - b.left;
 export const boxHeight = (b: Box) => b.bottom - b.top;

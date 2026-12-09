@@ -1,7 +1,7 @@
 import { measureText } from "@remotion/layout-utils";
 import type React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
-import { boxWidth, REGIONS } from "../../layout.ts";
+import { boxWidth } from "../../layout.ts";
 import { popWordFrames, SPRINGS } from "../../motion.ts";
 import { LowerLeft, Scrims, settledSpring, TopBlock, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
 import { fontCss, FONTS } from "../fonts.ts";
@@ -30,14 +30,14 @@ const POP_SIZES = [170, 150, 130, 112, 96, 84, 72, 62];
 /** Pop: one large white word at a time, springing in (70% -> 100%) from the word's start frame. */
 export const Pop: React.FC = () => {
   const { fps } = useVideoConfig();
-  const { timeline, colors, font } = useStyle();
+  const { timeline, colors, font, regions } = useStyle();
   const st = useCaptions();
   const f = font(FONTS.Montserrat);
   const css = fontCss(f, 900);
   const word = st.active == null ? null : timeline.words[st.active]!.text;
   const since = st.frame.sinceActive;
   const s = since >= popWordFrames(fps) ? 1 : settledSpring({ frame: since, fps, config: SPRINGS.popWord });
-  const r = REGIONS.captions;
+  const r = regions.captions;
   // Long words shrink to fit one line, with room for the tilt.
   const fontSize = word ? (POP_SIZES.find((size) => measureText({ text: word, fontFamily: css.fontFamily, fontWeight: css.fontWeight, fontSize: size, validateFontIsLoaded: true }).width <= boxWidth(r) - 60) ?? POP_SIZES.at(-1)!) : 0;
   return (
