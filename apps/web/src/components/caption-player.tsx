@@ -1,0 +1,103 @@
+import { captionLook, type CaptionLayerProps, type LookInputs } from "@studio/captions";
+import { CaptionLayer } from "@studio/captions/layer";
+import type { CaptionPreview, CaptionStyleId } from "@studio/shared";
+import { Player, type PlayerRef } from "@remotion/player";
+import { useEffect, useMemo, useRef } from "react";
+import { AbsoluteFill, Html5Video } from "remotion";
+
+/**
+ * One caption style playing on the pastor's own clip, live in the browser: the clip without captions under the same
+ * Remotion layer the render draws (`@studio/captions/layer`), so a change shows at once with no render. Loaded only in
+ * the browser (the fonts load on import): use `LazyStylePlayer` from `style-player.tsx`.
+ */
+
+export interface PreviewLook {
+  style: CaptionStyleId;
+  showTitle: boolean | null;
+  scripture: LookInputs["scripture"];
+  /** Unsaved branding from Settings > Branding; omitted uses the church's saved branding. */
+  brand?: Partial<LookInputs["brand"]>;
+  /** Unsaved speaker names (the sermon's in the picker, the church's in Branding); omitted uses the saved ones. */
+  sermonSpeaker?: string | null;
+  churchSpeaker?: string | null;
+}
+
+/** The props the render would draw for this look on this clip. */
+export function previewProps(p: CaptionPreview, look: PreviewLook): { style: CaptionStyleId; props: CaptionLayerProps } {
+  const b = p.branding;
+  const { style, props } = captionLook({
+    clipStyle: look.style,
+    clipShowTitle: look.showTitle,
+    churchStyle: b.captionStyle,
+    churchShowTitle: b.captionShowTitle,
+    scripture: look.scripture,
+    lines: p.lines,
+    title: p.title,
+    shortTitle: p.shortTitle,
+    durationSeconds: p.durationSeconds,
+    sermonSpeaker: look.sermonSpeaker !== undefined ? look.sermonSpeaker : p.sermonSpeaker,
+    churchSpeaker: look.churchSpeaker !== undefined ? look.churchSpeaker : p.churchSpeaker,
+    brand: { name: b.churchName, colors: b.colors, font: b.font, logo: b.logoUrl, logoOn: b.logoOn, ...look.brand },
+  });
+  return { style, props: { ...props, fps: p.fps, durationSeconds: p.durationSeconds } };
+}
+
+const Composition: React.FC<{ src: string; style: CaptionStyleId; layer: CaptionLayerProps; muted: boolean }> = ({ src, style, layer, muted }) => (
+  <AbsoluteFill style={{ background: "#000" }}>
+    <Html5Video src={src} muted={muted} style={{ width: "100%", height: "100%", objectFit: "cover" }} pauseWhenBuffering={false} />
+    <CaptionLayer id={style} props={layer} />
+  </AbsoluteFill>
+);
+
+export default function StylePlayer({
+  preview,
+  look,
+  playing,
+  controls = false,
+  muted = true,
+  label,
+}: {
+  preview: CaptionPreview;
+  look: PreviewLook;
+  /** Play (looping) or hold a still frame. Off-screen tiles hold still. */
+  playing: boolean;
+  controls?: boolean;
+  muted?: boolean;
+  label: string;
+}) {
+  const ref = useRef<PlayerRef>(null);
+  const { style, props } = useMemo(() => previewProps(preview, look), [preview, look]);
+  const durationInFrames = Math.max(1, Math.round(preview.durationSeconds * preview.fps));
+  // A held tile shows a moment with captions on screen, not the black first frame.
+  const still = Math.min(durationInFrames - 1, Math.round(Math.min(3, preview.durationSeconds / 3) * preview.fps));
+
+  useEffect(() => {
+    const p = ref.current;
+    if (!p) return;
+    if (playing) p.play();
+    else {
+      p.pause();
+      p.seekTo(still);
+    }
+  }, [playing, still]);
+
+  return (
+    <Player
+      ref={ref}
+      component={Composition}
+      inputProps={{ src: preview.plainUrl, style, layer: props, muted }}
+      compositionWidth={1080}
+      compositionHeight={1920}
+      durationInFrames={durationInFrames}
+      fps={preview.fps}
+      initialFrame={still}
+      loop
+      controls={controls}
+      clickToPlay={controls}
+      spaceKeyToPlayOrPause={controls}
+      acknowledgeRemotionLicense
+      style={{ width: "100%", height: "100%" }}
+      aria-label={label}
+    />
+  );
+}

@@ -71,6 +71,9 @@ function AppLayout() {
             <span className="text-sm font-semibold tracking-tight">Everyfield Studio</span>
           </Link>
           <div className="flex items-center gap-1">
+            <Link to="/settings/branding" className="btn-ghost size-9 p-0" aria-label="Settings: Branding" data-testid="nav-branding-mobile">
+              <Icon name="sparkle" />
+            </Link>
             <Link to="/settings/connections" className="btn-ghost size-9 p-0" aria-label="Settings: Connections">
               <Icon name="sliders" />
             </Link>
@@ -119,6 +122,10 @@ function Sidebar() {
         <Link to="/settings/church" aria-describedby="nav-settings" className={NAV_LINK} activeProps={{ className: "bg-white/[0.07] !text-ink" }} data-testid="nav-church">
           <Icon name="home" />
           Church
+        </Link>
+        <Link to="/settings/branding" aria-describedby="nav-settings" className={NAV_LINK} activeProps={{ className: "bg-white/[0.07] !text-ink" }} data-testid="nav-branding">
+          <Icon name="sparkle" />
+          Branding
         </Link>
       </nav>
       <LegalLinks className="mt-auto flex gap-4 px-3" />

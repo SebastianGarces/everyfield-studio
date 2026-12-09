@@ -3,6 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { editCaptions, editClipPost, makeClips, postClipYouTube, redoClips, removeClip } from "../lib/api";
 import { ConfirmDelete } from "./confirm-delete";
+import { StylePicker } from "./style-picker";
 import { clipTools, redoAvailable, sharePackAvailable } from "../lib/clip-tools";
 import { formatTimestamp } from "../lib/format";
 import { ClipTrimEditor, LivePreview } from "./clip-trim";
@@ -12,8 +13,8 @@ import { ErrorNote, Failure, isRunning, RunningJob, useRefresh } from "./publish
 import { PostedVideoNote, PostsTo, PublicPostConfirm, usePublicPostConfirm, useYouTubeChoice, YouTubeChoiceFields } from "./youtube-post";
 import { CopyButton, Cover, Icon, JobProgress, Tabs } from "./ui";
 
-export type ClipTab = "watch" | "captions" | "trim" | "post";
-export const CLIP_TABS: readonly ClipTab[] = ["watch", "captions", "trim", "post"];
+export type ClipTab = "watch" | "style" | "captions" | "trim" | "post";
+export const CLIP_TABS: readonly ClipTab[] = ["watch", "style", "captions", "trim", "post"];
 
 const isRendering = (c: ClipSummary) => c.status === "pending" || c.status === "rendering";
 const clipLength = (c: ClipSummary) => formatClipLength(c.endSeconds - c.startSeconds);
@@ -348,6 +349,7 @@ export function ClipWorkspace({
             { value: "watch", label: "Watch", icon: "play" },
             ...(canEdit
               ? ([
+                  { value: "style", label: "Style", icon: "sliders", testId: "clip-tab-style" },
                   { value: "captions", label: "Captions", icon: "captions", testId: "clip-tab-captions" },
                   { value: "trim", label: "Trim", icon: "scissors", testId: "clip-trim" },
                 ] as const)
@@ -369,6 +371,7 @@ export function ClipWorkspace({
       </div>
 
       {effective === "watch" && <ClipWatch clip={clip} index={index} sermonId={sermon.id} readOnly={readOnly} onTab={onTab} canEdit={canEdit} onRemoved={onRemoved} />}
+      {effective === "style" && <StylePicker key={`${clip.id}-${clip.captionRevision}`} clip={clip} sermon={sermon} onSaved={() => onTab("watch")} />}
       {effective === "captions" && <CaptionStudio key={`${clip.id}-${clip.captionRevision}`} clip={clip} sermon={sermon} onSaved={() => onTab("watch")} />}
       {effective === "trim" && <ClipTrimEditor key={`${clip.id}-${clip.captionRevision}`} clip={clip} sermon={sermon} onClose={() => onTab("watch")} />}
       {effective === "post" && <PostEditor key={clip.id} clip={clip} sermon={sermon} youtubeNotice={youtubeNotice} onSaved={() => onTab("watch")} />}
@@ -457,6 +460,10 @@ function ClipWatch({
           )}
           {canEdit && (
             <>
+              <button type="button" className="btn-secondary" onClick={() => onTab("style")} data-testid="clip-style">
+                <Icon name="sliders" />
+                Caption style
+              </button>
               <button type="button" className="btn-secondary" onClick={() => onTab("captions")}>
                 <Icon name="captions" />
                 Edit captions

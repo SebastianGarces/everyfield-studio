@@ -36,11 +36,13 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/media/")) return proxy(req, url);
-    if (req.method === "GET" && url.pathname.startsWith("/assets/")) {
+    // Hashed build assets, and the caption fonts the style preview loads (copied from packages/captions/public).
+    if (req.method === "GET" && (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/fonts/"))) {
       const path = normalize(join(clientDir, decodeURIComponent(url.pathname)));
       const file = Bun.file(path);
       if (path.startsWith(clientDir + sep) && (await file.exists())) {
-        return new Response(file, { headers: { "cache-control": "public, max-age=31536000, immutable" } });
+        const immutable = url.pathname.startsWith("/assets/");
+        return new Response(file, { headers: { "cache-control": immutable ? "public, max-age=31536000, immutable" : "public, max-age=86400" } });
       }
     }
     return start.fetch(req);

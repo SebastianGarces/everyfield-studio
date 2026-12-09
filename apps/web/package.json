@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "@number-flow/react": "0.6.2",
+    "@remotion/player": "4.0.548",
+    "@studio/captions": "workspace:*",
     "@studio/public-pages": "workspace:*",
     "@studio/shared": "workspace:*",
     "@tanstack/react-query": "^5.90.0",
@@ -18,6 +20,7 @@
     "@tanstack/react-start": "^1.169.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "remotion": "4.0.548",
     "zod": "^4.1.0"
   },
   "devDependencies": {
