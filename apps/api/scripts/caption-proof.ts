@@ -36,7 +36,7 @@ function phraseAt(phrase: string): number {
 
 // A placeholder logo (synthetic, no real church mark): a white ring and bar on transparency.
 const logoPng = join(outDir, "placeholder-logo.png");
-await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=black@0:s=300x120,format=rgba", "-vf", "drawbox=x=4:y=4:w=112:h=112:color=white:t=14,drawbox=x=140:y=30:w=150:h=24:color=white:t=fill,drawbox=x=140:y=70:w=100:h=18:color=white@0.8:t=fill", "-frames:v", "1", logoPng]);
+await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=black:s=300x120", "-vf", "drawbox=x=4:y=4:w=112:h=112:color=white:t=14,drawbox=x=140:y=30:w=150:h=24:color=white:t=fill,drawbox=x=140:y=70:w=100:h=18:color=white:t=fill,format=rgba,colorkey=black:0.1:0", "-frames:v", "1", logoPng]);
 const logo = `data:image/png;base64,${Buffer.from(await Bun.file(logoPng).arrayBuffer()).toString("base64")}`;
 
 const scripture = (display: "tag" | "card") => ({
@@ -70,7 +70,8 @@ const chosen = only.length ? variants.filter((v) => only.includes(v.name)) : var
 const tdb = await createTestDatabase();
 if (!tdb) throw new Error("Postgres is not reachable for a throwaway database");
 const media = await mkdtemp(join(tmpdir(), "studio-caption-proof-"));
-const times: Record<string, unknown> = {};
+const timesPath = join(outDir, "proof-times.json");
+const times: Record<string, unknown> = (await Bun.file(timesPath).exists()) ? JSON.parse(await Bun.file(timesPath).text()) : {};
 try {
   const db = tdb.db;
   const storage = createLocalStorage(media, "http://127.0.0.1/media");
@@ -123,7 +124,7 @@ try {
       loadBefore: load,
     };
     console.log(v.name, JSON.stringify(times[v.name]));
-    await writeFile(join(outDir, "proof-times.json"), `${JSON.stringify(times, null, 2)}\n`);
+    await writeFile(timesPath, `${JSON.stringify(times, null, 2)}\n`);
   }
 } finally {
   await rm(media, { recursive: true, force: true });
