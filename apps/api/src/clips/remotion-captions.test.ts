@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CAPTION_STYLE_IDS, type CaptionLayerProps, type CaptionStyleId, REGIONS, SAFE_ZONE } from "@studio/captions";
+import { CAPTION_PLACEMENTS, CAPTION_STYLE_IDS, CAPTION_STYLES, type CaptionLayerProps, type CaptionPlacement, type CaptionStyleId, REGIONS, regionsFor, SAFE_ZONES, titleBox } from "@studio/captions";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,8 +83,9 @@ const FPS = 30000 / 1001;
 const LONG = "When Our Greatest Problem Was Never Ignorance but the Hearts We Carry Into Every Room";
 
 /** Worst case for space: a long title, a logo, a speaker and church name, scripture, a long caption line. */
-function worstCase(display: "card" | "tag", logo: string): CaptionLayerProps {
+function worstCase(display: "card" | "tag", logo: string, placement: CaptionPlacement): CaptionLayerProps {
   return {
+    placement,
     fps: FPS,
     durationSeconds: 8,
     noScrims: true,
@@ -99,18 +100,25 @@ function worstCase(display: "card" | "tag", logo: string): CaptionLayerProps {
   };
 }
 
-/** Bounding box of pixels with alpha above `min` in an RGBA PNG (1080x1920). */
-async function inkBox(png: string, min = 48) {
-  const stdout = await new Response(Bun.spawn(["ffmpeg", "-v", "error", "-i", png, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { stdout: "pipe" }).stdout).bytes();
+const rgba = async (png: string) => new Response(Bun.spawn(["ffmpeg", "-v", "error", "-i", png, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { stdout: "pipe" }).stdout).bytes();
+
+/**
+ * Bounding box of pixels with alpha above `min` in an RGBA PNG (1080x1920), within rows `[y0, y1)` and right of `x0`.
+ * `light`: ignore near-black pixels (text outlines and shadows, a card's hard drop shadow).
+ */
+async function inkBox(png: string, min = 48, o: { y0?: number; y1?: number; x0?: number; light?: boolean } = {}) {
+  const stdout = await rgba(png);
   let left = Infinity, top = Infinity, right = -1, bottom = -1;
-  for (let y = 0; y < 1920; y++)
-    for (let x = 0; x < 1080; x++)
-      if (stdout[(y * 1080 + x) * 4 + 3]! > min) {
+  for (let y = o.y0 ?? 0; y < (o.y1 ?? 1920); y++)
+    for (let x = o.x0 ?? 0; x < 1080; x++) {
+      const i = (y * 1080 + x) * 4;
+      if (stdout[i + 3]! > min && (!o.light || Math.max(stdout[i]!, stdout[i + 1]!, stdout[i + 2]!) > 60)) {
         if (x < left) left = x;
         if (x > right) right = x;
         if (y < top) top = y;
         if (y > bottom) bottom = y;
       }
+    }
   return { left, top, right: right + 1, bottom: bottom + 1 };
 }
 
@@ -127,13 +135,14 @@ describe("safe zone, measured on rendered frames", () => {
         const { renderStill, selectComposition } = await import("@remotion/renderer");
         const serveUrl = await captionBundle({});
         for (const id of CAPTION_STYLE_IDS) {
-          for (const display of ["card", "tag"] as const) {
-            const inputProps = worstCase(display, logo) as unknown as Record<string, unknown>;
+          for (const [placement, display] of CAPTION_PLACEMENTS.flatMap((p) => (["card", "tag"] as const).map((d) => [p, d] as const))) {
+            const SAFE_ZONE = SAFE_ZONES[placement];
+            const inputProps = worstCase(display, logo, placement) as unknown as Record<string, unknown>;
             const composition = await selectComposition({ serveUrl, id, inputProps });
             // Entrances (frames 1, 3, 8, 20), everything up (120: lower third, scripture, a caption line), the
             // lower third leaving (200) and scripture leaving (230).
             for (const frame of [1, 3, 8, 20, 120, 200, 230]) {
-              const out = join(dir, `${id}-${display}-${frame}.png`);
+              const out = join(dir, `${id}-${placement}-${display}-${frame}.png`);
               await renderStill({ serveUrl, composition, inputProps, frame, output: out, imageFormat: "png" });
               const b = await inkBox(out);
               if (frame === 120) {
@@ -141,34 +150,89 @@ describe("safe zone, measured on rendered frames", () => {
                 expect(b.top).toBeLessThan(REGIONS.title.top + 40);
                 expect(b.bottom).toBeGreaterThan(REGIONS.captions.top);
               }
-              expect({ id, display, frame, inside: b.left >= SAFE_ZONE.left && b.top >= SAFE_ZONE.top && b.right <= SAFE_ZONE.right && b.bottom <= SAFE_ZONE.bottom, b }).toEqual({ id, display, frame, inside: true, b });
+              expect({ id, placement, display, frame, inside: b.left >= SAFE_ZONE.left && b.top >= SAFE_ZONE.top && b.right <= SAFE_ZONE.right && b.bottom <= SAFE_ZONE.bottom, b }).toEqual({ id, placement, display, frame, inside: true, b });
             }
           }
         }
         // A very long title (no short title) with a logo and a scripture card: the top block stays inside its region.
-        for (const id of CAPTION_STYLE_IDS) {
+        for (const [id, placement] of CAPTION_STYLE_IDS.flatMap((id) => CAPTION_PLACEMENTS.map((p) => [id, p] as const))) {
           const inputProps = {
-            ...worstCase("card", logo),
+            ...worstCase("card", logo, placement),
             title: Array.from({ length: 4 }, () => LONG).join(" "),
             speaker: undefined,
             brand: { colors: ["#e0457b"], logo },
             lines: [],
           } as unknown as Record<string, unknown>;
           const composition = await selectComposition({ serveUrl, id, inputProps });
-          const out = join(dir, `${id}-longtitle.png`);
+          const out = join(dir, `${id}-${placement}-longtitle.png`);
           await renderStill({ serveUrl, composition, inputProps, frame: 120, output: out, imageFormat: "png" });
           // Solid ink only: panels and text are opaque; soft shadows (at most 35% alpha) may spill a few px, and
           // stay inside the safe zone (checked above).
           const b = await inkBox(out, 128);
-          const r = REGIONS.title;
+          // The logo's left edge to the title block's right edge (centred: as far from the right as the logo's title edge is from the left).
+          const r = { ...REGIONS.title, right: titleBox(true, placement).right };
           expect(b.bottom).toBeGreaterThan(REGIONS.logo.bottom); // the title and card are drawn, not just the logo
-          expect({ id, inside: b.left >= r.left && b.top >= r.top && b.right <= r.right && b.bottom <= r.bottom, b }).toEqual({ id, inside: true, b });
+          expect({ id, placement, inside: b.left >= r.left && b.top >= r.top && b.right <= r.right && b.bottom <= r.bottom, b }).toEqual({ id, placement, inside: true, b });
         }
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
     },
     900_000,
+  );
+});
+
+describe("centred placement, measured on rendered frames", () => {
+  test(
+    "AC:placement centred: every style's captions and title sit within 2 px of the frame's centre line, with and without the scripture tag or a logo (Chrome render)",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "studio-centre-"));
+      try {
+        const logoPng = join(dir, "logo.png");
+        await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=white:s=300x120", "-frames:v", "1", logoPng]);
+        const logo = `data:image/png;base64,${Buffer.from(await Bun.file(logoPng).arrayBuffer()).toString("base64")}`;
+        const { renderStill, selectComposition } = await import("@remotion/renderer");
+        const serveUrl = await captionBundle({});
+        const line = (text: string) => ({ text, startSeconds: 0.2, endSeconds: 3.4, words: text.split(" ").map((_, i) => 0.2 + i * 0.3) });
+        const cases = [
+          { name: "short", line: line("to play God in it"), tag: false, logo: false },
+          { name: "long, tag", line: line("Understandably everything we experienced together was extraordinary grace again"), tag: true, logo: false },
+          { name: "short, logo", line: line("to play God in it"), tag: false, logo: true },
+        ];
+        const offset = (b: { left: number; right: number }) => (b.left + b.right) / 2 - 540;
+        for (const id of CAPTION_STYLE_IDS) {
+          for (const c of cases) {
+            const inputProps = {
+              fps: 30,
+              durationSeconds: 3.5,
+              noScrims: true,
+              title: "We've Been Trying to Play God",
+              showTitle: true,
+              brand: { colors: ["#e0457b"], ...(c.logo ? { logo } : {}) },
+              ...(c.tag ? { scripture: { reference: "Genesis 3:5", display: "tag", startSeconds: 0, endSeconds: 3.5 } } : {}),
+              lines: [c.line],
+            } as unknown as Record<string, unknown>;
+            // Whole-line styles with the middle word spoken (a highlight box on an end word sits on one side); word-by-
+            // word styles once every word is up.
+            const w = c.line.words;
+            const t = CAPTION_STYLES[id].reveal === "whole" ? w[Math.floor(w.length / 2)]! + 0.2 : w.at(-1)! + 0.6;
+            const composition = await selectComposition({ serveUrl, id, inputProps });
+            const out = join(dir, `${id}-${c.name}.png`);
+            await renderStill({ serveUrl, composition, inputProps, frame: Math.round(t * 30), output: out, imageFormat: "png" });
+            const caps = regionsFor(c.tag).captions;
+            const captions = offset(await inkBox(out, 48, { y0: caps.top, y1: caps.bottom, light: true }));
+            // The title: its card with every opaque pixel, or without near-black ones; one of them is the card itself
+            // (On air's dark accent bar and Bold's hard drop shadow each sit on one side by design).
+            const band = { y0: REGIONS.title.top, y1: REGIONS.lowerLeft.top, x0: c.logo ? REGIONS.logo.right + 1 : 0 };
+            const title = Math.min(Math.abs(offset(await inkBox(out, 128, band))), Math.abs(offset(await inkBox(out, 48, { ...band, light: true }))));
+            expect({ id, case: c.name, captions: Math.abs(captions) <= 2, title: title <= 2, offsets: [captions, title] }).toEqual({ id, case: c.name, captions: true, title: true, offsets: [captions, title] });
+          }
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    300_000,
   );
 });
 

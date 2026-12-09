@@ -3,7 +3,7 @@ import type React from "react";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { continueRender, delayRender, Img, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { type ResolvedColors, resolveColors } from "../brand.ts";
-import { type Box, boxWidth, layoutCaption, REGIONS, regionsFor, titleLeft } from "../layout.ts";
+import { type Box, boxWidth, layoutCaption, REGIONS, regionsFor, titleBox } from "../layout.ts";
 import { SPRINGS } from "../motion.ts";
 import { titleShown } from "../styles.ts";
 import { CAPTION_STYLES } from "../styles.ts";
@@ -22,8 +22,11 @@ export interface StyleContext {
   colors: ResolvedColors;
   hasLogo: boolean;
   hasTitle: boolean;
-  /** Where the lower-left stack, captions and scripture tag go on this clip (they move up when the tag is on). */
-  regions: { lowerLeft: Box; captions: Box; tag: Box };
+  /**
+   * Where the lower-left stack, captions and scripture tag go on this clip (they move up when the tag is on; the
+   * captions' width follows `props.placement`), and the title block's edges.
+   */
+  regions: { lowerLeft: Box; captions: Box; tag: Box; title: { left: number; right: number } };
   /** The church's font, or the style's own `fallback`. */
   font: (fallback: FontFace) => FontFace;
 }
@@ -39,7 +42,10 @@ export const StyleProvider: React.FC<{ id: CaptionStyleId; props: CaptionLayerPr
       colors: resolveColors(id, props.brand),
       hasLogo: nonBlank(props.brand?.logo),
       hasTitle: titleShown(id, props),
-      regions: regionsFor(props.scripture?.display === "tag" && nonBlank(props.scripture.reference)),
+      regions: {
+        ...regionsFor(props.scripture?.display === "tag" && nonBlank(props.scripture.reference), props.placement),
+        title: titleBox(nonBlank(props.brand?.logo), props.placement),
+      },
       font: (fallback) => (props.brand?.font ? FONTS[props.brand.font] : fallback),
     }),
     [id, props],
@@ -100,14 +106,13 @@ export function useTitleFit(o: { font: FontFace; weight: number; width: number; 
     const tx = (s: string) => (o.upper ? s.toUpperCase() : s);
     return fitTitle(tx(props.title!), props.shortTitle ? tx(props.shortTitle) : undefined, { maxWidth: o.width, sizes: o.sizes, balance: o.balance }, measurer(o.font, o.weight, o.letterSpacing));
     // `o` is a literal per style: its values never change between frames.
-  }, [hasTitle, props.title, props.shortTitle]);
+  }, [hasTitle, props.title, props.shortTitle, o.width]);
 }
 
-/** Left/right edges of the title block: right of the logo when there is one. */
+/** Left edge and width of the title block (layout.ts `titleBox`: centred on the frame, or clear of the buttons). */
 export function useTitleBox(): { left: number; width: number } {
-  const { hasLogo } = useStyle();
-  const left = titleLeft(hasLogo);
-  return { left, width: REGIONS.title.right - left };
+  const { left, right } = useStyle().regions.title;
+  return { left, width: right - left };
 }
 
 /** Darken the top and bottom bands where text sits. Not text, so it may leave the safe zone; off in check mode. */
@@ -197,7 +202,7 @@ export const ScriptureTag: React.FC<{ font: FontFace }> = ({ font }) => {
  * The top block every style shares: title (the style draws it) and the scripture card under it, right of the logo.
  * Without a title the card sits at the top on its own.
  */
-export const TopBlock: React.FC<{ children?: React.ReactNode; cardFont: FontFace; align?: "left" | "center" }> = ({ children, cardFont, align = "left" }) => {
+export const TopBlock: React.FC<{ children?: React.ReactNode; cardFont: FontFace; align?: "stretch" | "center" }> = ({ children, cardFont, align = "stretch" }) => {
   const { left, width } = useTitleBox();
   return (
     <>
@@ -223,18 +228,19 @@ export const LowerLeft: React.FC<{ children?: React.ReactNode; tagFont: FontFace
 
 /** Rows of a caption line at a size that fits the caption region (2 rows), the same for every frame of the line. */
 export function useCaptionLayout(line: TimedLine | null, o: { font: FontFace; weight: number; sizes: number[]; gap: number; padX?: number; upper?: boolean; maxLines?: number; slack?: number }) {
-  const { font: pick } = useStyle();
-  // The caption region only moves up or down with the tag; its width (all the layout uses) is the same.
+  const { font: pick, regions } = useStyle();
+  // The caption region moves up or down with the tag; its width (all the layout uses) follows the placement.
   const font = pick(o.font);
+  const maxWidth = boxWidth(regions.captions) - (o.slack ?? 0);
   return useMemo(() => {
     if (!line) return null;
     const measure = measurer(font, o.weight);
     const words = line.words.map((w) => (o.upper ? w.text.toUpperCase() : w.text));
     // `slack` leaves room for an active word that grows (scale) without crossing the region's edge.
-    const lay = layoutCaption(words, { sizes: o.sizes, maxWidth: boxWidth(REGIONS.captions) - (o.slack ?? 0), maxLines: o.maxLines ?? 2, gap: o.gap, padX: o.padX, measure });
+    const lay = layoutCaption(words, { sizes: o.sizes, maxWidth, maxLines: o.maxLines ?? 2, gap: o.gap, padX: o.padX, measure });
     return { ...lay, font, words };
     // `o` is a literal per style.
-  }, [line, font]);
+  }, [line, font, maxWidth]);
 }
 
 /** The caption region, rows centred in it. `word(i)` draws one word (global index), hidden ones keep their place. */

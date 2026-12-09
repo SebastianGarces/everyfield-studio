@@ -23,7 +23,8 @@ import {
   scriptureFor,
   resolveColors,
   SAFE_ZONE,
-  titleLeft,
+  SAFE_ZONES,
+  titleBox,
   titleShown,
 } from "../src/index.ts";
 
@@ -105,14 +106,33 @@ describe("safe zone", () => {
     expect(SAFE_ZONE.right).toBeLessThanOrEqual(880);
   });
 
-  test("AC:safe-zone every layout region sits inside the safe zone, and the title never overlaps the logo", () => {
-    for (const [name, r] of Object.entries(REGIONS)) expect({ name, inside: inside(r, SAFE_ZONE) }).toEqual({ name, inside: true });
-    expect(titleLeft(true)).toBeGreaterThanOrEqual(REGIONS.logo.right);
+  test("AC:safe-zone every layout region sits inside its placement's safe zone, and the title never overlaps the logo", () => {
+    for (const placement of ["center", "clearButtons"] as const) {
+      const zone = SAFE_ZONES[placement];
+      const title = (logo: boolean) => ({ ...REGIONS.title, ...titleBox(logo, placement) });
+      const regions = { ...regionsFor(false, placement), ...regionsFor(true, placement), logo: REGIONS.logo, title: title(false), titleWithLogo: title(true) };
+      for (const [name, r] of Object.entries(regions)) expect({ placement, name, inside: inside(r, zone) }).toEqual({ placement, name, inside: true });
+      expect(titleBox(true, placement).left).toBeGreaterThanOrEqual(REGIONS.logo.right);
+    }
+    // Clear of the buttons: nothing reaches the Reels/Shorts button column.
+    expect(SAFE_ZONES.clearButtons).toEqual(SAFE_ZONE);
     expect(REGIONS.lowerLeft.bottom).toBeLessThanOrEqual(REGIONS.captions.top);
   });
 
+  test("AC:placement centred captions and title are symmetric about the frame's centre line; clear of the buttons, they end before it", () => {
+    const mid = (b: { left: number; right: number }) => (b.left + b.right) / 2;
+    for (const tag of [false, true]) expect(mid(regionsFor(tag, "center").captions)).toBe(FRAME.width / 2);
+    for (const logo of [false, true]) expect(mid(titleBox(logo, "center"))).toBe(FRAME.width / 2);
+    expect(mid(SAFE_ZONES.center)).toBe(FRAME.width / 2);
+    expect(regionsFor(false, "clearButtons").captions.right).toBeLessThan(SAFE_ZONE.right);
+    expect(titleBox(false, "clearButtons").right).toBeLessThan(SAFE_ZONE.right);
+    // Centred is the default.
+    expect(regionsFor(false)).toEqual(regionsFor(false, "center"));
+    expect(titleBox(false)).toEqual(titleBox(false, "center"));
+  });
+
   test("AC:safe-zone the scripture corner tag sits lower left, inside the safe zone, and never meets the captions", () => {
-    const withTag = regionsFor(true);
+    const withTag = regionsFor(true, "clearButtons");
     for (const [name, r] of Object.entries(withTag)) expect({ name, inside: inside(r, SAFE_ZONE) }).toEqual({ name, inside: true });
     // Lower left: on the safe zone's bottom line (just above Meta's 35%), at the left margin.
     expect(withTag.tag.bottom).toBe(SAFE_ZONE.bottom - 10);
@@ -123,7 +143,7 @@ describe("safe zone", () => {
     expect(withTag.captions.bottom).toBeLessThanOrEqual(withTag.tag.top);
     expect(boxHeight(withTag.captions)).toBe(boxHeight(REGIONS.captions));
     // Without the tag nothing moves.
-    expect(regionsFor(false)).toEqual({ lowerLeft: REGIONS.lowerLeft, captions: REGIONS.captions, tag: REGIONS.tag });
+    expect(regionsFor(false, "center")).toEqual({ lowerLeft: REGIONS.lowerLeft, captions: REGIONS.captions, tag: REGIONS.tag });
   });
 
   test("caption lines are laid out to fit the caption width, shrinking before wrapping past 2 rows", () => {
@@ -237,6 +257,8 @@ const look = (o: Partial<LookInputs> = {}): LookInputs => ({
   clipShowTitle: null,
   churchStyle: null,
   churchShowTitle: null,
+  clipPlacement: null,
+  churchPlacement: null,
   scripture: { display: "off", reference: null, text: null },
   lines: [],
   title: "Who is like the Lord?",
@@ -249,6 +271,12 @@ const look = (o: Partial<LookInputs> = {}): LookInputs => ({
 });
 
 describe("a clip's look from stored settings (captionLook)", () => {
+  test("AC:placement the clip's placement, else the church's, else centred", () => {
+    expect(captionLook(look()).props.placement).toBe("center");
+    expect(captionLook(look({ churchPlacement: "clearButtons" })).props.placement).toBe("clearButtons");
+    expect(captionLook(look({ clipPlacement: "center", churchPlacement: "clearButtons" })).props.placement).toBe("center");
+  });
+
   test("AC:clip-only-style the clip's own style wins over the church's; a clip made before styles follows the church", () => {
     expect(captionLook(look({ clipStyle: "Bold", churchStyle: "Glow" })).style).toBe("Bold");
     expect(captionLook(look({ clipStyle: null, churchStyle: "Glow" })).style).toBe("Glow");

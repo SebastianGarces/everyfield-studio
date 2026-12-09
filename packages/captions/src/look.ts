@@ -1,4 +1,4 @@
-import type { BrandFontId, CaptionLine, CaptionStyleId, ScriptureDisplay } from "@studio/shared";
+import { type BrandFontId, type CaptionLine, type CaptionPlacement, type CaptionStyleId, DEFAULT_CAPTION_PLACEMENT, type ScriptureDisplay } from "@studio/shared";
 import { DEFAULT_CAPTION_STYLE } from "./styles.ts";
 import type { CaptionStyleProps, Scripture } from "./types.ts";
 
@@ -15,6 +15,9 @@ export interface LookInputs {
   /** The church's style (null: none picked yet, so Captions only) and its top-title setting. */
   churchStyle: CaptionStyleId | null;
   churchShowTitle: boolean | null;
+  /** Centred or clear of the app buttons: the clip's (set by the style picker), else the church's, else centred. */
+  clipPlacement: CaptionPlacement | null;
+  churchPlacement: CaptionPlacement | null;
   scripture: { display: ScriptureDisplay; reference: string | null; text: string | null };
   lines: CaptionLine[];
   title: string;
@@ -46,6 +49,7 @@ export function captionLook(i: LookInputs): { style: CaptionStyleId; props: Capt
         ...(logo ? { logo } : {}),
       },
       scripture: scriptureFor(i.scripture, i.durationSeconds),
+      placement: i.clipPlacement ?? i.churchPlacement ?? DEFAULT_CAPTION_PLACEMENT,
     },
   };
 }

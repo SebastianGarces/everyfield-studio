@@ -1,4 +1,4 @@
-import { AI_FEATURES, BRAND_FONT_IDS, BUMPER_POSITIONS, CAPTION_STYLE_IDS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SCRIPTURE_DISPLAYS, SERMON_STATUSES, YOUTUBE_VISIBILITIES } from "@studio/shared";
+import { AI_FEATURES, BRAND_FONT_IDS, BUMPER_POSITIONS, CAPTION_PLACEMENTS, CAPTION_STYLE_IDS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SCRIPTURE_DISPLAYS, SERMON_STATUSES, YOUTUBE_VISIBILITIES } from "@studio/shared";
 import { sql } from "drizzle-orm";
 import type { CaptionLine, EditReport, JobStep, StartPick, TimelineRegion, YouTubeConnectProblem, YouTubeSuggestion } from "@studio/shared";
 import {
@@ -29,6 +29,7 @@ export const youtubeVisibility = pgEnum("youtube_visibility", YOUTUBE_VISIBILITI
 export const captionStyle = pgEnum("caption_style", CAPTION_STYLE_IDS);
 export const brandFont = pgEnum("brand_font", BRAND_FONT_IDS);
 export const scriptureDisplay = pgEnum("scripture_display", SCRIPTURE_DISPLAYS);
+export const captionPlacement = pgEnum("caption_placement", CAPTION_PLACEMENTS);
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () =>
@@ -96,6 +97,8 @@ export const churchSettings = pgTable("church_settings", {
   captionStyle: captionStyle("caption_style"),
   /** The top title with the church's style: null keeps the style's own default (on for Karaoke, On air, Clean, Glow). */
   captionShowTitle: boolean("caption_show_title"),
+  /** Captions and title centred on the frame, or kept left of the Reels/Shorts buttons. Null: centred. */
+  captionPlacement: captionPlacement("caption_placement"),
   /** Brand colours, 1 to 3 hex values: main (banners, boxes, spoken word), second (accents), third (saved for later). */
   brandColors: text("brand_colors").array().notNull().default(sql`'{}'::text[]`),
   /** The church's logo: a PNG in media storage, scaled down on upload. Drawn top-left on clips while `brandLogoOn`. */
@@ -240,6 +243,8 @@ export const clips = pgTable(
     captionStyle: captionStyle("caption_style"),
     /** Top title on or off; null keeps the style's default. */
     showTitle: boolean("show_title"),
+    /** Centred or clear of the app buttons, set by the style picker's Save. Null: follow the church's (else centred). */
+    captionPlacement: captionPlacement("caption_placement"),
     /** The scripture extra: off, a corner tag or a card. The reference is AI-suggested at Make clips; the pastor edits it. */
     scriptureDisplay: scriptureDisplay("scripture_display").notNull().default("off"),
     scriptureReference: text("scripture_reference"),

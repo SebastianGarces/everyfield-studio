@@ -1,5 +1,5 @@
 import { churchSettings, clips, type Db, sermons } from "@studio/db";
-import { BRANDING_RULES, type CaptionPreview, cropWidth, isClipOnlyStyle, type LogoUpload, SaveBrandingInput, SaveClipLookInput } from "@studio/shared";
+import { BRANDING_RULES, type CaptionPreview, cropWidth, DEFAULT_CAPTION_PLACEMENT, isClipOnlyStyle, type LogoUpload, SaveBrandingInput, SaveClipLookInput } from "@studio/shared";
 import { eq } from "drizzle-orm";
 import { readdir, stat } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -47,20 +47,24 @@ export async function saveClipLook(db: Db, clipId: string, req: Request): Promis
     // The sermon's speaker rides in the same transaction: a 409 above leaves it as it was. Its own column, so the
     // sermon's preacher (podcast and YouTube copy) never changes here.
     if (d.sermonSpeaker !== undefined) await tx.update(sermons).set({ speakerOverride: d.sermonSpeaker }).where(eq(sermons.id, c.sermonId));
+    // A clip still following the church's placement draws what the church has: saving that same placement isn't a
+    // change. Read before Set as church default writes the church's new one.
+    const placementBefore = c.captionPlacement ?? (await tx.select({ p: churchSettings.captionPlacement }).from(churchSettings).where(eq(churchSettings.churchId, s.churchId)))[0]?.p ?? DEFAULT_CAPTION_PLACEMENT;
     if (d.scope === "church") {
       await ensureSettings(tx, s.churchId);
-      await tx.update(churchSettings).set({ captionStyle: d.style, captionShowTitle: d.showTitle }).where(eq(churchSettings.churchId, s.churchId));
+      await tx.update(churchSettings).set({ captionStyle: d.style, captionShowTitle: d.showTitle, captionPlacement: d.placement }).where(eq(churchSettings.churchId, s.churchId));
     }
     const next = {
       captionStyle: d.style,
       showTitle: d.showTitle,
+      captionPlacement: d.placement,
       scriptureDisplay: d.scripture.display,
       scriptureReference: reference,
       scriptureText: d.scripture.text || null,
     };
     const same = (k: keyof typeof next) => c[k] === next[k];
     // What reaches the screen: a reference kept while Scripture is off is saved without a render.
-    const onScreen = same("captionStyle") && same("showTitle") && same("scriptureDisplay") && (next.scriptureDisplay === "off" || (same("scriptureReference") && same("scriptureText")));
+    const onScreen = same("captionStyle") && same("showTitle") && placementBefore === d.placement && same("scriptureDisplay") && (next.scriptureDisplay === "off" || (same("scriptureReference") && same("scriptureText")));
     if (onScreen) {
       if ((Object.keys(next) as (keyof typeof next)[]).every(same)) return json(toClipSummary(c));
       const [row] = await tx.update(clips).set(next).where(eq(clips.id, c.id)).returning();
@@ -163,7 +167,8 @@ export async function getBranding(db: Db, churchId: string): Promise<Response> {
 }
 
 /**
- * `PUT /api/churches/:id/branding`: colours, font, logo, speaker name. New and re-rendered clips use them from now on.
+ * `PUT /api/churches/:id/branding`: colours, font, logo, speaker name, caption placement. New and re-rendered clips
+ * use them from now on (placement: every clip that hasn't been given its own in the style picker).
  * A logo uploaded since the page loaded is staged until here (spec criterion 5: nothing changes before Save).
  */
 export async function saveBranding(deps: CaptionStyleDeps, churchId: string, req: Request): Promise<Response> {
@@ -188,7 +193,7 @@ export async function saveBranding(deps: CaptionStyleDeps, churchId: string, req
   try {
     await db
       .update(churchSettings)
-      .set({ brandColors: d.colors, brandFont: d.font, speakerName: d.speakerName, brandLogoKey: logoKey, brandLogoOn: d.logoOn && logoKey != null })
+      .set({ brandColors: d.colors, brandFont: d.font, speakerName: d.speakerName, brandLogoKey: logoKey, brandLogoOn: d.logoOn && logoKey != null, ...(d.captionPlacement ? { captionPlacement: d.captionPlacement } : {}) })
       .where(eq(churchSettings.churchId, churchId));
   } catch (err) {
     // Nothing names the new file: put the upload back where it was staged, so no logo is left behind and a retry of

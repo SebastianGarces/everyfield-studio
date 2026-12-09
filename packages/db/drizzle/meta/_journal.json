@@ -120,6 +120,13 @@
       "when": 1796795386048,
       "tag": "0016_caption_styles_branding",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796840260288,
+      "tag": "0017_caption_placement",
+      "breakpoints": true
     }
   ]
 }

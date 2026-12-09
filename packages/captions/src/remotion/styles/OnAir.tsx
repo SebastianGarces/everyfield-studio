@@ -12,7 +12,7 @@ export const TitleCard: React.FC = () => {
   const fit = useTitleFit({ font: f, weight: 700, width: width - 80, sizes: [58, 52, 46, 42, 38] });
   if (!fit) return null;
   return (
-    <div style={{ opacity: fadeIn(frame, 8), background: colors.titleBox.background, borderLeft: `10px solid ${colors.accent}`, borderRadius: 12, padding: "20px 34px" }}>
+    <div style={{ opacity: fadeIn(frame, 8), background: colors.titleBox.background, borderLeft: `10px solid ${colors.accent}`, borderRadius: 12, padding: "20px 44px 20px 34px", textAlign: "center" }}>
       {fit.lines.map((l, i) => (
         <div key={i} style={{ ...fontCss(f, 700), fontSize: fit.fontSize, lineHeight: 1.2, color: colors.titleBox.text }}>{l}</div>
       ))}
