@@ -13,8 +13,8 @@ Speech that is not in the word list: the words come from whisper, which writes w
 sound. It drops stutters ("the, the, the road"), false starts ("and then the, um, the road") and fillers, and the
 audio can run past the first or last listed word. A path made only of the listed letters and blank has nowhere to
 put that speech, so it stretches or shifts the nearest listed word onto it (measured up to 0.64 s off). So the path
-may also take, between words, the word just said again (a stutter: the word stays on its first saying) and then
-unlisted speech; see align().
+may also take, between words, the word just said again (a stutter, or a restart after a filler: the word stays on
+its first saying) and unlisted speech; see align().
 
 Tests: `test_align.py` checks align() on made-up log-probabilities (numpy only, no model):
 `python3 -m unittest discover -s apps/api/aligner -p 'test_*.py'`.
@@ -32,7 +32,7 @@ MODEL = "facebook/wav2vec2-base-960h"
 RATE = 16000
 CHUNK_SECONDS = 20.0
 CONTEXT_SECONDS = 1.0  # audio either side of a chunk, so its edges are heard in context
-# Log-probability cost of one 20 ms frame of speech that is not in the word list, below the frame's likeliest token
+# Log-probability cost of one 20 ms frame of speech that is not in the word list, below the frame's likeliest letter
 # (e^-2: about 1/7 as likely), and of one frame of a repeated word's letters (half that). The mechanism (a filler
 # state and a repeat loop in the CTC graph) is principled; the two values are not validated. They were chosen from a
 # 3-point sweep (1.0, 2.0, 4.0) on the 10 clips of one sermon: lower let words snap to an earlier saying the
@@ -80,10 +80,15 @@ def align(lp: np.ndarray, words: list[list[int]], sep: int, blank: int) -> list[
       first hears it, if the sayings are about equally clear (a much clearer restart wins). Only a one-word repeat
       of the word just said is modelled: a multi-word restart ("and go… and goes") is taken as unlisted speech,
       and which saying each of its words lands on is not controlled.
-    - then unlisted speech ("um", a false start, several words), each frame scored as its likeliest token other
-      than blank (a letter, or the separator between its words) less UNLISTED_SPEECH_PENALTY, up to the next
-      word. A repeat can't follow unlisted speech: a word is not put on an earlier, merely similar word ("this"
-      for "things") with the real one counted as its repeat.
+    - unlisted speech ("um", a false start, several words), each frame scored as its likeliest letter less
+      UNLISTED_SPEECH_PENALTY, or as the separator at no penalty: a word boundary after or between unlisted words
+      is a pause, not speech. (Charged as speech, the boundary after a filler cost something only when the
+      filler was unlisted, never when it was a listed word's: so the path put a word on its last saying, next to
+      the word after it, and stretched the word before over the filler.)
+    - after unlisted speech, a restart: the word just said, again (scored as a repeat), then the next word or
+      more of the above. "The, um, the road" keeps "the" on its first saying. A restart must be the same word,
+      so a word is not put on an earlier, merely similar one ("this, um, things"): the letters it lacks there
+      cost more than the restart saves.
     Unlisted speech may also come before the first word and after the last.
     """
     if not words:
@@ -113,9 +118,11 @@ def align(lp: np.ndarray, words: list[list[int]], sep: int, blank: int) -> list[
             prev.append(sep_state if i == 0 else len(tok))
             tok.append(c)
         other[sep_state] = len(tok)  # back to the separator after the repeat
+        repeat_start = len(tok) - len(w) + 1
         prev.append(sep_state)
         tok.append(blank)  # placeholder: unlisted speech is scored on its own
         unlisted_states.append(len(tok))
+        other[repeat_start] = len(tok)  # a restart: the word said again after unlisted speech
         other[starts[k + 1]] = len(tok)  # the next word may follow unlisted speech
     S = len(tok) + 1
     T = lp.shape[0]
@@ -135,7 +142,8 @@ def align(lp: np.ndarray, words: list[list[int]], sep: int, blank: int) -> list[
     score[0] = 0.0
     # how[t, s]: how state s was reached at frame t: 0 stayed, 1 stepped from prev_a[s], 2 from its second predecessor.
     how = np.zeros((T, S), dtype=np.uint8)
-    unlisted = np.delete(lp, blank, axis=1).max(axis=1) - UNLISTED_SPEECH_PENALTY
+    letters = np.delete(lp, [blank, sep], axis=1).max(axis=1)
+    unlisted = np.maximum(letters - UNLISTED_SPEECH_PENALTY, lp[:, sep])
     for t in range(T):
         emit = lp[t, tok_a] - penalty
         emit[garbage] = unlisted[t]
