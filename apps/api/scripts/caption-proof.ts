@@ -62,6 +62,8 @@ const variants: Variant[] = [
   { name: "Bold-brand-pale-contrastfix", renderer: "remotion", style: "Bold", props: { showTitle: true, brand: { colors: ["#fff59d"], logo } } },
   { name: "OnAir-nospeaker", renderer: "remotion", style: "OnAir", preacher: null, props: { brand: { name: "Example Church" } } },
   { name: "Glow-scripture-card", renderer: "remotion", style: "Glow", props: { scripture: scripture("card") } },
+  // Today's pipeline again, so the ratio uses the load at both ends of the run.
+  { name: "resvg-baseline-end", renderer: "resvg" },
 ];
 const chosen = only.length ? variants.filter((v) => only.includes(v.name)) : variants;
 
