@@ -138,6 +138,8 @@ export async function renderCaptionLayer(job: CaptionLayerJob): Promise<{ layerI
   const frameMap = uniqueFrames(job.style, base);
   const inputProps = { ...base, frameMap } as unknown as Record<string, unknown>;
   const composition = await selectComposition({ serveUrl, id: job.style, inputProps });
+  // The links below fill exactly `total` frames, so the composition (calculateMetadata) must agree on the length.
+  if (composition.durationInFrames !== total) throw new Error(`caption layer is ${total} frames but the composition is ${composition.durationInFrames}`);
   const drawnDir = join(job.workDir, "layer-drawn");
   const dir = join(job.workDir, "layer");
   for (const d of [drawnDir, dir]) {

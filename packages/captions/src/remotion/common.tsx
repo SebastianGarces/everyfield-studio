@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { continueRender, delayRender, Img, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { type ResolvedColors, resolveColors } from "../brand.ts";
 import { boxWidth, layoutCaption, REGIONS, titleLeft } from "../layout.ts";
+import { SPRINGS } from "../motion.ts";
 import { titleShown } from "../styles.ts";
 import { CAPTION_STYLES } from "../styles.ts";
 import { buildTimeline, frameState, type FrameState, type StyleState, styleState, type Timeline, type TimedLine } from "../timing.ts";
@@ -131,7 +132,7 @@ export const Logo: React.FC = () => {
 };
 
 /**
- * A spring that lands exactly on 1 once it is within 1e-3 of it (within about 30 frames). Remotion's springs only
+ * A spring that lands exactly on 1 once it is within 1e-3 of it (Pop's slowest spring takes about 1 s; see motion.ts). Remotion's springs only
  * approach 1, which would keep repainting a settled element by sub-pixel amounts; motion.ts relies on this.
  */
 export function settledSpring(o: Parameters<typeof spring>[0]): number {
@@ -141,8 +142,8 @@ export function settledSpring(o: Parameters<typeof spring>[0]): number {
 
 /** Slide in at `from`, out at `to` (frames). 0..1 visibility. */
 export function inOut(frame: number, from: number, to: number, fps: number): number {
-  const a = settledSpring({ frame: frame - from, fps, config: { damping: 16 } });
-  const b = settledSpring({ frame: frame - to, fps, config: { damping: 16 } });
+  const a = settledSpring({ frame: frame - from, fps, config: SPRINGS.inOut });
+  const b = settledSpring({ frame: frame - to, fps, config: SPRINGS.inOut });
   return Math.max(0, a - b);
 }
 
