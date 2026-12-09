@@ -1,4 +1,4 @@
-import { CAPTION_STYLES, titleShown } from "./styles.ts";
+import { CAPTION_STYLES, LOWER_THIRD_SECONDS, titleShown } from "./styles.ts";
 import { buildTimeline, frameState, styleState } from "./timing.ts";
 import type { CaptionLayerProps, CaptionStyleId } from "./types.ts";
 
@@ -7,31 +7,48 @@ import type { CaptionLayerProps, CaptionStyleId } from "./types.ts";
  * animations are short. The renderer draws only the frames whose picture can differ and repeats the rest (the PNG
  * sequence keeps one file per frame, so timing stays frame-exact). This is what keeps Remotion under 2x today.
  *
- * A frame's key is everything that can change the picture. Animations are covered by windows: every spring and fade
- * in the styles settles within 36 frames (measured), and each window is MOTION_FRAMES long. When a style gains an
- * animation, add it here; the test that renders every frame and compares repeats pixel for pixel catches a miss.
+ * A frame's key is everything that can change the picture. Animations are covered by windows of MOTION_SECONDS.
+ * Springs run on time (frame / fps), so they take more frames at higher frame rates: the slowest one (Pop's title
+ * pill) settles in about 1.03 s, i.e. 31 frames at 29.97 fps and 62 at 59.94. Windows are sized in seconds for that
+ * reason. Every spring's config is in SPRINGS, and motion.test.ts checks each settles inside the window at the common
+ * frame rates. When a style gains an animation, add it here; the test that renders every frame and compares repeats
+ * pixel for pixel catches a miss.
  */
-export const MOTION_FRAMES = 60;
+export const MOTION_SECONDS = 1.5;
+
+/** The animation window in frames at this frame rate. */
+export const motionFrames = (fps: number) => Math.ceil(MOTION_SECONDS * fps);
+
+/** Every spring the styles use (Remotion spring configs), so motion.ts and its test see the same ones. */
+export const SPRINGS = {
+  /** Lower third and scripture card/tag sliding in and out (common.tsx `inOut`). */
+  inOut: { damping: 16 },
+  /** Pop's title pill. */
+  popTitle: { damping: 14 },
+  /** Pop's word, from the word's start frame. */
+  popWord: { damping: 10, stiffness: 220, mass: 0.6 },
+} as const;
 
 export function frameKeys(id: CaptionStyleId, props: CaptionLayerProps): string[] {
   const t = buildTimeline(props.lines, props.fps);
   const n = Math.max(1, Math.round(props.durationSeconds * props.fps));
   const f = (s: number) => Math.round(s * props.fps);
+  const motion = motionFrames(props.fps);
   const windows: number[] = [];
   // Title entrances (slide, fade, spring) start at frame 0.
   if (titleShown(id, props)) windows.push(0);
-  // On air lower third: in at 0.3 s, out at 6.5 s (OnAir.tsx).
-  if (id === "OnAir" && (props.speaker?.trim() || props.brand?.name?.trim())) windows.push(f(0.3), f(6.5));
+  // On air lower third: in and out at LOWER_THIRD_SECONDS (OnAir.tsx draws from the same constant).
+  if (id === "OnAir" && (props.speaker?.trim() || props.brand?.name?.trim())) windows.push(f(LOWER_THIRD_SECONDS.from), f(LOWER_THIRD_SECONDS.to));
   // Scripture card or tag: springs in and out.
   if (props.scripture?.reference.trim()) windows.push(f(props.scripture.startSeconds), f(props.scripture.endSeconds));
-  const moving = (x: number) => windows.some((w) => x >= w - 1 && x < w + MOTION_FRAMES);
+  const moving = (x: number) => windows.some((w) => x >= w - 1 && x < w + motion);
   const reveal = CAPTION_STYLES[id].reveal;
   const keys: string[] = [];
   for (let x = 0; x < n; x++) {
     const st = styleState(t, reveal, x);
     const since = frameState(t, x).sinceActive;
     // Pop springs each word in; Clean fades each word in over 3 frames.
-    const wordMotion = st.active == null ? 0 : id === "Pop" ? Math.min(since, MOTION_FRAMES) : id === "Clean" ? Math.min(since, 4) : 0;
+    const wordMotion = st.active == null ? 0 : id === "Pop" ? Math.min(since, motion) : id === "Clean" ? Math.min(since, 4) : 0;
     keys.push(moving(x) ? `m${x}` : `${st.shown.join(",")}|${st.active}|${wordMotion}`);
   }
   return keys;
