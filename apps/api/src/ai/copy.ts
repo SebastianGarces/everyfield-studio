@@ -139,6 +139,10 @@ export function describe(
   return out.join("\n\n").replace(/[<>]/g, "");
 }
 
+/** The overlay title: drawn when the full title can't fit on 2 lines, so it must be short. */
+export const OVERLAY_TITLE_MAX_WORDS = 5;
+export const OVERLAY_TITLE_MAX_CHARS = 32;
+
 // ── Clips ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 const ClipAnswer = z.strictObject({
@@ -149,16 +153,19 @@ const ClipAnswer = z.strictObject({
       caption: z.string().min(1).max(1000),
       hashtags: z.array(z.string().min(1).max(60)).max(10),
       corrections: z.array(z.strictObject({ heard: z.string().max(60), meant: z.string().max(60) })).max(20).optional(),
+      overlayTitle: z.string().max(200).optional(),
+      scripture: z.strictObject({ reference: z.string().max(80), text: z.string().max(400) }).nullable().optional(),
     }),
   ),
 });
 /**
- * What the model is given: every clip must answer `corrections` (an empty list is fine), so it looks at each
- * clip's words. Parsing stays lenient: an answer without the list is not worth a retry.
+ * What the model is given: every clip must answer `corrections` (an empty list is fine), `overlayTitle` and
+ * `scripture` (null is fine), so it looks at each clip's words. Parsing stays lenient: an answer without them is
+ * not worth a retry, and a bad overlay title or scripture is dropped, never retried.
  */
 export const CLIP_COPY_JSON_SCHEMA = (() => {
   const schema = jsonSchemaOf(ClipAnswer) as { properties: { clips: { items: { required: string[] } } } };
-  schema.properties.clips.items.required.push("corrections");
+  schema.properties.clips.items.required.push("corrections", "overlayTitle", "scripture");
   return schema as unknown as Record<string, unknown>;
 })();
 
@@ -168,6 +175,8 @@ Each clip (by its id):
 - title: 3-8 words, true to what is said, no emoji, no hashtags.
 - caption: 1-2 sentences for Instagram/TikTok/Shorts that invite people in; may quote a line from the clip. No hashtags in the caption.
 - hashtags: 3 to 5 relevant hashtags (e.g. "#faith", "#Micah"), no spaces.
+- overlayTitle: the title shortened to at most ${OVERLAY_TITLE_MAX_WORDS} words and ${OVERLAY_TITLE_MAX_CHARS} characters, keeping its meaning, for the top of the video when the full title is too long to show. Plain words, no "…", no emoji.
+- scripture: the one Bible passage this clip is about, when the preacher names it or reads it in the clip (e.g. "Micah 6:8"), else null. "text": the verse words exactly as the preacher reads them in the clip, or "" when it isn't read aloud. Never quote a verse from memory.
 - corrections: each clip's text is burned into the video as captions exactly as written, so read it word by word for speech-to-text mistakes: a word that does not fit its sentence because it was misheard as a different word that sounds the same or nearly so (e.g. {"heard": "prey", "meant": "pray"} in "let's prey together", or "their" written for "there"). Use the sermon to decide what was said. One word for one word, "heard" spelled as in the clip. Never reword, rephrase, fix grammar, or change a name or word you are not sure of. An empty list when there is nothing to fix.
 
 Write warmly and plainly, like the church's own media team. Never invent things the sermon does not say.`;
@@ -178,8 +187,11 @@ export function clipCopyPrompt(req: ClipCopyRequest, retry?: Retry): string {
 }
 
 export interface ClipCopy {
-  /** By clip id: a title, a ready-to-paste social caption with hashtags, and accepted caption corrections. */
-  clips: Map<string, { title: string; socialCaption: string; corrections: Correction[] }>;
+  /**
+   * By clip id: a title, a ready-to-paste social caption with hashtags, accepted caption corrections, a shorter
+   * overlay title, and a scripture suggestion (the verse text only when it is read in the clip).
+   */
+  clips: Map<string, { title: string; socialCaption: string; corrections: Correction[]; overlayTitle: string | null; scripture: ScriptureSuggestion | null }>;
   /** Corrections the rules refused (for the log; they never cause a retry). */
   refusedCorrections: string[];
 }
@@ -204,12 +216,55 @@ export function validateClipCopy(raw: unknown, req: ClipCopyRequest): Checked<Cl
     const caption = c.caption.replace(/(^|\s)#[\p{L}\p{N}_]+/gu, "").trim();
     const fixes = acceptCorrections(c.corrections ?? [], req.clips.find((x) => x.id === c.id)!.text);
     refusedCorrections.push(...fixes.refused.map((r) => `${c.id}: ${r}`));
-    byId.set(c.id, { title: clipTitle, socialCaption: `${caption}\n\n${tags.join(" ")}`, corrections: fixes.accepted });
+    const clipText = req.clips.find((x) => x.id === c.id)!.text;
+    byId.set(c.id, {
+      title: clipTitle,
+      socialCaption: `${caption}\n\n${tags.join(" ")}`,
+      corrections: fixes.accepted,
+      overlayTitle: checkOverlayTitle(c.overlayTitle, clipTitle),
+      scripture: checkClipScripture(c.scripture ?? null, clipText, req.sentences),
+    });
   }
   const missing = [...want].filter((id) => !byId.has(id));
   if (missing.length) problems.push(`Write copy for every clip; missing: ${missing.join(", ")}.`);
   if (problems.length) return { value: null, problems };
   return { value: { clips: byId, refusedCorrections }, problems };
+}
+
+/** A usable overlay title (short, shorter than the title, no "…" or hashtags), else null. */
+export function checkOverlayTitle(raw: string | undefined, title: string): string | null {
+  if (!raw || /…|\.\.\.|#/.test(raw)) return null;
+  const t = oneLine(raw, 200).replace(/^["'“”]+|["'“”]+$/g, "").replace(/\.$/, "");
+  if (!t) return null;
+  if (t.length > OVERLAY_TITLE_MAX_CHARS || t.split(/\s+/).length > OVERLAY_TITLE_MAX_WORDS || t.length >= title.length) return null;
+  return t;
+}
+
+export interface ScriptureSuggestion {
+  reference: string;
+  /** The verse as read aloud in the clip; null when it isn't (the card then shows the reference alone). */
+  text: string | null;
+}
+
+const REFERENCE = /^([1-3]\s?)?[A-Z][A-Za-z]+( (of )?[A-Za-z]+)*\s+\d+([:.]\d+([-–]\d+)?)?$/;
+const words = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9' ]+/g, " ").split(/\s+/).filter(Boolean);
+
+/**
+ * A scripture suggestion Studio keeps: a reference like "Micah 6:8" whose book the sermon names. Its verse text is
+ * kept only when the clip says those words in that order (so a verse is never quoted from the model's memory).
+ * Anything else is dropped; the pastor can always type a reference.
+ */
+export function checkClipScripture(raw: { reference: string; text: string } | null, clipText: string, sentences: Sentence[]): ScriptureSuggestion | null {
+  if (!raw) return null;
+  const reference = oneLine(raw.reference, 80);
+  if (!REFERENCE.test(reference)) return null;
+  const book = reference.replace(/\s*\d+([:.]\d+)?([-–]\d+)?\s*$/, "").replace(/^[1-3]\s?/, "").trim().toLowerCase();
+  const spoken = ` ${words(sentences.map((s) => s.text).join(" ")).join(" ")} `;
+  if (!spoken.includes(` ${book} `)) return null;
+  const verse = words(raw.text);
+  const said = ` ${words(clipText).join(" ")} `;
+  const text = verse.length >= 3 && said.includes(` ${verse.join(" ")} `) ? oneLine(raw.text, 200).replace(/^["“]+|["”]+$/g, "") : null;
+  return { reference, text };
 }
 
 // ── Asking ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -232,6 +287,37 @@ export function writeYouTubeCopy(req: YouTubeCopyRequest, model: AiModel, opts: 
 /** Ask for each clip's title, caption and corrections; check them; on problems ask once more with them listed. */
 export function writeClipCopy(req: ClipCopyRequest, model: AiModel, opts: AskOpts = {}): Promise<CopyResult<ClipCopy>> {
   return ask(model, "publishing_copy", CLIP_COPY_SYSTEM, CLIP_COPY_JSON_SCHEMA, (retry) => clipCopyPrompt(req, retry), (raw) => validateClipCopy(raw, req), opts);
+}
+
+const ShortTitleAnswer = z.strictObject({ overlayTitle: z.string().min(1).max(200) });
+export const SHORT_TITLE_JSON_SCHEMA = jsonSchemaOf(ShortTitleAnswer);
+export const SHORT_TITLE_SYSTEM = `You shorten the title of a short church sermon clip for the top of the video, where the full title is too long to fit. Answer with overlayTitle: at most ${OVERLAY_TITLE_MAX_WORDS} words and ${OVERLAY_TITLE_MAX_CHARS} characters, shorter than the title, keeping its meaning and its key words. Plain words, no "…", no emoji, no hashtags, no quotes.`;
+
+/**
+ * A title at most this long fits on 2 lines in every style (with the logo beside it), so no overlay title is
+ * needed. Longer ones may not: the title policy draws the overlay title only when the title really doesn't fit.
+ */
+export const OVERLAY_TITLE_NEEDED_OVER = 36;
+
+/**
+ * Ask for a shorter overlay title for a title the pastor wrote (Make clips writes one for its own titles). Checked like
+ * the copy's; one retry with the problems; null when there is none.
+ */
+export async function writeShortTitle(title: string, model: AiModel, opts: AskOpts = {}): Promise<CopyResult<string>> {
+  return ask(
+    model,
+    "short_title",
+    SHORT_TITLE_SYSTEM,
+    SHORT_TITLE_JSON_SCHEMA,
+    (retry) => withRetry(`<title>${title.replace(/</g, "")}</title>`, retry),
+    (raw) => {
+      const parsed = ShortTitleAnswer.safeParse(raw);
+      if (!parsed.success) return schemaProblem(parsed.error);
+      const t = checkOverlayTitle(parsed.data.overlayTitle, title);
+      return t ? { value: t, problems: [] } : { value: null, problems: [`"${parsed.data.overlayTitle}" must be at most ${OVERLAY_TITLE_MAX_WORDS} words and ${OVERLAY_TITLE_MAX_CHARS} characters, shorter than the title, with no "…".`] };
+    },
+    opts,
+  );
 }
 
 interface Retry {

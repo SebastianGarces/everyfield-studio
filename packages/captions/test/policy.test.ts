@@ -15,7 +15,9 @@ import {
   layoutCaption,
   MIN_CONTRAST,
   REGIONS,
-  resolveCaptionLook,
+  captionLook,
+  type LookInputs,
+  scriptureFor,
   resolveColors,
   SAFE_ZONE,
   titleLeft,
@@ -195,14 +197,11 @@ describe("brand colours and the contrast fix", () => {
 });
 
 describe("default look: Captions only", () => {
-  test("AC:default-style no style chosen resolves to Captions only with the title and scripture forced off (and it has no lower third)", () => {
-    expect(resolveCaptionLook(null)).toEqual({ style: "CaptionsOnly", overrides: { showTitle: false, scripture: undefined } });
-    expect(resolveCaptionLook(undefined).style).toBe("CaptionsOnly");
-    const props = { title: "A title", showTitle: true, ...resolveCaptionLook(null).overrides };
-    expect(titleShown("CaptionsOnly", props)).toBe(false);
+  test("AC:default-style no style chosen anywhere resolves to Captions only, with no top title and no scripture", () => {
+    const { style, props } = captionLook(look());
+    expect(style).toBe("CaptionsOnly");
+    expect(titleShown(style, props)).toBe(false);
     expect(props.scripture).toBeUndefined();
-    // A chosen style is used as is.
-    expect(resolveCaptionLook("Bold")).toEqual({ style: "Bold", overrides: {} });
   });
 
   test("AC:default-style the spoken word is yellow without a brand, the main brand colour with one (after the contrast fix)", () => {
@@ -212,5 +211,57 @@ describe("default look: Captions only", () => {
     expect(dark.spokenText).not.toBe("#1b2a6b");
     expect(contrastRatio(dark.spokenText, "#000000")).toBeGreaterThanOrEqual(MIN_CONTRAST);
     expect(dark.notes).toEqual(["We lightened your brand color on the spoken word so it stands out from its outline."]);
+  });
+});
+
+const look = (o: Partial<LookInputs> = {}): LookInputs => ({
+  clipStyle: null,
+  clipShowTitle: null,
+  churchStyle: null,
+  churchShowTitle: null,
+  scripture: { display: "off", reference: null, text: null },
+  lines: [],
+  title: "Who is like the Lord?",
+  shortTitle: null,
+  durationSeconds: 30,
+  sermonSpeaker: null,
+  churchSpeaker: null,
+  brand: { name: "Grace Church", colors: [], font: null, logo: null, logoOn: false },
+  ...o,
+});
+
+describe("a clip's look from stored settings (captionLook)", () => {
+  test("AC:clip-only-style the clip's own style wins over the church's; a clip made before styles follows the church", () => {
+    expect(captionLook(look({ clipStyle: "Bold", churchStyle: "Glow" })).style).toBe("Bold");
+    expect(captionLook(look({ clipStyle: null, churchStyle: "Glow" })).style).toBe("Glow");
+  });
+
+  test("the top title: the clip's setting with its own style, the church's while it follows the church, else the style's default", () => {
+    expect(titleShown("Glow", captionLook(look({ clipStyle: "Glow", clipShowTitle: false, churchShowTitle: true })).props)).toBe(false);
+    expect(titleShown("Glow", captionLook(look({ churchStyle: "Glow", clipShowTitle: false, churchShowTitle: true })).props)).toBe(true);
+    expect(titleShown("Glow", captionLook(look({ clipStyle: "Glow" })).props)).toBe(true);
+    expect(titleShown("Bold", captionLook(look({ clipStyle: "Bold" })).props)).toBe(false);
+  });
+
+  test("AC:speaker-name the sermon's speaker overrides the church's; both empty leaves the name line out", () => {
+    expect(captionLook(look({ sermonSpeaker: "Pastor Ana", churchSpeaker: "Pastor Ben" })).props.speaker).toBe("Pastor Ana");
+    expect(captionLook(look({ sermonSpeaker: " ", churchSpeaker: "Pastor Ben" })).props.speaker).toBe("Pastor Ben");
+    expect(captionLook(look()).props.speaker).toBeUndefined();
+  });
+
+  test("AC:branding the logo is drawn only while it is on; colours and font pass through", () => {
+    const brand = { name: "Grace", colors: ["#1d4ed8", "#f59e0b"], font: "Poppins" as const, logo: "data:image/png;base64,AAAA", logoOn: true };
+    expect(captionLook(look({ brand })).props.brand).toEqual({ name: "Grace", colors: ["#1d4ed8", "#f59e0b"], font: "Poppins", logo: "data:image/png;base64,AAAA" });
+    expect(captionLook(look({ brand: { ...brand, logoOn: false } })).props.brand?.logo).toBeUndefined();
+  });
+
+  test("AC:scripture off or without a reference draws nothing; a card carries the verse and leaves after 7 s, a tag stays to the end", () => {
+    expect(scriptureFor({ display: "off", reference: "Micah 6:8", text: null }, 30)).toBeUndefined();
+    expect(scriptureFor({ display: "card", reference: "  ", text: null }, 30)).toBeUndefined();
+    const card = scriptureFor({ display: "card", reference: "Micah 6:8", text: "Do justly" }, 30)!;
+    expect(card).toEqual({ reference: "Micah 6:8", text: "Do justly", display: "card", startSeconds: 0.8, endSeconds: 7.8 });
+    const tag = scriptureFor({ display: "tag", reference: "Micah 6:8", text: "Do justly" }, 30)!;
+    expect(tag.text).toBeUndefined();
+    expect(tag.endSeconds).toBeCloseTo(29.6);
   });
 });

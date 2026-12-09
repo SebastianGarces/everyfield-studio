@@ -4,20 +4,15 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../media/ffmpeg.ts";
-import { captionBundle, captionRenderer, captionStyle, fpsArg, parseRate, renderCaptionLayer, sentenceCaseLines } from "./remotion-captions.ts";
+import { captionBundle, captionRenderer, fpsArg, parseRate, renderCaptionLayer, sentenceCaseLines } from "./remotion-captions.ts";
 
 describe("caption renderer settings", () => {
-  test("STUDIO_CAPTION_RENDERER defaults to the resvg pipeline; only resvg or remotion are accepted", () => {
-    expect(captionRenderer({})).toBe("resvg");
-    expect(captionRenderer({ STUDIO_CAPTION_RENDERER: "remotion" })).toBe("remotion");
+  test("AC:renderer-default STUDIO_CAPTION_RENDERER unset means Remotion (styles and branding); resvg is the kill switch; nothing else is accepted", () => {
+    expect(captionRenderer({})).toBe("remotion");
+    expect(captionRenderer({ STUDIO_CAPTION_RENDERER: " " })).toBe("remotion");
+    expect(captionRenderer({ STUDIO_CAPTION_RENDERER: "resvg" })).toBe("resvg");
+    expect(captionRenderer({ STUDIO_CAPTION_RENDERER: "REMOTION" })).toBe("remotion");
     expect(() => captionRenderer({ STUDIO_CAPTION_RENDERER: "chrome" })).toThrow();
-  });
-
-  test("AC:default-style STUDIO_CAPTION_STYLE picks a style; blank means none chosen (the default look); unknown ones are rejected", () => {
-    expect(captionStyle({})).toBeNull();
-    expect(captionStyle({ STUDIO_CAPTION_STYLE: " " })).toBeNull();
-    expect(captionStyle({ STUDIO_CAPTION_STYLE: "Bold" })).toBe("Bold");
-    expect(() => captionStyle({ STUDIO_CAPTION_STYLE: "Comic" })).toThrow();
   });
 
   test("NTSC rates stay exact, so layer frames land on the cut's frames", () => {

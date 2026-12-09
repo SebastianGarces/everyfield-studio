@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./layer": "./src/remotion/layer.tsx",
     "./package.json": "./package.json"
   },
   "scripts": {

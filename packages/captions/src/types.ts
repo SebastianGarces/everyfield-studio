@@ -1,4 +1,4 @@
-import type { CaptionLine } from "@studio/shared";
+import { CAPTION_STYLE_IDS, type BrandFontId, type CaptionLine, type CaptionStyleId } from "@studio/shared";
 
 /**
  * The one interface every caption style plugs into. A style is a function of these props and the frame; it draws
@@ -42,8 +42,9 @@ export interface Brand {
   font?: BrandFontId;
 }
 
-export const BRAND_FONT_IDS = ["Montserrat", "Poppins", "Inter", "Anton", "Playfair"] as const;
-export type BrandFontId = (typeof BRAND_FONT_IDS)[number];
+// The ids are domain enums (the database stores them), defined once in @studio/shared.
+export { BRAND_FONT_IDS, CAPTION_STYLE_IDS } from "@studio/shared";
+export type { BrandFontId, CaptionStyleId } from "@studio/shared";
 
 export interface Scripture {
   /** "Matthew 1:21" */
@@ -57,8 +58,6 @@ export interface Scripture {
   endSeconds: number;
 }
 
-export const CAPTION_STYLE_IDS = ["CaptionsOnly", "KaraokeBanner", "Bold", "Pop", "Clean", "OnAir", "Glow"] as const;
-export type CaptionStyleId = (typeof CAPTION_STYLE_IDS)[number];
 
 export const isCaptionStyleId = (s: string): s is CaptionStyleId => (CAPTION_STYLE_IDS as readonly string[]).includes(s);
 

@@ -87,7 +87,7 @@ export async function uploadThumbnail(deps: ThumbnailDeps, sermonId: string, req
 }
 
 /** The whole body if it is at most `max` bytes; null (and the rest left unread) as soon as it goes over. */
-async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array | null> {
+export async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array | null> {
   if (!body) return new Uint8Array(0);
   const parts: Uint8Array[] = [];
   let total = 0;

@@ -50,15 +50,6 @@ export function drawsAnything(id: CaptionStyleId, p: CaptionStyleProps): boolean
 /**
  * The default look (Sebastian, Dec 8, 2026; spec locked): Captions only, the On air captions alone, white sentence
  * case with the spoken word in the main brand colour (yellow without a brand). No top title, no lower third, no
- * scripture. Used when the Remotion renderer is on and no style was chosen.
+ * scripture. Used when neither the clip nor the church picked a style (`captionLook`).
  */
 export const DEFAULT_CAPTION_STYLE: CaptionStyleId = "CaptionsOnly";
-
-/**
- * The style and prop overrides for a clip: the chosen style as is, or the default look when none was chosen, with
- * its title and scripture forced off whatever else is passed in.
- */
-export function resolveCaptionLook(chosen: CaptionStyleId | null | undefined): { style: CaptionStyleId; overrides: { showTitle?: false; scripture?: undefined } } {
-  if (chosen) return { style: chosen, overrides: {} };
-  return { style: DEFAULT_CAPTION_STYLE, overrides: { showTitle: false, scripture: undefined } };
-}

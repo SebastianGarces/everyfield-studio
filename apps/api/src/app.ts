@@ -16,6 +16,7 @@ import { aiUsageRoute } from "./routes/ai-usage.ts";
 import { deleteChurch, deleteSermon, getChurch } from "./routes/delete.ts";
 import { audioDownload } from "./routes/downloads.ts";
 import { sharePackDownload } from "./routes/share-pack.ts";
+import { captionPreview, getBranding, plainClip, removeLogo, saveBranding, saveClipLook, saveSpeaker, uploadLogo } from "./routes/caption-style.ts";
 import { joinUploads, orderUploads, putUpload } from "./routes/uploads.ts";
 
 export interface AppDeps {
@@ -70,6 +71,12 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
     if (parts[0] === "api" && parts[1] === "churches" && parts.length === 4 && parts[2] && UUID_RE.test(parts[2])) {
       if (parts[3] === "connections" && m === "GET") return getConnections(deps, parts[2]);
       if (parts[3] === "youtube" && m === "DELETE") return disconnectYouTube(deps, parts[2]);
+      if (parts[3] === "branding" && m === "GET") return getBranding(deps.db, parts[2]);
+      if (parts[3] === "branding" && m === "PUT") return saveBranding(deps.db, parts[2], req);
+    }
+    if (parts[0] === "api" && parts[1] === "churches" && parts.length === 5 && parts[2] && UUID_RE.test(parts[2]) && parts[3] === "branding" && parts[4] === "logo") {
+      if (m === "PUT") return uploadLogo(deps, parts[2], req);
+      if (m === "DELETE") return removeLogo(deps, parts[2]);
     }
     if (parts[0] === "api" && parts[1] === "ai-usage" && parts.length === 2 && m === "GET") return aiUsageRoute(deps.db, url);
 
@@ -104,6 +111,7 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 4 && parts[3] === "thumbnail" && m === "PUT") return uploadThumbnail(deps, id, req);
       if (parts.length === 4 && parts[3] === "thumbnail" && m === "DELETE") return removeThumbnail(deps, id);
       if (parts.length === 4 && parts[3] === "podcast" && m === "POST") return publishPodcast(deps.db, id, req);
+      if (parts.length === 4 && parts[3] === "speaker" && m === "PUT") return saveSpeaker(deps.db, id, req);
     }
 
     if (parts[0] === "api" && parts[1] === "clips" && parts[2] && UUID_RE.test(parts[2])) {
@@ -112,6 +120,9 @@ export function createApp(input: AppDeps): (req: Request) => Promise<Response> {
       if (parts.length === 4 && parts[3] === "window" && m === "PUT") return trimClip(deps.db, deps.storage, parts[2], req);
       if (parts.length === 4 && parts[3] === "post" && m === "PUT") return editClipPost(deps.db, parts[2], req);
       if (parts.length === 4 && parts[3] === "youtube" && m === "POST") return postClipYouTube(deps, parts[2], req);
+      if (parts.length === 4 && parts[3] === "look" && m === "PUT") return saveClipLook(deps.db, parts[2], req);
+      if (parts.length === 4 && parts[3] === "caption-preview" && m === "GET") return captionPreview(deps, parts[2]);
+      if (parts.length === 4 && parts[3] === "plain.mp4" && (m === "GET" || m === "HEAD")) return plainClip(deps, parts[2], req);
     }
 
     if (parts[0] === "api" && parts[1] === "youtube" && parts.length === 3 && m === "GET") {

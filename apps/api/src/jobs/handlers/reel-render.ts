@@ -5,9 +5,10 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { blankStripPng, CAPTION_STRIP, captionConcatList, captionFont, captionStates, renderCaptionPng } from "../../clips/captions.ts";
 import { cropWidth, type Framing, findFraming } from "../../clips/framing.ts";
-import { captionPropsFor, captionRenderer, captionStyle, parseRate, renderCaptionLayer, sentenceCaseLines, shortTitleFor } from "../../clips/remotion-captions.ts";
-import { drawsAnything, resolveCaptionLook } from "@studio/captions";
-import { wordsKey } from "./make-clips.ts";
+import { captionRenderer, parseRate, renderCaptionLayer } from "../../clips/remotion-captions.ts";
+import { lookInputs, overlayTitle } from "../../clips/caption-look.ts";
+import { dbUsageSink, metered } from "../../ai/metered.ts";
+import { captionLook, drawsAnything, titleShown } from "@studio/captions";
 import { probe, reelArgs, run } from "../../media/ffmpeg.ts";
 import { sermonKey } from "../../media/storage.ts";
 import { NonRetryableError } from "../errors.ts";
@@ -25,7 +26,7 @@ export interface ReelRenderPayload {
  * clip still exists at this caption revision; a clip removed or re-captioned mid-render discards its output.
  */
 export const reelRender: JobKindHandler = {
-  async run(job, { db, storage, step, signal }) {
+  async run(job, { db, storage, step, signal, ai, log }) {
     const payload = job.payload as unknown as ReelRenderPayload;
     if (!job.clipId) throw new NonRetryableError("reel_render job has no clipId");
     const [clip] = await db.select().from(clips).where(eq(clips.id, job.clipId));
@@ -67,29 +68,17 @@ export const reelRender: JobKindHandler = {
         }
       })();
       if (renderer === "remotion") {
-        // Remotion draws captions + title as a transparent layer; the same ffmpeg pass overlays it (SPEED.md).
-        const { style: chosen, ...extra } = await captionPropsFor({ id: clip.id, title: clip.title, churchId: sermon.churchId, sermonId: sermon.id });
-        let envStyle: ReturnType<typeof captionStyle>;
-        try {
-          envStyle = captionStyle();
-        } catch (err) {
-          throw new NonRetryableError((err as Error).message);
+        // Remotion draws the clip's look (style, title, logo, scripture) as a transparent layer; the same ffmpeg pass
+        // overlays it (SPEED.md). The church's branding is read now, so a re-render picks up a branding change.
+        const { style, props } = captionLook(await lookInputs(db, storage, clip, sermon, { logo: "data", shortTitle: null }));
+        // A long title on screen gets a shorter overlay title, drawn only if the title can't fit on 2 lines.
+        if (titleShown(style, props)) {
+          const backend = await ai().catch(() => null);
+          const model = backend ? metered(backend, dbUsageSink(db), { sermonId: sermon.id }) : null;
+          const short = await overlayTitle(db, clip, model, { signal, log });
+          if (short.note) log("overlay title", { note: short.note });
+          props.shortTitle = short.shortTitle ?? undefined;
         }
-        // No style chosen: the default look (On air captions only; title, lower third and scripture off).
-        const { style, overrides } = resolveCaptionLook(chosen ?? envStyle);
-        // Sentence case from the transcript the captions came from, when it is cached (else they stay in capitals).
-        const wk = wordsKey(sermon.churchId, sermon.id, clip.editRevision);
-        const transcript = (await storage.exists(wk)) ? ((await storage.file(wk).json()) as { words: { text: string; startSeconds: number }[] }).words : null;
-        const props = {
-          lines: transcript ? sentenceCaseLines(lines, transcript, clip.startSeconds) : lines,
-          title: clip.title,
-          // No AI short title yet (shortTitleFor returns null): the title policy shrinks instead, never "…".
-          shortTitle: (await shortTitleFor(clip.title)) ?? undefined,
-          // Speaker: the sermon's preacher for now (a church setting with a per-sermon override comes later).
-          speaker: sermon.preacher?.trim() || undefined,
-          ...extra,
-          ...overrides,
-        };
         // Nothing to draw (no captions, title, scripture or logo): no layer, the cut is overlaid with nothing.
         if (drawsAnything(style, props)) {
           await step("render", "running", "captions");
@@ -150,7 +139,7 @@ export const reelRender: JobKindHandler = {
     }
     if (clip.storageKey && clip.storageKey !== outKey) await storage.remove(clip.storageKey);
     await step("render", "done", `${out.durationSeconds.toFixed(1)} s, 1080x1920`);
-    return { key: outKey, durationSeconds: out.durationSeconds, ...framing, captions: clip.captions.length };
+    return { key: outKey, durationSeconds: out.durationSeconds, ...framing, captions: clip.captions.length, renderer: captionRenderer() };
   },
   async onFailed(job, { db }, message) {
     if (!job.clipId) return;

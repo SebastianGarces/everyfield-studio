@@ -201,6 +201,38 @@ export type OrderConfidence = z.infer<typeof OrderConfidence>;
 export const RECORDING_PARTS = { max: 40 } as const;
 
 /** What a language-model call was for. Every call is recorded in `ai_usage` under one of these. */
-export const AI_FEATURES = ["clip_judge", "publishing_copy", "youtube_copy", "sermon_start", "pause_review"] as const;
+export const AI_FEATURES = ["clip_judge", "publishing_copy", "youtube_copy", "sermon_start", "pause_review", "short_title"] as const;
 export const AiFeature = z.enum(AI_FEATURES);
 export type AiFeature = z.infer<typeof AiFeature>;
+
+/**
+ * The caption styles a clip can wear (caption styles and branding spec). The drawing and per-style facts live in
+ * `@studio/captions`; the ids live here so the database enum is built from them.
+ */
+export const CAPTION_STYLE_IDS = ["CaptionsOnly", "KaraokeBanner", "Bold", "Pop", "Clean", "OnAir", "Glow"] as const;
+export const CaptionStyleId = z.enum(CAPTION_STYLE_IDS);
+export type CaptionStyleId = z.infer<typeof CaptionStyleId>;
+
+/** The fonts Studio bundles for captions; a church may pick one (Branding). Unpicked: each style keeps its own. */
+export const BRAND_FONT_IDS = ["Montserrat", "Poppins", "Inter", "Anton", "Playfair"] as const;
+export const BrandFontId = z.enum(BRAND_FONT_IDS);
+export type BrandFontId = z.infer<typeof BrandFontId>;
+
+/** How a clip shows its scripture reference: not at all, a small pill lower left, or a card under the title. */
+export const SCRIPTURE_DISPLAYS = ["off", "tag", "card"] as const;
+export const ScriptureDisplay = z.enum(SCRIPTURE_DISPLAYS);
+export type ScriptureDisplay = z.infer<typeof ScriptureDisplay>;
+
+/** Church branding limits (Settings > Branding). */
+export const BRANDING_RULES = {
+  /** Brand colours: main, second (accents), third (saved for later pieces). */
+  maxColors: 3,
+  /** The uploaded logo: a PNG, at most this big. Studio stores a copy scaled to fit `logoMaxPx`. */
+  logoMaxBytes: 5 * 1024 * 1024,
+  logoMaxPx: 600,
+  /** Speaker name on the On air lower third. */
+  speakerMaxLength: 60,
+  /** Scripture reference and the verse text on the card. */
+  scriptureReferenceMaxLength: 40,
+  scriptureTextMaxLength: 200,
+} as const;

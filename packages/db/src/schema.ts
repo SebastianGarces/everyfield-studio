@@ -1,4 +1,4 @@
-import { AI_FEATURES, BUMPER_POSITIONS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SERMON_STATUSES, YOUTUBE_VISIBILITIES } from "@studio/shared";
+import { AI_FEATURES, BRAND_FONT_IDS, BUMPER_POSITIONS, CAPTION_STYLE_IDS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, SCRIPTURE_DISPLAYS, SERMON_STATUSES, YOUTUBE_VISIBILITIES } from "@studio/shared";
 import { sql } from "drizzle-orm";
 import type { CaptionLine, EditReport, JobStep, StartPick, TimelineRegion, YouTubeConnectProblem, YouTubeSuggestion } from "@studio/shared";
 import {
@@ -26,6 +26,9 @@ export const bumperPosition = pgEnum("bumper_position", BUMPER_POSITIONS);
 export const clipFraming = pgEnum("clip_framing", CLIP_FRAMINGS);
 export const aiFeature = pgEnum("ai_feature", AI_FEATURES);
 export const youtubeVisibility = pgEnum("youtube_visibility", YOUTUBE_VISIBILITIES);
+export const captionStyle = pgEnum("caption_style", CAPTION_STYLE_IDS);
+export const brandFont = pgEnum("brand_font", BRAND_FONT_IDS);
+export const scriptureDisplay = pgEnum("scripture_display", SCRIPTURE_DISPLAYS);
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () =>
@@ -86,6 +89,23 @@ export const churchSettings = pgTable("church_settings", {
   podcastSubcategory: text("podcast_subcategory").default("Christianity"),
   /** itunes:owner email: Spotify and Apple send the show-ownership code here. */
   podcastOwnerEmail: text("podcast_owner_email"),
+  /**
+   * The church's caption style: every new clip starts with it (copied onto the clip at Make clips, so changing it
+   * later never changes a clip already made). Null: none picked yet, which is Captions only.
+   */
+  captionStyle: captionStyle("caption_style"),
+  /** The top title with the church's style: null keeps the style's own default (on for Karaoke, On air, Clean, Glow). */
+  captionShowTitle: boolean("caption_show_title"),
+  /** Brand colours, 1 to 3 hex values: main (banners, boxes, spoken word), second (accents), third (saved for later). */
+  brandColors: text("brand_colors").array().notNull().default(sql`'{}'::text[]`),
+  /** The church's logo: a PNG in media storage, scaled down on upload. Drawn top-left on clips while `brandLogoOn`. */
+  brandLogoKey: text("brand_logo_key"),
+  /** Off until a logo is uploaded; the pastor can then turn it off and on. */
+  brandLogoOn: boolean("brand_logo_on").notNull().default(false),
+  /** A font from the bundled list for every style; null keeps each style's own font. */
+  brandFont: brandFont("brand_font"),
+  /** Who is speaking, on the On air lower third. A sermon's `preacher` overrides it; both empty hides the name line. */
+  speakerName: text("speaker_name"),
   updatedAt: updatedAt(),
 });
 
@@ -98,6 +118,7 @@ export const sermons = pgTable(
       .notNull()
       .references(() => churches.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
+    /** Who preached. Also the speaker name on clips (the On air lower third), over the church's `speakerName`. */
     preacher: text("preacher"),
     preachedOn: date("preached_on", { mode: "string" }),
     status: sermonStatus("status").notNull().default("uploaded"),
@@ -207,6 +228,24 @@ export const clips = pgTable(
     /** Left edge of the steady 9:16 crop in master pixels, when `framing` is `crop`. */
     cropX: integer("crop_x"),
     lastError: text("last_error"),
+    /**
+     * The clip's caption style. Make clips copies the church's style here, so a later church default never changes it;
+     * "Use for this clip only" sets just this clip. Null on clips made before styles: they follow the church's style.
+     */
+    captionStyle: captionStyle("caption_style"),
+    /** Top title on or off; null keeps the style's default. */
+    showTitle: boolean("show_title"),
+    /** The scripture extra: off, a corner tag or a card. The reference is AI-suggested at Make clips; the pastor edits it. */
+    scriptureDisplay: scriptureDisplay("scripture_display").notNull().default("off"),
+    scriptureReference: text("scripture_reference"),
+    /** The verse as the preacher reads it in the clip, shown on the card (never written by the AI from memory). */
+    scriptureText: text("scripture_text"),
+    /**
+     * A shorter overlay title, drawn only when the title can't fit on 2 lines (the full title stays in the post text),
+     * and the title it shortens: a title edited since makes it stale, and the next render asks for a new one.
+     */
+    shortTitle: text("short_title"),
+    shortTitleFor: text("short_title_for"),
     /** The clip on YouTube, once posted. */
     youtubeVideoId: text("youtube_video_id"),
     youtubeTitle: text("youtube_title"),

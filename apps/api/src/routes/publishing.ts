@@ -23,6 +23,7 @@ import {
 } from "@studio/shared";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { displayText } from "../clips/captions.ts";
+import { clipShowsTitle, toClipLook } from "../clips/caption-look.ts";
 import { replaceable } from "../clips/redo.ts";
 import type { TranscriberSource } from "../edit/transcriber.ts";
 import { error, json, readJson } from "../http.ts";
@@ -78,6 +79,7 @@ export function toClipSummary(c: Clip, youtubeJob: JobSummary | null = null): Cl
     youtubeUploading: c.youtubeUploadUri != null,
     handEdited: c.handEditedAt != null,
     round: c.round,
+    look: toClipLook(c),
   };
 }
 
@@ -435,19 +437,30 @@ export async function waveformRoute(db: Db, storage: MediaStorage, sermonId: str
 }
 
 /**
- * `PUT /api/clips/:id/post`: save the clip's title and social caption as the pastor edited them. Text only:
- * nothing re-renders and nothing is posted anywhere.
+ * `PUT /api/clips/:id/post`: save the clip's title and social caption as the pastor edited them. Nothing is posted
+ * anywhere. A new title re-renders the clip when its style shows the title on screen (a clip of the current edit).
  */
 export async function editClipPost(db: Db, clipId: string, req: Request): Promise<Response> {
   const input = await readJson(req, EditClipPostInput);
   if (!input.ok) return input.response;
   const post = { title: input.data.title, socialCaption: input.data.socialCaption || null };
-  const [c] = await db
-    .update(clips)
-    .set({ ...post, handEditedAt: sql`CASE WHEN ${clips.title} IS DISTINCT FROM ${post.title} OR ${clips.socialCaption} IS DISTINCT FROM ${post.socialCaption} THEN now() ELSE ${clips.handEditedAt} END` })
-    .where(eq(clips.id, clipId))
-    .returning();
-  return c ? json(toClipSummary(c)) : error(404, "clip not found");
+  return db.transaction(async (tx) => {
+    const [before] = await tx.select().from(clips).where(eq(clips.id, clipId)).for("update");
+    if (!before) return error(404, "clip not found");
+    const [s] = await tx.select({ editRevision: sermons.editRevision, churchId: sermons.churchId }).from(sermons).where(eq(sermons.id, before.sermonId));
+    const rerender = before.title !== post.title && s?.editRevision === before.editRevision && (await clipShowsTitle(tx, { ...before, title: post.title }, s.churchId));
+    const [c] = await tx
+      .update(clips)
+      .set({
+        ...post,
+        handEditedAt: sql`CASE WHEN ${clips.title} IS DISTINCT FROM ${post.title} OR ${clips.socialCaption} IS DISTINCT FROM ${post.socialCaption} THEN now() ELSE ${clips.handEditedAt} END`,
+        ...(rerender ? { captionRevision: before.captionRevision + 1, status: "pending" as const, lastError: null } : {}),
+      })
+      .where(eq(clips.id, clipId))
+      .returning();
+    if (rerender) await enqueueReel(tx, c!);
+    return json(toClipSummary(c!), { status: rerender ? 202 : 200 });
+  });
 }
 
 // ── YouTube ──

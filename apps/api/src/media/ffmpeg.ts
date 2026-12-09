@@ -294,13 +294,48 @@ export function podcastAudioArgs(input: string, output: string): string[] {
  * left, scaled to 1080x1920, captions overlaid from an ffconcat list of PNG strips, short fades, and audio
  * levelled for phones (-14 LUFS, as the proven PoC did).
  */
+type ReelFrame = { framing: "crop"; x: number; width: number; height: number } | { framing: "fit" };
+
+/** The 9:16 picture of a reel at width x height: the steady crop, or the whole frame over a blurred fill. */
+function reelFrame(f: ReelFrame, width: number, height: number): string {
+  return f.framing === "crop"
+    ? `[0:v:0]crop=${f.width}:${f.height}:${f.x}:0,scale=${width}:${height}:flags=lanczos,setsar=1`
+    : `[0:v:0]split[bgsrc][fgsrc];` +
+        `[bgsrc]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=30,eq=brightness=-0.12[bg];` +
+        `[fgsrc]scale=${width}:-2:flags=lanczos[fg];[bg][fg]overlay=0:(H-h)/2,setsar=1`;
+}
+
+/** The plain preview's size: half the reel, enough for the style picker's tiles and quick to make. */
+export const PLAIN_PREVIEW = { width: 540, height: 960 } as const;
+
+/**
+ * A clip as the style picker plays it under each style: the same window and framing as its reel, with no captions,
+ * fades or loudness pass, at half size and a quick encode. Styles are drawn over it live in the browser.
+ */
+export function plainPreviewArgs(opts: { input: string; output: string; startSeconds: number; endSeconds: number; frame: ReelFrame }): string[] {
+  const d = (opts.endSeconds - opts.startSeconds).toFixed(3);
+  return [
+    "-y",
+    "-ss", opts.startSeconds.toFixed(3),
+    "-t", d,
+    "-i", opts.input,
+    "-filter_complex", `${reelFrame(opts.frame, PLAIN_PREVIEW.width, PLAIN_PREVIEW.height)},format=yuv420p[v]`,
+    "-map", "[v]", "-map", "0:a:0?",
+    "-t", d,
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "96k",
+    "-movflags", "+faststart",
+    opts.output,
+  ];
+}
+
 export function reelArgs(opts: {
   input: string;
   output: string;
   startSeconds: number;
   endSeconds: number;
   /** A steady 9:16 crop, or the whole frame centred over a blurred fill (`fit`). */
-  frame: { framing: "crop"; x: number; width: number; height: number } | { framing: "fit" };
+  frame: ReelFrame;
   /**
    * Captions: an ffconcat list of PNG strips placed at `top` (resvg renderer), or a full-frame transparent layer
    * given as ffmpeg input args (Remotion renderer, `remotion-captions.ts`), or null for none.
@@ -310,13 +345,7 @@ export function reelArgs(opts: {
   const { width, height } = REEL_ASPECT;
   const d = opts.endSeconds - opts.startSeconds;
   const fadeOut = Math.max(0, d - 0.3).toFixed(3);
-  const f = opts.frame;
-  const base =
-    f.framing === "crop"
-      ? `[0:v:0]crop=${f.width}:${f.height}:${f.x}:0,scale=${width}:${height}:flags=lanczos,setsar=1`
-      : `[0:v:0]split[bgsrc][fgsrc];` +
-        `[bgsrc]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=30,eq=brightness=-0.12[bg];` +
-        `[fgsrc]scale=${width}:-2:flags=lanczos[fg];[bg][fg]overlay=0:(H-h)/2,setsar=1`;
+  const base = reelFrame(opts.frame, width, height);
   const fades = `fade=t=in:d=0.2,fade=t=out:st=${fadeOut}:d=0.3,format=yuv420p`;
   const capTop = opts.captions && "list" in opts.captions ? opts.captions.top : 0;
   const capInput = !opts.captions ? [] : "list" in opts.captions ? ["-f", "concat", "-safe", "0", "-i", opts.captions.list] : opts.captions.layerInput;
