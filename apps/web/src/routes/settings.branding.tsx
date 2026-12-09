@@ -25,7 +25,7 @@ function BrandingPage() {
   const loaded = Route.useLoaderData();
   const { data } = useQuery({ ...brandingQuery(loaded.branding?.churchId ?? ""), initialData: loaded.branding ?? undefined, enabled: Boolean(loaded.branding) });
   return (
-    <div className="mx-auto max-w-5xl px-4 py-6 pb-28 sm:px-8 sm:py-8">
+    <div className="mx-auto max-w-5xl px-4 pt-6 pb-28 sm:px-8 sm:pt-8">
       <header>
         <p className="text-xs font-medium tracking-[0.14em] text-faint uppercase">Settings</p>
         <h1 className="mt-1.5 text-3xl font-semibold tracking-tight">Branding</h1>
@@ -133,7 +133,7 @@ function BrandingForm({ saved }: { saved: ChurchBranding }) {
               <li key={i} className="flex items-center gap-2">
                 <input type="color" value={/^#[0-9a-f]{6}$/i.test(c) ? c : "#000000"} onChange={(e) => setColors(colors.with(i, e.target.value))} aria-label={`Color ${i + 1}`} className="size-9 shrink-0 cursor-pointer rounded-lg border-0 bg-transparent p-0" />
                 <label className="min-w-0 flex-1">
-                  <span className="block truncate text-xs text-faint" title={COLOR_ROLES[i]}>
+                  <span className="block text-xs text-faint text-pretty">
                     {COLOR_ROLES[i]}
                   </span>
                   <input className="field-input mt-1 w-full font-mono text-sm" value={c} maxLength={7} onChange={(e) => setColors(colors.with(i, e.target.value.trim()))} aria-invalid={!/^#[0-9a-f]{6}$/i.test(c) || undefined} data-testid={`brand-color-${i}`} />
@@ -215,9 +215,9 @@ function BrandPreview({ clipId, brand, churchSpeaker, churchStyle }: { clipId: s
   if (!preview.data) return <div className="shimmer aspect-[9/16] w-40 rounded-xl bg-surface" />;
   const p: CaptionPreview = preview.data;
   return (
-    <ul className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-3 sm:overflow-visible sm:px-0 xl:grid-cols-4" data-testid="brand-preview">
+    <ul className="-mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-3 sm:overflow-visible sm:px-0 xl:grid-cols-4" data-testid="brand-preview">
       {CAPTION_STYLE_IDS.map((id) => (
-        <li key={id} className="w-[46vw] max-w-56 shrink-0 snap-center sm:w-auto sm:max-w-none">
+        <li key={id} className="w-[38vw] max-w-44 shrink-0 snap-start sm:w-auto sm:max-w-none">
           <span className="relative block aspect-[9/16] overflow-hidden rounded-xl bg-black ring-1 ring-line">
             <LazyStylePlayer preview={p} look={{ style: id, showTitle: null, scripture: { display: "off", reference: null, text: null }, brand, churchSpeaker }} playing label={`${CAPTION_STYLES[id].label} with your branding`} />
           </span>

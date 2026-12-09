@@ -198,7 +198,7 @@ function StyleStrip({
 }) {
   return (
     <ul
-      className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-4 sm:overflow-visible sm:px-0 xl:grid-cols-7"
+      className="-mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-[repeat(auto-fill,minmax(5.75rem,1fr))] sm:overflow-visible sm:px-0"
       aria-label="Caption styles"
       data-testid="style-tiles"
     >
@@ -229,7 +229,7 @@ function StyleTile({
   const ref = useRef<HTMLLIElement>(null);
   const visible = useVisible(ref);
   return (
-    <li ref={ref} className="w-[58vw] max-w-64 shrink-0 snap-center sm:w-auto sm:max-w-none" data-testid="style-tile" data-style={id}>
+    <li ref={ref} className="w-[38vw] max-w-44 shrink-0 snap-start sm:w-auto sm:max-w-none" data-testid="style-tile" data-style={id}>
       <button type="button" onClick={onPick} aria-pressed={selected} className="group block w-full text-left">
         <span
           className={`relative block aspect-[9/16] overflow-hidden rounded-xl bg-black transition-shadow duration-150 ${selected ? "ring-2 ring-brand" : "ring-1 ring-line group-hover:ring-line-strong"}`}
