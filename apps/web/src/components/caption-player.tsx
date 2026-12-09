@@ -42,9 +42,9 @@ export function previewProps(p: CaptionPreview, look: PreviewLook): { style: Cap
   return { style, props: { ...props, fps: p.fps, durationSeconds: p.durationSeconds } };
 }
 
-const Composition: React.FC<{ src: string; style: CaptionStyleId; layer: CaptionLayerProps; muted: boolean }> = ({ src, style, layer, muted }) => (
+const Composition: React.FC<{ src: string; style: CaptionStyleId; layer: CaptionLayerProps }> = ({ src, style, layer }) => (
   <AbsoluteFill style={{ background: "#000" }}>
-    <Html5Video src={src} muted={muted} style={{ width: "100%", height: "100%", objectFit: "cover" }} pauseWhenBuffering={false} />
+    <Html5Video src={src} style={{ width: "100%", height: "100%", objectFit: "cover" }} pauseWhenBuffering={false} />
     <CaptionLayer id={style} props={layer} />
   </AbsoluteFill>
 );
@@ -54,15 +54,14 @@ export default function StylePlayer({
   look,
   playing,
   controls = false,
-  muted = true,
   label,
 }: {
   preview: CaptionPreview;
   look: PreviewLook;
   /** Play (looping) or hold a still frame. Off-screen tiles hold still. */
   playing: boolean;
+  /** Controls (play, scrub, sound). The sound starts muted: browsers block autoplay with sound. */
   controls?: boolean;
-  muted?: boolean;
   label: string;
 }) {
   const ref = useRef<PlayerRef>(null);
@@ -85,7 +84,8 @@ export default function StylePlayer({
     <Player
       ref={ref}
       component={Composition}
-      inputProps={{ src: preview.plainUrl, style, layer: props, muted }}
+      inputProps={{ src: preview.plainUrl, style, layer: props }}
+      initiallyMuted
       compositionWidth={1080}
       compositionHeight={1920}
       durationInFrames={durationInFrames}

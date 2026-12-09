@@ -78,7 +78,7 @@ function Picker({ clip, sermon, preview, onSaved }: { clip: ClipSummary; sermon:
     <div className="grid gap-6 lg:grid-cols-[auto_minmax(0,1fr)]" data-testid="style-picker">
       {/* The chosen style, large, with sound and controls (desktop). On a phone the strip below is the preview. */}
       <div className="relative mx-auto hidden aspect-[9/16] h-[min(68vh,640px)] overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-line lg:block">
-        <LazyStylePlayer preview={preview} look={look} playing controls muted={false} label={`${CAPTION_STYLES[style].label} on this clip`} />
+        <LazyStylePlayer preview={preview} look={look} playing controls label={`${CAPTION_STYLES[style].label} on this clip`} />
       </div>
 
       <div className="min-w-0 space-y-5">
