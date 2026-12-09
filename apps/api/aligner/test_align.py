@@ -5,7 +5,8 @@ Run: python3 -m unittest discover -s apps/api/aligner -p 'test_*.py'
 (`bun test` runs it too, through src/clips/align-py.test.ts, when a Python with numpy is found.)
 
 Each frame is 20 ms. A "heard" token gets log-probability log(0.9); every other token shares the rest. A frame
-heard as "-" is blank. The words are invented; nothing here comes from a real recording.
+heard as "-" is blank. A lowercase letter is heard faintly: 0.5, against 0.5 for blank. The words are invented;
+nothing here comes from a real recording.
 """
 
 import importlib.util
@@ -33,7 +34,11 @@ def frames(heard: str) -> np.ndarray:
     """Log-probabilities for a frame string: a letter, "|" (separator) or "-" (blank) per frame."""
     lp = np.full((len(heard), V), np.log(0.1 / (V - 1)), dtype=np.float32)
     for t, c in enumerate(heard):
-        lp[t, BLANK if c == "-" else SEP if c == "|" else VOCAB[c]] = np.log(0.9)
+        if c.islower():
+            lp[t] = np.log(1e-3 / (V - 2))
+            lp[t, BLANK] = lp[t, VOCAB[c.upper()]] = np.log(0.5 - 5e-4)
+        else:
+            lp[t, BLANK if c == "-" else SEP if c == "|" else VOCAB[c]] = np.log(0.9)
     return lp
 
 
@@ -70,6 +75,22 @@ class AlignTest(unittest.TestCase):
         # Heard: "this, things go"; listed: "things go". The word is not laid on the similar "this" before it.
         heard = "--T-H-I-S--|---" + "T-H-I-N-G-S-|-" + "G-O--"
         self.assertEqual(starts(frames(heard), ["things", "go"]), [heard.index("T", 14), heard.index("G", 26)])
+
+    def test_a_restart_after_a_filler_keeps_the_word_on_its_first_saying(self):
+        # Heard: "bok zipo (faint) zip, uo, [pause] zip road"; listed: "bok zipo zip road". "Zip" shows when it is
+        # first heard, not on the restart after the filler, and "zipo" stays on its own faint saying: it is not
+        # stretched over the first "zip" and the filler's O. The pause is a word boundary held for several frames.
+        heard = "--B-O-K-|--" + "z-i-p-o-|--" + "Z-I-P-|--" + "U-O-||||--" + "Z-I-P-|--" + "R-O-A-D--"
+        self.assertEqual(
+            starts(frames(heard), ["bok", "zipo", "zip", "road"]),
+            [heard.index("B"), heard.index("z"), heard.index("Z"), heard.index("R")],
+        )
+
+    def test_a_restart_is_not_laid_on_an_earlier_merely_similar_word(self):
+        # Heard: "so this, um, things go"; listed: "so things go". "Things" stays on "things": it is not put on "this"
+        # with the real one counted as its restart.
+        heard = "--S-O-|--" + "T-H-I-S-|--" + "U-M-|---" + "T-H-I-N-G-S-|-" + "G-O--"
+        self.assertEqual(starts(frames(heard), ["so", "things", "go"]), [heard.index("S"), heard.index("T", 20), heard.index("G-O")])
 
     def test_plain_speech_is_placed_letter_on_letter(self):
         heard = "---G-O-|--N-O-W--"

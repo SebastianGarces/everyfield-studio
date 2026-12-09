@@ -21,12 +21,16 @@ at its first letter, instead of trusting whisper's guess of when it was said.
 can begin before its first listed word. The alignment path may take, between two words:
 - the word just said, said again: a stutter, so the word stays on its first saying when the sayings are about
   equally clear;
-- then unlisted speech, at a cost, so words the model hears are not skipped.
+- unlisted speech, at a cost per letter, so words the model hears are not skipped. A word boundary inside or after
+  it costs nothing extra: it is a pause, not speech;
+- after unlisted speech, the word just said, again: a restart after a filler ("the, um, the road"), so the word
+  stays on its first saying there too.
 
 Without that, the nearest listed word was stretched over the extra speech, up to about 0.6 s off.
 
 - **Limits:**
-  - Only a one-word repeat of the word just said is modelled. A multi-word restart is unlisted speech.
+  - Only a one-word repeat of the word just said is modelled, right away or after unlisted speech. A multi-word
+    restart is unlisted speech.
   - The two costs (`UNLISTED_SPEECH_PENALTY`, `REPEAT_PENALTY`) were chosen from a 3-point sweep on the clips of
     one sermon. They are not validated on other sermons.
 - **Tests:** `python3 -m unittest discover -s apps/api/aligner -p 'test_*.py'` checks the search on made-up
