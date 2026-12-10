@@ -312,3 +312,69 @@ describe("drawing only the frames that change", () => {
     600_000,
   );
 });
+
+/**
+ * Pixels that an outline changed well inside a letter: at least 3 px inside a flat patch of letter fill on the
+ * outline-free twin (`noOutlines`), where the outlined frame differs. An outline only belongs outside the letters, so
+ * any such pixel is a line drawn inside one (where a font's overlapping pieces cross). Also returns how many pixels were
+ * checked, so a frame with no letters can't pass.
+ */
+function linesInsideLetters(outlined: Uint8Array, plain: Uint8Array): { checked: number; inside: number } {
+  const R = 3;
+  const d = (a: Uint8Array, i: number, b: Uint8Array, j: number) =>
+    Math.abs(a[i * 4]! - b[j * 4]!) + Math.abs(a[i * 4 + 1]! - b[j * 4 + 1]!) + Math.abs(a[i * 4 + 2]! - b[j * 4 + 2]!) + Math.abs(a[i * 4 + 3]! - b[j * 4 + 3]!);
+  let checked = 0;
+  let inside = 0;
+  for (let y = R; y < 1920 - R; y++)
+    for (let x = R; x < 1080 - R; x++) {
+      const i = y * 1080 + x;
+      // Letter fill: drawn and not a dark shadow (Bold's hard drop shadow is flat too, and an outline may cover it).
+      if (plain[i * 4 + 3]! < 100 || plain[i * 4]! + plain[i * 4 + 1]! + plain[i * 4 + 2]! < 90) continue;
+      let flat = true;
+      for (let dy = -R; dy <= R && flat; dy++) for (let dx = -R; dx <= R; dx++) if (d(plain, i, plain, i + dy * 1080 + dx) > 12) { flat = false; break; }
+      if (!flat) continue;
+      checked++;
+      if (d(outlined, i, plain, i) > 30) inside++;
+    }
+  return { checked, inside };
+}
+
+describe("outlines, measured on rendered frames", () => {
+  test(
+    "AC:glyph-outline every style draws its outline outside the letters only: no lines inside them, with the fonts whose letters overlap (Chrome render)",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "studio-outline-"));
+      try {
+        const { renderStill, selectComposition } = await import("@remotion/renderer");
+        const serveUrl = await captionBundle({});
+        // Montserrat, Inter and Playfair are variable fonts: their letters are built from overlapping pieces (Karaoke's
+        // 2 px stroke over the fill drew ~550 px of lines inside "We have been" in Montserrat). Frame 21 (0.7 s): words
+        // spoken, one being spoken, and the rest still to come (Karaoke dims those to 62%), each drawn differently.
+        for (const font of [undefined, "Montserrat", "Inter", "Playfair"] as const) {
+          for (const id of CAPTION_STYLE_IDS) {
+            const props: CaptionLayerProps = {
+              fps: 30,
+              durationSeconds: 4,
+              noScrims: true,
+              brand: { colors: ["#3b6cf6"], font },
+              lines: [{ text: "We have been trying to play God", startSeconds: 0, endSeconds: 4, words: [0, 0.2, 0.4, 0.6, 2.0, 2.2, 2.4] }],
+            };
+            const frames: Uint8Array[] = [];
+            for (const noOutlines of [false, true]) {
+              const inputProps = { ...props, noOutlines } as unknown as Record<string, unknown>;
+              const composition = await selectComposition({ serveUrl, id, inputProps });
+              const out = join(dir, `${id}-${font}-${noOutlines}.png`);
+              await renderStill({ serveUrl, composition, inputProps, frame: 21, output: out, imageFormat: "png" });
+              frames.push(await rgba(out));
+            }
+            const r = linesInsideLetters(frames[0]!, frames[1]!);
+            expect({ id, font, letters: r.checked > 0, inside: r.inside }).toEqual({ id, font, letters: true, inside: 0 });
+          }
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    600_000,
+  );
+});

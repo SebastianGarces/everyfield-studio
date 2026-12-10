@@ -1,5 +1,5 @@
 import type React from "react";
-import { CaptionRows, useCaptionLayout, useCaptions, useStyle } from "../common.tsx";
+import { CaptionRows, OutlinedText, useCaptionLayout, useCaptions, useStyle } from "../common.tsx";
 import { fontCss, FONTS } from "../fonts.ts";
 
 /** Karaoke captions (both Karaoke styles): the phrase; the spoken word on a box; spoken words white, upcoming dimmed. */
@@ -26,14 +26,20 @@ export const KaraokeCaptions: React.FC = () => {
               lineHeight: 1.15,
               padding: "2px 14px",
               borderRadius: 14,
-              color: on ? colors.spokenBox.text : past ? "white" : "rgba(255,255,255,0.62)",
+              color: on ? colors.spokenBox.text : undefined,
               background: on ? colors.spokenBox.background : "transparent",
               transform: on ? "scale(1.04)" : undefined,
-              textShadow: on ? "none" : "0 3px 10px rgba(0,0,0,0.85)",
-              WebkitTextStroke: on ? undefined : "2px rgba(0,0,0,0.35)",
             }}
           >
-            {lay.words[k]}
+            {on ? (
+              lay.words[k]
+            ) : (
+              // Spoken words white, upcoming ones at 62%. A 5 px stroke behind the letters shows the same band as the
+              // 2 px stroke over them did (measured in Chrome on a straight stem: 1.68 px against 1.66 px).
+              <OutlinedText color="white" opacity={past ? 1 : 0.62} outline={{ width: 2.5, rgb: "0,0,0", alpha: 0.35 }} shadow="0 3px 10px rgba(0,0,0,0.85)">
+                {lay.words[k]!}
+              </OutlinedText>
+            )}
           </span>
         );
       }}

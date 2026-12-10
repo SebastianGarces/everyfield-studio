@@ -3,7 +3,7 @@ import type React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { boxWidth } from "../../layout.ts";
 import { popWordFrames, SPRINGS } from "../../motion.ts";
-import { LowerLeft, Scrims, settledSpring, TopBlock, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
+import { LowerLeft, OutlinedText, Scrims, settledSpring, TopBlock, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
 import { fontCss, FONTS } from "../fonts.ts";
 
 /** Title (off by default): a pill in the main colour (white by default) that springs in. */
@@ -49,8 +49,10 @@ export const Pop: React.FC = () => {
       <LowerLeft tagFont={FONTS.Poppins} />
       {word && (
         <div style={{ position: "absolute", left: r.left, top: r.top, width: boxWidth(r), height: r.bottom - r.top, display: "flex", alignItems: "center", justifyContent: "center" }}>
-          <div style={{ ...css, fontSize, lineHeight: 1.1, color: "white", transform: `scale(${0.7 + 0.3 * s}) rotate(${(1 - s) * -4}deg)`, textShadow: `0 6px 0 ${colors.spokenBox.background}, 0 10px 30px rgba(0,0,0,0.6)`, WebkitTextStroke: "3px rgba(0,0,0,0.5)", paintOrder: "stroke fill", whiteSpace: "nowrap" }}>
-            {word}
+          <div style={{ ...css, fontSize, lineHeight: 1.1, transform: `scale(${0.7 + 0.3 * s}) rotate(${(1 - s) * -4}deg)`, whiteSpace: "nowrap" }}>
+            <OutlinedText color="white" outline={{ width: 1.5, rgb: "0,0,0", alpha: 0.5 }} shadow={`0 6px 0 ${colors.spokenBox.background}, 0 10px 30px rgba(0,0,0,0.6)`}>
+              {word}
+            </OutlinedText>
           </div>
         </div>
       )}

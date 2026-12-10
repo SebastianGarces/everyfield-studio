@@ -21,7 +21,13 @@ export const CaptionLayer: React.FC<{ id: CaptionStyleId; props: CaptionLayerPro
   const ready = useFontsReady();
   const frame = useCurrentFrame();
   const C = STYLE_COMPONENTS[id];
-  const content = <StyleProvider id={id} props={props}>{ready && <C />}</StyleProvider>;
+  const content = (
+    <StyleProvider id={id} props={props}>
+      {/* Any stroke at all, so the check also catches one drawn outside OutlinedText. */}
+      {props.noOutlines && <style>{"* { -webkit-text-stroke-color: transparent !important; }"}</style>}
+      {ready && <C />}
+    </StyleProvider>
+  );
   // Compressed render: this composition frame draws clip frame frameMap[frame].
   return props.frameMap ? <Freeze frame={props.frameMap[frame] ?? 0}>{content}</Freeze> : content;
 };
