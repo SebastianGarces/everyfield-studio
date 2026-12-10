@@ -1,6 +1,6 @@
 import type React from "react";
 import { AbsoluteFill, useCurrentFrame } from "remotion";
-import { CaptionRows, fadeIn, LowerLeft, Scrims, TopBlock, useCaptionLayout, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
+import { CaptionRows, fadeIn, LowerLeft, OutlinedText, Scrims, TopBlock, useCaptionLayout, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
 import { fontCss, FONTS } from "../fonts.ts";
 
 const glow = (c: string, k = 1) => `0 0 ${8 * k}px ${c}, 0 0 ${20 * k}px ${c}, 0 0 ${42 * k}px ${c}`;
@@ -51,14 +51,17 @@ export const Glow: React.FC = () => {
                   ...fontCss(lay.font, 700),
                   fontSize: lay.fontSize,
                   lineHeight: 1.2,
-                  color: on ? colors.spokenText : "rgba(236,232,255,0.9)",
                   transform: on ? "scale(1.12)" : "none",
-                  WebkitTextStroke: "3px rgba(10,6,24,0.7)",
-                  paintOrder: "stroke fill",
-                  textShadow: on ? `0 0 4px rgba(0,0,0,0.9), 0 3px 10px rgba(0,0,0,0.8), ${glow(alpha(colors.spokenText, 70), 0.8)}` : `0 3px 10px rgba(0,0,0,0.8), ${glow("rgba(140,110,255,0.35)", 0.5)}`,
                 }}
               >
-                {lay.words[k]}
+                <OutlinedText
+                  color={on ? colors.spokenText : "rgb(236,232,255)"}
+                  opacity={on ? 1 : 0.9}
+                  outline={{ width: 1.5, rgb: "10,6,24", alpha: 0.7 }}
+                  shadow={on ? `0 0 4px rgba(0,0,0,0.9), 0 3px 10px rgba(0,0,0,0.8), ${glow(alpha(colors.spokenText, 70), 0.8)}` : `0 3px 10px rgba(0,0,0,0.8), ${glow("rgba(140,110,255,0.35)", 0.5)}`}
+                >
+                  {lay.words[k]!}
+                </OutlinedText>
               </span>
             );
           }}

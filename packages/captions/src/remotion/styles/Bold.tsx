@@ -1,6 +1,6 @@
 import type React from "react";
 import { AbsoluteFill, interpolate, useCurrentFrame } from "remotion";
-import { CaptionRows, fadeIn, LowerLeft, Scrims, TopBlock, useCaptionLayout, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
+import { CaptionRows, fadeIn, LowerLeft, OutlinedText, Scrims, TopBlock, useCaptionLayout, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
 import { fontCss, FONTS } from "../fonts.ts";
 
 /** Title (off by default): chunky all-caps hook on a tilted block in the main colour. */
@@ -53,13 +53,11 @@ export const Bold: React.FC = () => {
                 lineHeight: 1.08,
                 // Not yet spoken: laid out but not drawn, so the line keeps its place as it grows (as today).
                 visibility: shown.has(i) ? "visible" : "hidden",
-                color: i === st.active ? colors.spokenText : "white",
-                WebkitTextStroke: `${Math.round(lay.fontSize * 0.12)}px #000`,
-                paintOrder: "stroke fill",
-                textShadow: "0 8px 0 rgba(0,0,0,0.55)",
               }}
             >
-              {lay.words[k]}
+              <OutlinedText color={i === st.active ? colors.spokenText : "white"} outline={{ width: Math.round(lay.fontSize * 0.12) / 2, rgb: "0,0,0", alpha: 1 }} shadow="0 8px 0 rgba(0,0,0,0.55)">
+                {lay.words[k]!}
+              </OutlinedText>
             </span>
           )}
         />

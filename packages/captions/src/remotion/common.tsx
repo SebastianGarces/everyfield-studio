@@ -365,3 +365,44 @@ export const CaptionRows: React.FC<{ line: TimedLine; rows: number[][]; rowGap: 
 };
 
 export const fadeIn = (frame: number, frames: number) => interpolate(frame, [0, frames], [0, 1], { extrapolateRight: "clamp" });
+
+/** An outline colour: `rgb` as "r,g,b" (0..255) and its alpha. */
+export interface OutlineInk {
+  rgb: string;
+  alpha: number;
+}
+
+/**
+ * Text with an outline around the outside of the letters only: the one way caption text gets an outline
+ * (remotion-captions.test.ts checks every style for lines inside letters).
+ *
+ * Fonts build letters from overlapping pieces (variable fonts, Montserrat, Inter and Playfair here, always do: the bowl of an
+ * "a" crosses its stem). A stroke follows every piece, so a stroke painted over the fill draws thin lines inside the
+ * letters where the pieces cross. Here the stroke is painted behind an opaque fill (`paint-order: stroke fill`), which
+ * covers its inner half and every crossing; `width` is the part left showing outside the letter (the stroke is twice
+ * that). A see-through fill would show the lines again, so `opacity` fades the letters and their outline together as
+ * one picture (the outline's alpha is raised to match, so it reads exactly as `outline.alpha`), and the shadow is
+ * drawn on its own layer underneath at full strength, as it was under see-through text.
+ */
+export const OutlinedText: React.FC<{
+  children: string;
+  /** An opaque CSS colour; see-through comes from `opacity`. */
+  color: string;
+  opacity?: number;
+  outline: OutlineInk & { width: number };
+  shadow?: string;
+}> = ({ children, color, opacity = 1, outline, shadow }) => {
+  const stroke = (a: number) => `${outline.width * 2}px rgba(${outline.rgb},${Math.min(1, a)})`;
+  if (opacity >= 1) return <span style={{ color, WebkitTextStroke: stroke(outline.alpha), paintOrder: "stroke fill", textShadow: shadow }}>{children}</span>;
+  return (
+    <span style={{ display: "inline-grid" }}>
+      {shadow && (
+        // Transparent text still casts its shadow (with no stroke: WebKit drops the shadow of a transparent stroke).
+        <span aria-hidden style={{ gridArea: "1 / 1", color: "transparent", textShadow: shadow }}>
+          {children}
+        </span>
+      )}
+      <span style={{ gridArea: "1 / 1", color, opacity, WebkitTextStroke: stroke(outline.alpha / opacity), paintOrder: "stroke fill" }}>{children}</span>
+    </span>
+  );
+};

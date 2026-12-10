@@ -1,6 +1,6 @@
 import type React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
-import { CaptionRows, fadeIn, inOut, LowerLeft, Scrims, TopBlock, useCaptionLayout, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
+import { CaptionRows, fadeIn, inOut, LowerLeft, OutlinedText, Scrims, TopBlock, useCaptionLayout, useCaptions, useStyle, useTitleBox, useTitleFit } from "../common.tsx";
 import { LOWER_THIRD_SECONDS } from "../../styles.ts";
 import { fontCss, FONTS } from "../fonts.ts";
 
@@ -58,8 +58,10 @@ export const OnAirCaptions: React.FC = () => {
       rowGap={4}
       gap={18}
       word={(i, k) => (
-        <span key={i} style={{ ...fontCss(lay.font, 700), fontSize: lay.fontSize, lineHeight: 1.2, color: i === st.active ? colors.spokenText : "white", WebkitTextStroke: "5px rgba(0,0,0,0.85)", paintOrder: "stroke fill", textShadow: "0 4px 14px rgba(0,0,0,0.85)" }}>
-          {lay.words[k]}
+        <span key={i} style={{ ...fontCss(lay.font, 700), fontSize: lay.fontSize, lineHeight: 1.2 }}>
+          <OutlinedText color={i === st.active ? colors.spokenText : "white"} outline={{ width: 2.5, rgb: "0,0,0", alpha: 0.85 }} shadow="0 4px 14px rgba(0,0,0,0.85)">
+            {lay.words[k]!}
+          </OutlinedText>
         </span>
       )}
     />

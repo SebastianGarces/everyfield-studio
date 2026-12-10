@@ -88,4 +88,9 @@ export interface CaptionLayerProps extends CaptionStyleProps {
   frameMap?: number[];
   /** Check mode for tests: draw no scrims (the soft dark gradients), so only text, logo and boxes have alpha. */
   noScrims?: boolean;
+  /**
+   * Check mode for tests: every text outline (stroke) drawn transparent, nothing else changed, so a test can compare a
+   * frame with its outline-free twin and find lines an outline draws inside letters.
+   */
+  noOutlines?: boolean;
 }
