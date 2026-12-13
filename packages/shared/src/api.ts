@@ -196,6 +196,8 @@ export const EditReport = z.object({
   /** The benediction kept after the sermon (raw-recording seconds), with what was left out between them. Absent on older edits. */
   closingStartSeconds: z.number().nullable().optional(),
   closingEndSeconds: z.number().nullable().optional(),
+  /** How long the benediction runs in the edit (after its pauses are shortened): where the sermon ends in the edit. */
+  closingKeptSeconds: z.number().nullable().optional(),
 });
 export type EditReport = z.infer<typeof EditReport>;
 

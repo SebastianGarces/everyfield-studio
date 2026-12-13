@@ -66,8 +66,8 @@ describe("AC:EDIT-BENEDICTION the edit always ends on the benediction", () => {
     ]);
   });
 
-  test("without a model, when it fails, or when it misses one, the blessing cue still keeps the benediction", async () => {
-    for (const model of [null, modelAnswering(new AiError("Claude is not signed in")).model, modelAnswering({ found: false, firstSentence: null, lastSentence: null, reason: "None." }).model]) {
+  test("without a model, or when it fails, the blessing formula still keeps the benediction", async () => {
+    for (const model of [null, modelAnswering(new AiError("Claude is not signed in")).model]) {
       const found = await findBenediction(afterSermon, sermon, model);
       expect(found.closing).toMatchObject({ by: "rules", startSeconds: expect.closeTo(2969 - 0.3, 2) });
       expect(found.closing!.endSeconds).toBeLessThan(2995);
@@ -83,6 +83,22 @@ describe("AC:EDIT-BENEDICTION the edit always ends on the benediction", () => {
       expect(settled).toEqual({ endSeconds: sermon.endSeconds, closing: null });
       expect(finalPlan(settled.closing)).toEqual(planEdit([], sermon.startSeconds, sermon.endSeconds));
     }
+  });
+
+  test("the model's 'none' is trusted, and the word rule never takes a song, an announcement or a communion line", async () => {
+    const beforeBlessing = afterSermon.filter((w) => w.startSeconds < 2969);
+    const none = { found: false, firstSentence: null, lastSentence: null, reason: "No spoken benediction." };
+    const services = {
+      // The band sings "The Blessing": the formula, sung, with no spoken benediction.
+      song: [...beforeBlessing, ...words(2969, "The Lord bless you and keep you, make his face shine upon you and be gracious to you.")],
+      announcement: [...beforeBlessing, ...words(2969, "Next week we will have a longer benediction and a baptism.")],
+      communion: [...beforeBlessing, ...words(2969, "As you take the cup, receive this blessing of his grace.")],
+    };
+    for (const [name, service] of Object.entries(services)) {
+      expect({ name, closing: (await findBenediction(service, sermon, modelAnswering(none).model)).closing }).toEqual({ name, closing: null });
+    }
+    // With no model only a blessing formula counts: the word "benediction" or "receive this blessing" alone is none.
+    for (const service of [services.announcement, services.communion]) expect((await findBenediction(service, sermon, null)).closing).toBeNull();
   });
 
   test("a benediction already in the sermon's last words is not kept twice or cut around", () => {

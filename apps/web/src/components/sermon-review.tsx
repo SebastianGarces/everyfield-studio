@@ -1,5 +1,6 @@
 import type { SermonDetail, StartChoice, StartPick, TimelineRegion } from "@studio/shared";
 import { useRef, useState } from "react";
+import { editSermonEnd } from "../lib/edit-times";
 import { formatTimestamp, parseTimestamp } from "../lib/format";
 import { Icon } from "./ui";
 
@@ -7,6 +8,7 @@ const round1 = (n: number) => Math.round(n * 10) / 10;
 const MIN_SERMON = 5;
 
 type Side = "original" | "edit";
+
 
 /**
  * Review the cut: the original recording beside the edited sermon, and a timeline of the original where the
@@ -33,7 +35,7 @@ export function SermonReview({
   const changed = Math.abs(start - s.sermonStartSeconds!) > 0.05 || Math.abs(end - s.sermonEndSeconds!) > 0.05;
   const tooShort = end - start < MIN_SERMON;
   const editStart = s.report?.openingClipSeconds ?? 0;
-  const editEnd = (s.durationSeconds ?? 0) - (s.report?.closingClipSeconds ?? 0);
+  const editEnd = editSermonEnd(s);
 
   const cue = (v: HTMLVideoElement | null, at: number, play: boolean, muted: boolean) => {
     if (!v) return;

@@ -308,6 +308,9 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
       outputDurationSeconds,
       closingStartSeconds: plan.closing?.startSeconds ?? null,
       closingEndSeconds: plan.closing?.endSeconds ?? null,
+      closingKeptSeconds: plan.closing
+        ? Math.round(plan.keeps.filter((k) => k.startSeconds >= plan.closing!.startSeconds - plan.startSeconds - 0.001).reduce((n, k) => n + k.endSeconds - k.startSeconds, 0) * 1000) / 1000
+        : null,
     };
     const committed = await db
       .update(sermons)

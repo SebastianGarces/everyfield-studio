@@ -11,9 +11,10 @@ import type { TranscriptSegment } from "./transcriber.ts";
  * keeps the benediction as its last segment and leaves out everything between the sermon's end and it.
  *
  * A language model reads the transcript after the sermon as numbered sentences and names the benediction's first
- * and last sentence, or none. Code checks the answer, and backs it with a rule: a sentence with a blessing formula
- * ("the Lord bless you and keep you", "now may the God of peace", "your benediction today") marks a benediction
- * even when there is no model, the model fails, or it misses one. With neither, the edit ends where it always did.
+ * and last sentence, or none. Code checks the answer, and backs it with a rule for when there is no answer: a
+ * sentence with a blessing formula ("the Lord bless you and keep you", "now may the God of peace") marks a
+ * benediction when there is no model or the model fails. A model that read the words and saw none is trusted. With
+ * neither, the edit ends where it always did.
  */
 
 /** How much of the service after the sermon is read for a benediction. Communion and a song fit in this. */
@@ -26,24 +27,27 @@ const JOIN_SECONDS = 3;
 const RULE_FOLLOW_SECONDS = 2;
 
 /**
- * Blessing formulas and the words that introduce one. Specific on purpose: "peace" or "bless" alone occur in any
- * sermon, so only a formula a pastor uses to send the room out counts.
+ * Blessing formulas a pastor uses to send the room out. Specific on purpose: "peace", "bless" or "grace" alone occur
+ * in any service, so only the formula itself counts.
  */
-const BENEDICTION_CUES = [
-  String.raw`benediction`,
+const BLESSING_FORMULAS = [
   String.raw`(the )?lord bless you and keep you`,
   String.raw`make his face (to )?shine (up)?on you`,
   String.raw`lift up his countenance`,
   String.raw`(now )?may the god of (peace|hope|all grace)`,
   String.raw`now (unto|to) him who is able`,
-  String.raw`(the )?grace of (our|the) lord jesus( christ)?(,)? (and the love of god(,)? )?(be|and)`,
-  String.raw`go (out )?in (the )?peace (of|to love)`,
-  String.raw`receive (this|the|god'?s|a) blessing`,
+  String.raw`(the )?grace of (our|the) lord jesus( christ)? be with you`,
+  String.raw`go (out )?in (the )?peace of`,
 ];
-const BENEDICTION_CUE = new RegExp(`\\b(${BENEDICTION_CUES.join("|")})\\b`, "i");
+const BLESSING = new RegExp(`\\b(${BLESSING_FORMULAS.join("|")})\\b`, "i");
+/** The word that introduces a benediction ("Your benediction today comes from Hebrews 13"). On its own it is no blessing. */
+const INTRO = /\bbenediction\b/i;
+const plain = (sentence: string) => sentence.replace(/[’‘]/g, "'");
 
-/** True when a transcript sentence is (or introduces) a benediction. */
-export const hasBenedictionCue = (sentence: string) => BENEDICTION_CUE.test(sentence.replace(/[’‘]/g, "'"));
+/** True when a transcript sentence holds a blessing formula. */
+export const hasBlessing = (sentence: string) => BLESSING.test(plain(sentence));
+/** True when a sentence is a blessing or names the benediction: marked for the model as a hint. */
+export const hasBenedictionCue = (sentence: string) => hasBlessing(sentence) || INTRO.test(plain(sentence));
 
 const Answer = z.strictObject({
   found: z.boolean(),
@@ -121,14 +125,9 @@ export async function findBenediction(
         const closing = span(answer.data.firstSentence!, answer.data.lastSentence!, "ai");
         return { closing, note: `Ends on the benediction at ${clock(closing.startSeconds)} ("${oneLine(closing.line, 60)}", ${model.name})` };
       }
-      if (answer.success && !answer.data.found) {
-        // The model saw none. A blessing formula is too specific to be anything else, so the rule still keeps it.
-        if (ruled) {
-          const closing = span(ruled.first, ruled.last, "rules");
-          return { closing, note: `Ends on the benediction at ${clock(closing.startSeconds)} ("${oneLine(closing.line, 60)}"; ${model.name} saw none, a blessing cue found it)` };
-        }
-        return { closing: null, note: `No benediction after the sermon (${model.name}), so it ends on the sermon` };
-      }
+      // The model read the words and saw none: trust it. A sung "The Lord bless you and keep you" or a blessing during
+      // communion has the formula without being the benediction, and only the model can tell.
+      if (answer.success && !answer.data.found) return { closing: null, note: `No benediction after the sermon (${model.name}), so it ends on the sermon` };
       why = answer.success ? "its answer named sentences that are not a benediction" : "its answer did not match the schema";
       opts.onError?.(new Error(`benediction: ${why}`));
     } catch (err) {
@@ -144,11 +143,12 @@ export async function findBenediction(
 }
 
 /**
- * The rule: the last sentence with a blessing cue, back through cue sentences just before it (the line that
- * introduces it), and on through the sentences that follow without a pause up to its "amen".
+ * The rule, used only when no model answered: the last sentence with a blessing formula, back through the blessing
+ * sentences and the line that names the benediction just before it, and on through the sentences that follow without
+ * a pause up to its "amen". The word "benediction" alone ("next week's benediction") is never one.
  */
 function byRule(sentences: Sentence[]): { first: number; last: number } | null {
-  const cue = sentences.findLastIndex((s) => hasBenedictionCue(s.text));
+  const cue = sentences.findLastIndex((s) => hasBlessing(s.text));
   if (cue < 0) return null;
   let first = cue;
   while (first > 0 && hasBenedictionCue(sentences[first - 1]!.text) && sentences[first]!.startSeconds - sentences[first - 1]!.endSeconds <= RULE_FOLLOW_SECONDS) first--;

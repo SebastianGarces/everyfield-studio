@@ -4,7 +4,7 @@
  * footage. Skips when Postgres or ffmpeg is missing; STUDIO_REQUIRE_DB=1 makes a missing database fail.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { churches, churchSettings, processingJobs } from "@studio/db";
+import { churches, churchSettings, processingJobs, sermons } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
 import { type JobSummary, type SermonDetail, SermonListResponse } from "@studio/shared";
 import { eq, sql } from "drizzle-orm";
@@ -190,8 +190,24 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
       expect(n.masterUrl).not.toBe(d.masterUrl);
       expect((await call(d.masterUrl!)).status).toBe(404); // the old render is cleaned up
 
+      // AC:EDIT-BENEDICTION: a benediction the full edit stored (4 s inside the closing song here; its words are not
+      // read on a re-render) is kept after the sermon on the next re-render: sermon, then it, then the closing clip.
+      // The sermon's own end stays; the report says where the benediction is.
+      const benediction = { startSeconds: layout.sermonEndSeconds + 3.5, endSeconds: layout.sermonEndSeconds + 7.5, line: "The Lord bless you and keep you.", by: "ai" as const };
+      await db.update(sermons).set({ closing: benediction }).where(eq(sermons.id, id));
+      const again = await post(`/api/sermons/${id}/edit`, { baseRevision: n.editRevision, startSeconds: n.sermonStartSeconds!, endSeconds: n.sermonEndSeconds! });
+      expect(again.status).toBe(202);
+      expect(await work()).toBe(2);
+      const b = await detail(id);
+      expect(b.status).toBe("ready");
+      expect(b.sermonEndSeconds).toBe(n.sermonEndSeconds);
+      expect(b.report).toMatchObject({ sermonEndSeconds: n.sermonEndSeconds, closingStartSeconds: benediction.startSeconds, closingEndSeconds: benediction.endSeconds, closingKeptSeconds: 4 });
+      const withBenediction = await probe(storage.pathFor(decodeURIComponent(b.masterUrl!.slice("/media/".length))));
+      expect(withBenediction.durationSeconds - n.report!.outputDurationSeconds).toBeCloseTo(4, 0);
+      expect(b.report!.outputDurationSeconds).toBeCloseTo(withBenediction.durationSeconds, 1);
+
       const jobs = (await (await call(`/api/sermons/${id}/jobs`)).json()) as { jobs: JobSummary[] };
-      expect(jobs.jobs.map((j) => j.kind).sort()).toEqual(["auto_edit", "auto_edit", "youtube_copy", "youtube_copy"]);
+      expect(jobs.jobs.map((j) => j.kind).sort()).toEqual(["auto_edit", "auto_edit", "auto_edit", "youtube_copy", "youtube_copy", "youtube_copy"]);
     },
     120_000,
   );
