@@ -103,6 +103,7 @@ const FEATURE_LABEL: Record<AiFeature, string> = {
   sermon_start: "Sermon start",
   pause_review: "Pauses",
   short_title: "Short titles for the video",
+  benediction: "Benediction",
 };
 const usd = (n: number) => `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
 const callCount = (n: number) => `${n} ${n === 1 ? "call" : "calls"}`;

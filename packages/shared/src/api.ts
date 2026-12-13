@@ -193,8 +193,25 @@ export const EditReport = z.object({
   openingClipSeconds: z.number().nullable(),
   closingClipSeconds: z.number().nullable(),
   outputDurationSeconds: z.number(),
+  /** The benediction kept after the sermon (raw-recording seconds), with what was left out between them. Absent on older edits. */
+  closingStartSeconds: z.number().nullable().optional(),
+  closingEndSeconds: z.number().nullable().optional(),
 });
 export type EditReport = z.infer<typeof EditReport>;
+
+/**
+ * The benediction kept as the edit's last segment, in seconds of the raw recording: the pastor's closing blessing,
+ * after whatever followed the sermon (communion, a song), which the edit leaves out. "ai": a language model found
+ * it; "rules": a blessing formula in the transcript did.
+ */
+export const Closing = z.object({
+  startSeconds: z.number(),
+  endSeconds: z.number(),
+  /** Its words, for the job step and the report. */
+  line: z.string(),
+  by: z.enum(["ai", "rules"]),
+});
+export type Closing = z.infer<typeof Closing>;
 
 /** A place the edit could start: the start of a transcript sentence, what that moment is, and the sentence. */
 export const StartChoice = z.object({
