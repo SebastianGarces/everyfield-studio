@@ -164,6 +164,8 @@ export const OVERLAP_MIN_CORRELATION = 0.85;
  * Seconds at the start of `head` (the start of one file) that repeat the end of `tail` (the last seconds of
  * another), by normalized cross-correlation of a short probe from the head against every position in the
  * tail. The probe skips the head's first 0.1 s: an AAC stream cut mid-recording fades in from silence there.
+ * The match must be the only one: a sound that repeats (a steady tone, a hum, a held chord) matches the probe
+ * at many places in the tail, which says nothing about where the head starts.
  */
 export function findOverlap(tail: Float32Array, head: Float32Array, rate: number, opts: { probeSeconds?: number; skipSeconds?: number } = {}): OverlapMatch | null {
   const skip = Math.round((opts.skipSeconds ?? 0.1) * rate);
@@ -177,14 +179,20 @@ export function findOverlap(tail: Float32Array, head: Float32Array, rate: number
   // Energy of each window of the tail, by prefix sums.
   const prefix = new Float64Array(tail.length + 1);
   for (let i = 0; i < tail.length; i++) prefix[i + 1] = prefix[i]! + tail[i]! * tail[i]!;
+  const nccAt = (tau: number) => {
+    const e = prefix[tau + q]! - prefix[tau]!;
+    return e / q < 1e-6 ? 0 : corr[tau]! / Math.sqrt(e * probeEnergy);
+  };
   let best = { tau: -1, ncc: 0 };
   for (let tau = 0; tau + q <= tail.length; tau++) {
-    const e = prefix[tau + q]! - prefix[tau]!;
-    if (e / q < 1e-6) continue;
-    const ncc = corr[tau]! / Math.sqrt(e * probeEnergy);
+    const ncc = nccAt(tau);
     if (ncc > best.ncc) best = { tau, ncc };
   }
   if (best.tau < 0 || best.ncc < OVERLAP_MIN_CORRELATION) return null;
+  // Anywhere at least a probe's length away from the match, the sound must not match as well.
+  for (let tau = 0; tau + q <= tail.length; tau++) {
+    if (Math.abs(tau - best.tau) >= q && nccAt(tau) >= OVERLAP_MIN_CORRELATION) return null;
+  }
   // The head's sample `skip` is the tail's sample `tau`: the head starts (tail.length - tau + skip) samples before the tail ends.
   return { seconds: (tail.length - best.tau + skip) / rate, correlation: Math.min(1, best.ncc) };
 }

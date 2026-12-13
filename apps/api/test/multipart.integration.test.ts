@@ -7,7 +7,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { churches } from "@studio/db";
 import { createTestDatabase } from "@studio/db/testing";
-import type { JoinResult, PartsOrder, SermonSummary } from "@studio/shared";
+import type { JoinResult, PartsOrder, SermonDetail, SermonSummary } from "@studio/shared";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,7 +53,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("a recording in several files", () => {
   const call = (path: string, init?: RequestInit) => app(new Request(`${BASE}${path}`, init));
   const post = (path: string, body: unknown) => call(path, { method: "POST", body: JSON.stringify(body) });
 
-  test("AC:MULTI-JOIN-001 AC:MULTI-JOIN-002 AC:DELETE-SERMON-3 shuffled, misnumbered files are ordered by their seams, the overlap is trimmed, and the join feeds the sermon", async () => {
+  test("AC:MULTI-JOIN-001 AC:MULTI-JOIN-002 AC:EDIT-AUTO-1 AC:DELETE-SERMON-3 shuffled, misnumbered files are ordered by their seams, the overlap is trimmed, and the join feeds the sermon", async () => {
     // True order: first 0–10 s, second 7–17 s (repeats 3 s of the first), third 17–24 s. File numbers lie.
     const [first, second, third] = await makeParts(mediaDir, [
       { name: "take2.mp4", start: 0, end: 10 },
@@ -102,6 +102,11 @@ describe.skipIf(!tdb || !hasFfmpeg)("a recording in several files", () => {
     expect(created.status).toBe(201);
     const sermon = (await created.json()) as SermonSummary;
     expect(sermon.rawDurationSeconds).toBeCloseTo(stored.durationSeconds, 3);
+    // AC:EDIT-AUTO-1: and its edit starts on its own, with nothing clicked.
+    expect(sermon.status).toBe("processing");
+    const detail = (await (await call(`/api/sermons/${sermon.id}`)).json()) as SermonDetail;
+    expect(detail.editRevision).toBe(1);
+    expect(detail.editJob).toMatchObject({ kind: "auto_edit", status: "queued" });
 
     // AC:DELETE-SERMON-3 Deleting the sermon deletes the joined recording and the files it was joined from.
     const folders = [joinId, ...Object.values(ids)].map((id) => join(mediaDir, "media", "uploads", id));

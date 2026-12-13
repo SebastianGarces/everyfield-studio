@@ -270,8 +270,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const uploadId = crypto.randomUUID();
       expect((await call(`/api/uploads/${uploadId}?name=service.mp4`, { method: "PUT", body: Bun.file(raw) })).status).toBe(201);
       const { id } = (await (await send("POST", "/api/sermons", { churchId: church!.id, title: "Who is Like the Lord?", rawUploadId: uploadId })).json()) as { id: string };
-      await send("POST", `/api/sermons/${id}/edit`, { baseRevision: 0 });
-      expect(await work()).toBe(2); // the edit, then the YouTube copy it queues
+      expect(await work()).toBe(2); // the edit (started by the upload), then the YouTube copy it queues
       let d = await detail(id);
       expect(d.status).toBe("ready");
 
@@ -667,7 +666,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
       const b = (await (await send("POST", "/api/sermons", { churchId, title: "Deleted mid-edit", rawUploadId: await upload(join(mediaDir, "service.mp4")), openingUploadId: await upload(bumperFiles.opening) })).json()) as { id: string };
       const [bRow] = await db.select().from(sermons).where(eq(sermons.id, b.id));
       const [bBumper] = await db.select().from(bumpers).where(eq(bumpers.id, bRow!.openingBumperId!));
-      expect((await send("POST", `/api/sermons/${b.id}/edit`, { baseRevision: 0 })).status).toBe(202);
+      expect(bRow!.status).toBe("processing"); // its edit started with the upload
       const late = sermonKey(churchId, b.id, "master-r1.mp4");
       const deletesMidway: JobHandlers = {
         ...handlers,
@@ -701,8 +700,7 @@ describe.skipIf(!tdb || !hasFfmpeg)("publish + clips (throwaway Postgres, fake G
 
       // One more sermon, edited, with a closing clip; then delete the whole church.
       const c = (await (await send("POST", "/api/sermons", { churchId, title: "Last one", rawUploadId: await upload(join(mediaDir, "service.mp4")), closingUploadId: await upload(bumperFiles.closing) })).json()) as { id: string };
-      await send("POST", `/api/sermons/${c.id}/edit`, { baseRevision: 0 });
-      expect(await work()).toBe(2); // the edit and its YouTube copy
+      expect(await work()).toBe(2); // the edit (started by the upload) and its YouTube copy
       const [cRow] = await db.select().from(sermons).where(eq(sermons.id, c.id));
       expect(await exists(cRow!.masterStorageKey!)).toBe(true);
       const [conn] = await db.select().from(youtubeConnections).where(eq(youtubeConnections.churchId, churchId));

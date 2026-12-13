@@ -7,7 +7,7 @@ column of white cards. Three routes.
 |---|---|---|---|
 | Sermon list | `routes/index.tsx` | Table: title, preached date, length (edited or raw), status badge. API/DB health pill. Highlights the row just uploaded (`?uploaded=`). | Polls every 10 s; no per-row progress. |
 | Upload (single file) | `routes/upload.tsx` | Title, date, Sunday's recording (drop zone or picker), optional opening and closing bumpers, missing-bumper note. Streams each file with XHR progress. | One thin progress bar (`%`, bytes) then "Checking the video…". |
-| Upload (multi-file) | `routes/upload.tsx` + `components/part-order.tsx` | Several camera files: upload all, `orderUploads` detects the order (confidence Sure / Likely / Check + reason), pastor drags or uses Up/Down, then `joinUploads`. | "Putting the files in order…" and "Joining the files…" as a pulsing bar. |
+| Upload (multi-file) | `routes/upload.tsx` + `lib/recording.ts` | Several camera files: upload all, `orderUploads` detects the order, `joinUploads` joins them in it straight away (no confirm step), then the sermon is created and its edit starts on its own. | "Putting the files in order…" and "Joining the files…" as a pulsing bar. |
 | Sermon page header | `routes/sermons.$sermonId.tsx` | Title, status, dates, raw and edited length, Edit sermon / Edit again from scratch. | — |
 | Edit progress | `EditProgress` | Six-step checklist with ○ ◐ ✓ glyphs (`EDIT_STEPS`), retry note, failure. | Extract audio → analyse → detect sermon → shorten pauses → loudness → render. Plain list, pulsing glyph. |
 | Edited master | `video[data-testid=master-video]` | One 16:9 player. | — |

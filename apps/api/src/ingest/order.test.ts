@@ -176,4 +176,20 @@ describe("ordering a recording's files", () => {
     expect(findOverlap(tail, contiguous, rate)).toBeNull();
     expect(findOverlap(tail, new Float32Array(rate * 2), rate)).toBeNull();
   });
+
+  test("INV-order: a sound that repeats (a steady tone, a hum, a held chord) is no overlap: it matches everywhere", () => {
+    const rate = 8000;
+    let seed = 11;
+    const random = () => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) / 2 ** 32;
+    };
+    // A 330 Hz tone over quiet room noise: two files cut from it, the second starting where the first ends.
+    const take = Float32Array.from({ length: rate * 20 }, (_, n) => 0.12 * Math.sin((2 * Math.PI * 330 * n) / rate) + (random() - 0.5) * 0.05);
+    const tail = take.subarray(rate * 2, rate * 10);
+    const next = take.subarray(rate * 10);
+    expect(findOverlap(tail, next, rate)).toBeNull();
+  });
 });

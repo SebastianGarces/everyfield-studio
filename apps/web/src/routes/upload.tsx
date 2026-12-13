@@ -1,10 +1,10 @@
-import { type JobStep, type PartsOrder, RECORDING_PARTS, type UploadResult } from "@studio/shared";
+import { type JobStep, RECORDING_PARTS, type UploadResult } from "@studio/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useRef, useState } from "react";
-import { PartOrderList } from "../components/part-order";
 import { Icon, JobProgress } from "../components/ui";
 import { churchesQuery, createSermon, joinUploads, orderUploads, uploadFile } from "../lib/api";
+import { joinRecording } from "../lib/recording";
 import { formatBytes, formatDuration, missingClipsNote } from "../lib/format";
 
 export const Route = createFileRoute("/upload")({
@@ -33,7 +33,7 @@ interface Picked {
   result: UploadResult | null;
 }
 
-type Phase = "idle" | "uploading" | "ordering" | "review" | "joining" | "saving";
+type Phase = "idle" | "uploading" | "ordering" | "joining" | "saving";
 
 const PHASE_LABEL: Partial<Record<Phase, string>> = {
   uploading: "Uploading…",
@@ -53,14 +53,12 @@ function UploadPage() {
   const [files, setFiles] = useState<Partial<Record<Slot, Picked>>>({});
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState<string | null>(null);
-  const [detected, setDetected] = useState<PartsOrder | null>(null);
-  const [order, setOrder] = useState<string[]>([]);
-  /** One join id per order tried, so a retried join returns the file it already made. */
-  const joinIds = useRef(new Map<string, string>());
+  /** One join id per set of files, so a retried join returns the file it already made. */
+  const joinId = useRef<string>(crypto.randomUUID());
   const abort = useRef<AbortController | null>(null);
 
   const church = churches.data?.churches[0];
-  const busy = phase !== "idle" && phase !== "review";
+  const busy = phase !== "idle";
   const note = missingClipsNote(Boolean(files.opening), Boolean(files.closing));
   const picked = [...raw, ...SLOTS.flatMap((s) => (files[s.key] ? [files[s.key]!] : []))];
   const total = picked.reduce((n, p) => n + p.file.size, 0);
@@ -79,8 +77,7 @@ function UploadPage() {
 
   function pickRaw(list: File[]) {
     setError(null);
-    setDetected(null);
-    setOrder([]);
+    joinId.current = crypto.randomUUID();
     const videos = list.filter((f) => isVideo(f.name));
     if (videos.length < list.length) setError(`Skipped ${list.length - videos.length === 1 ? "a file that isn't" : `${list.length - videos.length} files that aren't`} a video.`);
     if (videos.length > RECORDING_PARTS.max) return setError(`Choose at most ${RECORDING_PARTS.max} files for one recording.`);
@@ -128,38 +125,32 @@ function UploadPage() {
     abort.current = new AbortController();
     const signal = abort.current.signal;
     try {
-      if (phase === "review") {
-        // The pastor confirmed the order: join the files into one recording.
-        setPhase("joining");
-        const key = order.join(",");
-        const joinId = joinIds.current.get(key) ?? crypto.randomUUID();
-        joinIds.current.set(key, joinId);
-        const joined = await joinUploads(joinId, order, signal);
-        return await finish(joined, await uploadAll(signal));
-      }
       setPhase("uploading");
       const uploads = await uploadAll(signal);
       if (raw.length === 1) return await finish(uploads.get(raw[0]!.uploadId)!, uploads);
+      // Several files: put them in the order Studio detects and join them, without asking.
       setPhase("ordering");
-      const result = await orderUploads(
+      const joined = await joinRecording(
         raw.map((p) => ({ uploadId: p.uploadId, name: p.file.name, lastModifiedMs: p.file.lastModified })),
-        AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]),
+        joinId.current,
+        {
+          order: (parts) => orderUploads(parts, AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)])),
+          onOrdered: () => setPhase("joining"),
+          join: (id, uploadIds) => joinUploads(id, uploadIds, signal),
+        },
       );
-      setDetected(result);
-      setOrder(result.parts.map((p) => p.uploadId));
-      setPhase("review");
+      await finish(joined, uploads);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      setPhase(detected || phase === "review" ? "review" : "idle");
+      setPhase("idle");
     }
   }
 
-  const reviewing = detected !== null && (phase === "review" || phase === "joining" || phase === "saving");
   const multi = raw.length > 1;
   // The upload as steps, shown the way an edit job is: what is done, what runs now, what comes next.
   const defs = [
     { key: "uploading", label: `Upload ${picked.length > 1 ? `${picked.length} files` : "the video"}` },
-    ...(multi ? [{ key: "ordering", label: "Put the files in order" }, { key: "review", label: "You check the order" }, { key: "joining", label: "Join the files" }] : []),
+    ...(multi ? [{ key: "ordering", label: "Put the files in order" }, { key: "joining", label: "Join the files" }] : []),
     { key: "saving", label: "Check the video and create the sermon" },
   ];
   const at = defs.findIndex((d) => d.key === phase);
@@ -177,7 +168,7 @@ function UploadPage() {
         Sermons
       </Link>
       <h1 className="mt-3 text-3xl font-semibold tracking-tight">Upload a sermon</h1>
-      <p className="mt-1 text-sm text-muted">Nothing is published. You'll edit and review the sermon first.</p>
+      <p className="mt-1 text-sm text-muted">Nothing is published. Studio starts editing as soon as the upload finishes; you review the edit first.</p>
 
       <form onSubmit={onSubmit} className="mt-6 space-y-6">
         <div className="panel space-y-6 p-5 sm:p-6">
@@ -192,29 +183,11 @@ function UploadPage() {
           </label>
         </div>
 
-        {reviewing ? (
-          <div className="space-y-2">
-            <PartOrderList detected={detected} order={order} onChange={setOrder} disabled={busy} />
-            <button
-              type="button"
-              className="btn-ghost -ml-3 text-brand disabled:text-faint"
-              disabled={busy}
-              onClick={() => {
-                setDetected(null);
-                setOrder([]);
-                setPhase("idle");
-              }}
-            >
-              Choose different files
-            </button>
-          </div>
-        ) : (
-          <RecordingField picked={raw} disabled={busy} onPick={pickRaw} />
-        )}
+        <RecordingField picked={raw} disabled={busy} onPick={pickRaw} />
 
         <div className="space-y-4">
           {SLOTS.map((s) => (
-            <FileField key={s.key} slot={s} picked={files[s.key]} disabled={busy || reviewing} onPick={(f) => pick(s.key, f)} />
+            <FileField key={s.key} slot={s} picked={files[s.key]} disabled={busy} onPick={(f) => pick(s.key, f)} />
           ))}
         </div>
 
@@ -239,8 +212,8 @@ function UploadPage() {
 
         <div className="flex items-center gap-3">
           <button type="submit" className="btn-create px-6 py-2.5 text-[15px]" disabled={busy || raw.length === 0} data-testid="upload-submit">
-            <Icon name={phase === "review" ? "check" : "upload"} />
-            {phase === "review" ? `Join ${order.length} files and continue` : busy ? (PHASE_LABEL[phase] ?? "Uploading…") : "Upload"}
+            <Icon name="upload" />
+            {busy ? (PHASE_LABEL[phase] ?? "Uploading…") : "Upload"}
           </button>
           {phase === "uploading" && (
             <button type="button" className="btn-secondary" onClick={() => abort.current?.abort()}>
@@ -253,7 +226,7 @@ function UploadPage() {
 
       <aside className="hidden lg:block">
         <div className="sticky top-8 space-y-4">
-          {busy || reviewing ? (
+          {busy ? (
             <UploadProgress defs={defs} steps={steps} percent={phase === "uploading" ? percent : null} />
           ) : (
             <WhatHappens />
@@ -271,7 +244,7 @@ function UploadProgress({ defs, steps, percent }: { defs: { key: string; label: 
   return (
     <div className="space-y-3" data-testid="upload-progress">
       <JobProgress
-        title={current?.key === "uploading" ? "Uploading" : current?.key === "review" || !current ? "Check the order" : (defs.find((d) => d.key === current.key)?.label ?? "Working")}
+        title={current?.key === "uploading" ? "Uploading" : (defs.find((d) => d.key === current?.key)?.label ?? "Working")}
         defs={defs}
         steps={steps}
         status={current ? "running" : "queued"}
@@ -296,7 +269,7 @@ function UploadProgress({ defs, steps, percent }: { defs: { key: string; label: 
               </p>
             </div>
           ) : (
-            <p className="text-xs text-muted">Keep this tab open until the sermon is created.</p>
+            <p className="text-xs text-muted">Keep this tab open until the sermon is created. Its edit starts on its own after that.</p>
           )
         }
       />

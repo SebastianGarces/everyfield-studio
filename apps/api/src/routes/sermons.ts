@@ -1,4 +1,4 @@
-import { type Bumper, bumpers, churches, type Db, type ProcessingJob, processingJobs, type Sermon, sermons } from "@studio/db";
+import { type Bumper, bumpers, churches, type Db, type DbTx, type ProcessingJob, processingJobs, type Sermon, sermons } from "@studio/db";
 import {
   type BumperPosition,
   CreateSermonInput,
@@ -71,8 +71,10 @@ export async function listSermons(db: Db, url: URL): Promise<Response> {
 }
 
 /**
- * Create a sermon from finished uploads: the raw service and optional opening/closing clips.
- * Idempotent per raw upload: a second call with the same `rawUploadId` returns the sermon the first made.
+ * Create a sermon from finished uploads: the raw service and optional opening/closing clips, and start its
+ * edit (revision 1) in the same transaction, so nobody has to click Edit sermon after an upload.
+ * Idempotent per raw upload: a second call with the same `rawUploadId` returns the sermon the first made and
+ * queues nothing. A click on Edit sermon with `baseRevision: 0` gets this edit's job, not a second one.
  */
 export async function createSermon(db: Db, storage: MediaStorage, req: Request): Promise<Response> {
   const input = await readJson(req, CreateSermonInput);
@@ -123,7 +125,9 @@ export async function createSermon(db: Db, storage: MediaStorage, req: Request):
         title: data.title,
         preacher: data.preacher,
         preachedOn: data.preachedOn,
-        status: "uploaded",
+        // The edit starts on its own: revision 1 is queued below, in this same transaction.
+        status: "processing",
+        editRevision: 1,
         rawStorageKey: raw.key,
         rawBytes: storage.file(raw.key).size,
         rawDurationSeconds: rawProbe.durationSeconds,
@@ -132,7 +136,10 @@ export async function createSermon(db: Db, storage: MediaStorage, req: Request):
       })
       .onConflictDoNothing({ target: sermons.rawStorageKey })
       .returning();
-    if (inserted) return { row: inserted, created: true };
+    if (inserted) {
+      await enqueueFirstEdit(tx, inserted.id);
+      return { row: inserted, created: true };
+    }
     const [again] = await tx.select().from(sermons).where(eq(sermons.rawStorageKey, raw.key));
     return { row: again!, created: false };
   });
@@ -173,6 +180,20 @@ export async function getSermon(deps: PublishingDeps, sermonId: string): Promise
   return json(detail);
 }
 
+function enqueueEdit(tx: DbTx, sermonId: string, revision: number, reanalyze: boolean) {
+  const payload: AutoEditPayload = { revision, reanalyze };
+  return enqueueJob(tx, {
+    sermonId,
+    kind: "auto_edit",
+    idempotencyKey: editJobKey(sermonId, revision),
+    payload: { ...payload },
+    maxAttempts: 2,
+    steps: pendingSteps("auto_edit"),
+  });
+}
+
+const enqueueFirstEdit = (tx: DbTx, sermonId: string) => enqueueEdit(tx, sermonId, 1, true);
+
 /**
  * `POST /api/sermons/:id/edit`. Starts an edit (or, with times, a re-render after a nudge). Nothing is
  * published: the edit only produces the master for preview.
@@ -209,15 +230,7 @@ export async function startEdit(db: Db, sermonId: string, req: Request): Promise
         ...(nudge ? { sermonStartSeconds: startSeconds, sermonEndSeconds: Math.min(endSeconds, s.rawDurationSeconds ?? endSeconds) } : {}),
       })
       .where(eq(sermons.id, s.id));
-    const payload: AutoEditPayload = { revision, reanalyze: !nudge };
-    const { job } = await enqueueJob(tx, {
-      sermonId: s.id,
-      kind: "auto_edit",
-      idempotencyKey: editJobKey(s.id, revision),
-      payload: { ...payload },
-      maxAttempts: 2,
-      steps: pendingSteps("auto_edit"),
-    });
+    const { job } = await enqueueEdit(tx, s.id, revision, !nudge);
     return { job, revision, created: true };
   });
   if ("error" in outcome) return outcome.error!;
