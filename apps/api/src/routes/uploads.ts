@@ -99,7 +99,7 @@ async function findAll(storage: MediaStorage, uploadIds: string[]): Promise<Foun
 
 /**
  * `POST /api/uploads/order`: put a recording's uploaded files in order, with how sure Studio is of each place
- * and why. Reads only; nothing is joined until the pastor confirms.
+ * and why. Reads only: the upload page then joins the files in this order (`POST /api/uploads/join`), without asking.
  */
 export async function orderUploads(storage: MediaStorage, req: Request): Promise<Response> {
   const input = await readJson(req, OrderPartsInput);
@@ -171,7 +171,7 @@ export async function joinUploads(storage: MediaStorage, req: Request): Promise<
   if (found instanceof Response) return found;
   if (found.some((f) => !f.probed.video)) return error(422, "One of the files has no video track.");
 
-  // Overlap between each file and the next, measured again here: the pastor may have reordered.
+  // Overlap between each file and the next, measured again here for the order given.
   const samples = await mapLimited(found, 3, (f) => sampleSeams(storage.pathFor(f.key), f.probed, req.signal));
   const parts: JoinPart[] = found.map((f, k) => {
     const next = samples[k + 1];

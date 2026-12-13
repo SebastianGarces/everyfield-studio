@@ -62,6 +62,10 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
     expect([first.status, second.status]).toEqual([201, 200]);
     const { id } = (await first.json()) as { id: string };
     expect(((await second.json()) as { id: string }).id).toBe(id);
+    // AC:EDIT-AUTO-2: a double-clicked Upload starts the edit once. (Cleared here: the rest uses a job of its own.)
+    const edits = await db.select().from(processingJobs).where(eq(processingJobs.sermonId, id));
+    expect(edits.map((j) => [j.kind, j.idempotencyKey])).toEqual([["auto_edit", `auto_edit:${id}:r1`]]);
+    await db.delete(processingJobs).where(eq(processingJobs.sermonId, id));
 
     const a = await enqueueJob(db, { sermonId: id, kind: "youtube_upload", idempotencyKey: `yt:${id}` });
     const b = await enqueueJob(db, { sermonId: id, kind: "youtube_upload", idempotencyKey: `yt:${id}` });
@@ -100,11 +104,12 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
       // AC:UPLOAD-1: no clips → the list says so; with clips → listed as uploaded with its length.
       const bare = await post("/api/sermons", { churchId: church!.id, title: "No clips", rawUploadId: await upload(raw) });
       expect(bare.status).toBe(201);
+      const rawUploadId = await upload(raw);
       const created = await post("/api/sermons", {
         churchId: church!.id,
         title: "Synthetic Sermon",
         preachedOn: "2026-12-06",
-        rawUploadId: await upload(raw),
+        rawUploadId,
         openingUploadId: await upload(clips.opening),
         closingUploadId: await upload(clips.closing),
       });
@@ -112,20 +117,26 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
       const { id } = (await created.json()) as { id: string };
       const list = SermonListResponse.parse(await (await call(`/api/sermons?churchId=${church!.id}`)).json());
       const row = list.sermons.find((s) => s.id === id)!;
-      expect(row).toMatchObject({ status: "uploaded", hasOpeningClip: true, hasClosingClip: true, durationSeconds: null });
+      expect(row).toMatchObject({ status: "processing", hasOpeningClip: true, hasClosingClip: true, durationSeconds: null });
       expect(row.rawDurationSeconds).toBeCloseTo(layout.totalSeconds, 0);
       expect(list.sermons.find((s) => s.title === "No clips")).toMatchObject({ hasOpeningClip: false, hasClosingClip: false });
 
-      // Uploading starts nothing; "Edit sermon" does. A double click gets the same job.
-      expect(await work()).toBe(0);
-      const edit = await post(`/api/sermons/${id}/edit`, { baseRevision: 0 });
-      const again = await post(`/api/sermons/${id}/edit`, { baseRevision: 0 });
-      expect([edit.status, again.status]).toEqual([202, 200]);
-      const job = ((await edit.json()) as { job: JobSummary }).job;
-      expect(((await again.json()) as { job: JobSummary }).job.id).toBe(job.id);
+      // AC:EDIT-AUTO-1: creating the sermon starts its edit, with no click. Creating it again (a retried request)
+      // queues nothing more, and a click on Edit sermon from the page as it was (revision 0) gets the same job.
+      const queued = await detail(id);
+      expect(queued.editRevision).toBe(1);
+      const job = queued.editJob!;
+      expect(job).toMatchObject({ kind: "auto_edit", status: "queued" });
       expect(job.steps.map((s) => s.status)).toEqual(Array(6).fill("pending"));
+      const retried = await post("/api/sermons", { churchId: church!.id, title: "Synthetic Sermon", rawUploadId });
+      expect(retried.status).toBe(200);
+      const click = await post(`/api/sermons/${id}/edit`, { baseRevision: 0 });
+      expect(click.status).toBe(200);
+      expect(((await click.json()) as { job: JobSummary }).job.id).toBe(job.id);
+      expect((await db.select().from(processingJobs).where(eq(processingJobs.sermonId, id))).length).toBe(1);
 
-      expect(await work()).toBe(2); // the edit and its YouTube copy suggestion: nothing is published (AC:NUDGE-4)
+      // Both sermons' edits, each with its YouTube copy suggestion: nothing is published (AC:NUDGE-4)
+      expect(await work()).toBe(4);
       const d = await detail(id);
       expect(d.status).toBe("ready");
       expect(d.editJob!.steps.every((s) => s.status === "done")).toBe(true);
