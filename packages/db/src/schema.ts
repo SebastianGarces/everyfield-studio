@@ -1,6 +1,6 @@
 import { AI_FEATURES, BRAND_FONT_IDS, BUMPER_POSITIONS, CAPTION_PLACEMENTS, CAPTION_STYLE_IDS, CLIP_FRAMINGS, CLIP_STATUSES, JOB_KINDS, JOB_STATUSES, LOGO_POSITIONS, LOGO_SIZES, SCRIPTURE_DISPLAYS, SERMON_STATUSES, YOUTUBE_VISIBILITIES } from "@studio/shared";
 import { sql } from "drizzle-orm";
-import type { CaptionLine, EditReport, JobStep, StartPick, TimelineRegion, YouTubeConnectProblem, YouTubeSuggestion } from "@studio/shared";
+import type { CaptionLine, Closing, EditReport, JobStep, StartPick, TimelineRegion, YouTubeConnectProblem, YouTubeSuggestion } from "@studio/shared";
 import {
   bigint,
   boolean,
@@ -174,6 +174,8 @@ export const sermons = pgTable(
     analysisStorageKey: text("analysis_storage_key"),
     /** Where the sermon starts and the other likely starts, set by each full edit (a nudge keeps it). */
     startPick: jsonb("start_pick").$type<StartPick>(),
+    /** The benediction the last full edit kept after the sermon (null: none, or the sermon ends on it). A nudge keeps it. */
+    closing: jsonb("closing").$type<Closing>(),
     timeline: jsonb("timeline").$type<TimelineRegion[]>(),
     editReport: jsonb("edit_report").$type<EditReport>(),
     masterStorageKey: text("master_storage_key"),

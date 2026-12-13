@@ -1,12 +1,13 @@
 import { bumpers, type ProcessingJob, type Sermon, sermons } from "@studio/db";
-import { EDIT_RULES, type EditReport, type StartPick } from "@studio/shared";
+import { type Closing, EDIT_RULES, type EditReport, type StartPick } from "@studio/shared";
 import { and, eq, inArray } from "drizzle-orm";
 import { type AudioAnalysis, analyzeLevels, decodeLevels, encodeLevels, readWavLevels, sermonSilences } from "../../edit/analysis.ts";
 import type { Boundaries } from "../../edit/boundaries.ts";
 import { dbUsageSink, metered } from "../../ai/metered.ts";
+import { AFTER_SERMON_SECONDS, findBenediction, settleClosing } from "../../edit/benediction.ts";
 import { findSermon } from "../../edit/find-sermon.ts";
 import { type CachedDecision, reviewPauses } from "../../edit/pause-review.ts";
-import { type Pause, planEdit, readPauses } from "../../edit/plan.ts";
+import { appendClosing, type Pause, planEdit, readPauses } from "../../edit/plan.ts";
 import { pickStart } from "../../edit/start-pick.ts";
 import { localTranscriber, type TranscriptSegment } from "../../edit/transcriber.ts";
 import {
@@ -84,6 +85,8 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
   let detected: { startSeconds: number; endSeconds: number };
   let transcriberName: string | null = null;
   let startPick: StartPick | null = null;
+  /** The benediction kept after the sermon, when one is found with something to leave out before it. */
+  let closing: Closing | null = null;
   const reuse = !payload.reanalyze && sermon.analysisStorageKey && sermon.sermonStartSeconds != null && sermon.sermonEndSeconds != null;
   const retryReuse = !reuse && job.attempts > 1 && (await storage.exists(analysisKey)) && (await storage.exists(levelsKey));
   if (reuse) {
@@ -91,6 +94,8 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
     analysis = (await storage.file(sermon.analysisStorageKey!).json()) as AudioAnalysis;
     boundaries = { startSeconds: sermon.sermonStartSeconds!, endSeconds: sermon.sermonEndSeconds!, method: "manual" };
     detected = { startSeconds: sermon.detectedStartSeconds ?? boundaries.startSeconds, endSeconds: sermon.detectedEndSeconds ?? boundaries.endSeconds };
+    // The benediction the full edit found stays, unless the nudged end now reaches it: then the pastor's end stands.
+    closing = settleClosing(boundaries, sermon.closing ?? null).closing;
   } else {
     if (retryReuse) {
       for (const k of ["extract_audio", "analyze_audio"] as const) await step(k, "skipped", "Reused from the previous attempt");
@@ -144,6 +149,25 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
           boundaries = { ...boundaries, startSeconds: picked.startSeconds, notes: [...(boundaries.notes ?? []), picked.note] };
           startPick = picked.pick;
         }
+
+        // The benediction closes the edit: read the rest of the service for it (communion, a song, then the blessing).
+        const after = await sermonWords(ctx, {
+          wavKey,
+          cacheKey: key("work/after-sermon-words.json"),
+          workDir,
+          range: { startSeconds: boundaries.endSeconds, endSeconds: Math.min(analysis.durationSeconds, boundaries.endSeconds + AFTER_SERMON_SECONDS) },
+          progress: () => step("detect_sermon", "running", "Listening for the benediction after the sermon"),
+        });
+        if (after && boundaries.endSeconds < analysis.durationSeconds - 1) {
+          if (model) await step("detect_sermon", "running", `Finding the benediction with ${model.name}`);
+          const found = await findBenediction(after, boundaries, model, {
+            signal,
+            onError: (err) => log("benediction pick failed; the blessing cues decide", { error: err instanceof Error ? err.message : String(err) }),
+          });
+          const settled = settleClosing(boundaries, found.closing);
+          closing = settled.closing;
+          boundaries = { ...boundaries, endSeconds: settled.endSeconds, notes: [...(boundaries.notes ?? []), found.note] };
+        }
       }
     }
     detected = { startSeconds: boundaries.startSeconds, endSeconds: boundaries.endSeconds };
@@ -185,7 +209,19 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
     onError: (err) => log("pause review failed; the rules decide those pauses", { error: err instanceof Error ? err.message : String(err) }),
   });
   if (review.decided.length) await storage.write(decisionsKey, JSON.stringify(review.decided));
-  const plan = planEdit(review.pauses, boundaries.startSeconds, boundaries.endSeconds);
+  let plan = planEdit(review.pauses, boundaries.startSeconds, boundaries.endSeconds);
+  // The benediction after the sermon: its own pauses shortened by the same rules, everything before it left out.
+  let closingNote: string | null = null;
+  if (closing) {
+    const closingSilences = (await levelsFile.exists())
+      ? sermonSilences(decodeLevels(await levelsFile.arrayBuffer()), closing.startSeconds, closing.endSeconds).silences
+      : analysis.silences;
+    const afterKey = key("work/after-sermon-words.json");
+    const afterWords = (await storage.exists(afterKey)) ? ((await storage.file(afterKey).json()) as { words: TranscriptSegment[] }).words : null;
+    const closingPlan = planEdit(readPauses(closingSilences, afterWords).pauses, closing.startSeconds, closing.endSeconds);
+    plan = appendClosing(plan, closingPlan);
+    closingNote = `ends on the benediction at ${fmt(closing.startSeconds)} (${Math.round(closing.endSeconds - closing.startSeconds)} s); left out ${fmt(closing.startSeconds - boundaries.endSeconds)} between the sermon and it`;
+  }
   const ai = review.pauses.filter((p) => p.decision?.by === "ai");
   const count = (a: string) => ai.filter((p) => p.decision!.action === a).length;
   const why = (p: Pause) => p.decision!.reason.replace(/\.$/, "");
@@ -201,6 +237,7 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
         .map((p) => `left ${p.decision!.keepSeconds!.toFixed(1)} s of the ${Math.round(p.endSeconds - p.startSeconds)} s pause at ${fmt(p.startSeconds)}: ${why(p)}`),
       ...(noisesJoined ? [`${noisesJoined} short ${noisesJoined === 1 ? "sound" : "sounds"} with no words in ${noisesJoined === 1 ? "it" : "them"} cut with the pause around ${noisesJoined === 1 ? "it" : "them"}`] : []),
       ...(words ? [] : ["no transcript, so every sound counts as speech"]),
+      ...(closingNote ? [closingNote] : []),
     ].join("; "),
   );
 
@@ -254,12 +291,12 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
 
   async function commit(outputDurationSeconds: number) {
     // A re-render that kept the detected times is still "detected"; one that moved them is "manual".
-    const moved = plan.startSeconds !== detected.startSeconds || plan.endSeconds !== detected.endSeconds;
+    const moved = plan.startSeconds !== detected.startSeconds || boundaries.endSeconds !== detected.endSeconds;
     const report: EditReport = {
       revision: payload.revision,
       rawDurationSeconds: analysis.durationSeconds,
       sermonStartSeconds: plan.startSeconds,
-      sermonEndSeconds: plan.endSeconds,
+      sermonEndSeconds: boundaries.endSeconds,
       boundaryMethod: reuse && !moved ? (sermon.boundaryMethod ?? "manual") : boundaries.method,
       transcriber: transcriberName,
       pausesShortened: plan.pausesShortened,
@@ -269,6 +306,11 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
       openingClipSeconds: clips.opening?.durationSeconds ?? null,
       closingClipSeconds: clips.closing?.durationSeconds ?? null,
       outputDurationSeconds,
+      closingStartSeconds: plan.closing?.startSeconds ?? null,
+      closingEndSeconds: plan.closing?.endSeconds ?? null,
+      closingKeptSeconds: plan.closing
+        ? Math.round(plan.keeps.filter((k) => k.startSeconds >= plan.closing!.startSeconds - plan.startSeconds - 0.001).reduce((n, k) => n + k.endSeconds - k.startSeconds, 0) * 1000) / 1000
+        : null,
     };
     const committed = await db
       .update(sermons)
@@ -277,12 +319,12 @@ async function runAutoEdit(job: ProcessingJob, ctx: JobContext) {
         masterStorageKey: masterKey,
         durationSeconds: outputDurationSeconds,
         sermonStartSeconds: plan.startSeconds,
-        sermonEndSeconds: plan.endSeconds,
+        sermonEndSeconds: boundaries.endSeconds,
         detectedStartSeconds: detected.startSeconds,
         detectedEndSeconds: detected.endSeconds,
         boundaryMethod: reuse && !moved ? (sermon.boundaryMethod ?? "manual") : boundaries.method,
         // A nudge keeps the choices the full edit found; a full edit replaces them.
-        ...(reuse ? {} : { startPick }),
+        ...(reuse ? {} : { startPick, closing }),
         analysisStorageKey: analysisKey,
         timeline: analysis.timeline,
         editReport: report,

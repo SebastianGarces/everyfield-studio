@@ -336,7 +336,7 @@ function Highlights({ s }: { s: SermonDetail }) {
   const r = s.report!;
   const items: [string, string][] = [
     ["Edited length", formatDuration(r.outputDurationSeconds)],
-    ["Cut from the service", formatDuration(r.rawDurationSeconds - (r.sermonEndSeconds - r.sermonStartSeconds))],
+    ["Cut from the service", formatDuration(r.rawDurationSeconds - (r.sermonEndSeconds - r.sermonStartSeconds) - closingSeconds(r))],
     ["Pauses shortened", r.pausesShortened ? `${r.pausesShortened} · ${r.pauseSecondsRemoved.toFixed(0)} s` : "None"],
     ["Volume", r.inputLoudnessLufs != null ? `${r.inputLoudnessLufs.toFixed(0)} → ${r.targetLoudnessLufs} LUFS` : `${r.targetLoudnessLufs} LUFS`],
   ];
@@ -352,6 +352,10 @@ function Highlights({ s }: { s: SermonDetail }) {
   );
 }
 
+/** Seconds of the benediction kept after the sermon, 0 when the edit ends on the sermon. */
+const closingSeconds = (r: NonNullable<SermonDetail["report"]>) =>
+  r.closingStartSeconds != null && r.closingEndSeconds != null ? r.closingEndSeconds - r.closingStartSeconds : 0;
+
 const METHOD_TEXT: Record<NonNullable<SermonDetail["boundaryMethod"]>, string> = {
   audio: "found by listening for speech and music, without a transcript",
   "audio+transcript": "found from speech, music and the transcript",
@@ -364,6 +368,9 @@ function EditSummary({ s }: { s: SermonDetail }) {
   const rows: [string, string][] = [
     ["Sermon in the recording", `${formatTimestamp(r.sermonStartSeconds)} to ${formatTimestamp(r.sermonEndSeconds)} (${METHOD_TEXT[r.boundaryMethod]})`],
     ["Pauses shortened", r.pausesShortened ? `${r.pausesShortened}, ${r.pauseSecondsRemoved.toFixed(1)} s removed` : "None longer than 1.5 s"],
+    ...(r.closingStartSeconds != null && r.closingEndSeconds != null
+      ? ([["Benediction", `${formatTimestamp(r.closingStartSeconds)} to ${formatTimestamp(r.closingEndSeconds)}, kept as the ending (what came between it and the sermon is left out)`]] as [string, string][])
+      : []),
     ["Volume", r.inputLoudnessLufs != null ? `${r.inputLoudnessLufs.toFixed(1)} LUFS evened to ${r.targetLoudnessLufs} LUFS` : `Evened to ${r.targetLoudnessLufs} LUFS`],
     ["Opening clip", r.openingClipSeconds != null ? `${r.openingClipSeconds.toFixed(1)} s, plays first` : "None"],
     ["Closing clip", r.closingClipSeconds != null ? `${r.closingClipSeconds.toFixed(1)} s, plays last` : "None"],

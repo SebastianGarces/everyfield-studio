@@ -17,6 +17,11 @@ export interface EditPlan {
   removedSeconds: number;
   /** Pauses left whole (a decision, or the preacher asked the room to pray or reflect), in seconds of the raw recording. */
   pausesKept: Pause[];
+  /**
+   * The benediction kept after the sermon (`appendClosing`), in seconds of the raw recording. Then `endSeconds` is
+   * the benediction's end, and the sermon's own end is where the keep before it stops.
+   */
+  closing?: { startSeconds: number; endSeconds: number };
 }
 
 type Silence = AudioAnalysis["silences"][number];
@@ -157,6 +162,26 @@ export function planEdit(silences: Pause[], startSeconds: number, endSeconds: nu
   }
   if (span - cursor > 0.05) keeps.push({ startSeconds: r3(cursor), endSeconds: r3(span) });
   return { startSeconds, endSeconds, keeps, pausesShortened: cuts.length, removedSeconds: r3(removed), pausesKept };
+}
+
+/**
+ * The sermon's plan with the benediction's appended as its last segment (see `benediction.ts`). Both are planned by
+ * `planEdit` on their own, so the benediction's pauses are shortened by the same rules; what lies between the two
+ * (communion, a song) is not kept. The result still reads [start, end] of the raw recording with keeps relative to
+ * `start`, so loudness and render take it unchanged.
+ */
+export function appendClosing(sermon: EditPlan, closing: EditPlan): EditPlan {
+  if (!(closing.startSeconds >= sermon.endSeconds)) throw new Error(`appendClosing: closing at ${closing.startSeconds} starts before the sermon ends at ${sermon.endSeconds}`);
+  const offset = closing.startSeconds - sermon.startSeconds;
+  return {
+    startSeconds: sermon.startSeconds,
+    endSeconds: closing.endSeconds,
+    keeps: [...sermon.keeps, ...closing.keeps.map((k) => ({ startSeconds: r3(k.startSeconds + offset), endSeconds: r3(k.endSeconds + offset) }))],
+    pausesShortened: sermon.pausesShortened + closing.pausesShortened,
+    removedSeconds: r3(sermon.removedSeconds + closing.removedSeconds),
+    pausesKept: [...sermon.pausesKept, ...closing.pausesKept],
+    closing: { startSeconds: closing.startSeconds, endSeconds: closing.endSeconds },
+  };
 }
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
