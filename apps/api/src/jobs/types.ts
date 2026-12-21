@@ -17,7 +17,7 @@ export interface JobContext {
   /** Forced aligner for clip caption timing (the local wav2vec2 install, or none), unless a test supplies one. */
   aligner: AlignerSource;
   /**
-   * The language-model backend for the clip judge and publishing copy (null when off). The local Claude CLI unless a
+   * The language-model backend for the clip judge and publishing copy (null when off). The configured CLI unless a
    * test supplies one. Handlers wrap it with `metered()` so every call is recorded in `ai_usage`.
    */
   ai: AiBackendSource;

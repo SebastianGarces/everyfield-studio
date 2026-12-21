@@ -35,7 +35,7 @@ try {
   if (!(await storage.exists(wordsKey(s.churchId, s.id, s.editRevision)))) throw new Error("no cached words for this edit: run Make clips first");
   const cached = await clipWords(storage, s, s.editRevision, { dryRun });
   const backend = await localAiBackend();
-  if (!backend) throw new Error("AI is off or the Claude CLI is missing");
+  if (!backend) throw new Error("AI is off or the selected AI CLI is missing");
   const model = metered(backend, dbUsageSink(db), { sermonId: s.id });
   const [church] = await db.select({ name: churches.name }).from(churches).where(eq(churches.id, s.churchId));
   const detail = await (await fetch(`${api}/api/sermons/${s.id}`)).json();

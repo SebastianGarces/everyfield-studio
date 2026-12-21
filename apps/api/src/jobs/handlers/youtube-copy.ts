@@ -72,7 +72,7 @@ export const youtubeCopy: JobKindHandler = {
     if (!rewrite && sermon.youtubeSuggestion?.editRevision === editRevision) return skipAll("Already written for this edit");
 
     const backend = await findBackend();
-    if (!backend) return skipAll("AI is off (STUDIO_AI=off, or the Claude CLI is not installed)");
+    if (!backend) return skipAll("AI is off (STUDIO_AI=off, or the selected AI CLI is not installed)");
     const cached = await storage.exists(wordsKey(sermon.churchId, sermon.id, editRevision));
     if (!cached && !(await findTranscriber())) return skipAll("No speech-to-text is set up on this computer");
 

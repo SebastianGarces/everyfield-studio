@@ -347,7 +347,7 @@ const make = async (
     }
     await step("pick_moments", "done", pickDetail(made.map((c) => c.endSeconds - c.startSeconds), saved.length ? null : chosen.note));
     if (copy) await step("write_copy", "done", capitalize(copy.note) + (copy.copy ? "" : ", so the usual titles stay") + correctedNote(corrected));
-    else await step("write_copy", "skipped", saved.length ? null : "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)");
+    else await step("write_copy", "skipped", saved.length ? null : "AI is off (STUDIO_AI=off, or the selected AI CLI is not installed)");
     return {
       ...(redo ? { round: redo.round, replaced, kept: staying.length } : {}),
       pickedBy: saved.length ? "earlier run" : chosen.by,

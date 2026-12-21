@@ -2,21 +2,19 @@
  * Compare the AI judge's clip picks with the rule picker's on one transcript, then show the AI copy: the YouTube
  * title and description, and each clip's title and social caption for the clips it would make.
  *
- *   bun apps/api/scripts/clip-judge-eval.ts <words.json> [--within=START,END] [--model=opus] [--effort=medium] [--markdown=out.md]
+ *   bun apps/api/scripts/clip-judge-eval.ts <words.json> [--within=START,END] [--model=gpt-6.3-astra] [--effort=medium] [--markdown=out.md]
  *     [--church="Grace Church"] [--title="Sermon title"] [--preacher="Name"] [--date=2026-11-29] [--no-copy]
  *
  * `words.json` is the word-timed transcript `make_clips` caches per edit revision
  * (`<MEDIA_DIR>/churches/<church>/sermons/<sermon>/work/words-r<N>.json`), or a bare array of words.
- * Runs the local Claude Code CLI (your subscription, never the paid API), the same model the worker uses by
+ * Runs the configured CLI (your subscription, never the paid API), the same model the worker uses by
  * default, and prints both sets of picks with their first lines, titles and reasons. Every call is recorded in
  * `ai_usage` like the worker's (`--sermon=<id>` files them under that sermon); the script ends with their cost.
  */
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { createDb, type NewAiUsage } from "@studio/db";
 import { writeClipCopy, writeYouTubeCopy } from "../src/ai/copy.ts";
 import { dbUsageSink, metered } from "../src/ai/metered.ts";
-import { aiEffort, claudeCli, DEFAULT_AI_MODEL, defaultTimeoutSeconds } from "../src/ai/model.ts";
+import { localAiBackend } from "../src/ai/model.ts";
 import { chooseClips, type ClipPick, clipJudge, rulePicks } from "../src/clips/judge.ts";
 import { toSentences, usableWords, type Word } from "../src/clips/pick.ts";
 
@@ -24,15 +22,19 @@ const args = process.argv.slice(2);
 const flag = (name: string) => args.find((a) => a.startsWith(`--${name}=`))?.split("=").slice(1).join("=");
 const file = args.find((a) => !a.startsWith("--"));
 if (!file) {
-  console.error("usage: bun apps/api/scripts/clip-judge-eval.ts <words.json> [--within=START,END] [--model=opus] [--effort=medium] [--markdown=out.md]");
+  console.error("usage: bun apps/api/scripts/clip-judge-eval.ts <words.json> [--within=START,END] [--model=gpt-6.3-astra] [--effort=medium] [--markdown=out.md]");
   process.exit(2);
 }
 const json = (await Bun.file(file).json()) as { words?: Word[] } | Word[];
 const words = Array.isArray(json) ? json : (json.words ?? []);
 const [lo, hi] = (flag("within") ?? "").split(",").map(Number);
 const range = { withinStartSeconds: Number.isFinite(lo) ? lo : undefined, withinEndSeconds: Number.isFinite(hi) && hi! > 0 ? hi : undefined };
-const model = flag("model") ?? DEFAULT_AI_MODEL;
-const bin = process.env.STUDIO_CLAUDE_BIN || Bun.which("claude") || join(homedir(), ".local", "bin", "claude");
+const backend = await localAiBackend({
+  ...process.env,
+  STUDIO_AI_MODEL: flag("model") ?? process.env.STUDIO_AI_MODEL,
+  STUDIO_AI_EFFORT: flag("effort") ?? process.env.STUDIO_AI_EFFORT,
+});
+if (!backend) throw new Error("AI is off or the selected AI CLI is missing");
 
 console.log(`${words.length} words, ${fmt(words[0]?.startSeconds ?? 0)}–${fmt(words.at(-1)?.endSeconds ?? 0)}`);
 const rules = rulePicks(words, range);
@@ -44,7 +46,7 @@ const record = async (row: NewAiUsage) => {
   calls.push(row);
   await toDb(row);
 };
-const ai = metered(claudeCli({ bin, model, effort: aiEffort({ STUDIO_AI_EFFORT: flag("effort") }, model), timeoutMs: defaultTimeoutSeconds(model) * 1000 }), record, { sermonId: flag("sermon") ?? null });
+const ai = metered(backend, record, { sermonId: flag("sermon") ?? null });
 const judged = await chooseClips(words, clipJudge(ai), { ...range, onError: (e) => console.error("judge error:", e) });
 const seconds = ((performance.now() - t0) / 1000).toFixed(1);
 
@@ -122,5 +124,5 @@ function fmt(s: number) {
 }
 
 const spent = calls.reduce((n, c) => n + (c.costUsd ?? 0), 0);
-console.log(`\nAI usage: ${calls.length} call(s), ${spent.toFixed(4)} USD API-equivalent (in ai_usage; the CLI subscription is not billed per call)`);
+console.log(`\nAI usage: ${calls.length} call(s), ${calls.some(c => c.costUsd != null) ? spent.toFixed(4) + " USD API-equivalent" : "cost unavailable"}`);
 await close();
