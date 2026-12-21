@@ -346,6 +346,8 @@ async function ask<T>(
       opts.onError?.(err);
       return { copy: null, note: `AI copy unavailable (${failureReason(err)})`, attempts: attempt, problems };
     }
+    // Cancellation can arrive while metered() records a completed answer.
+    opts.signal?.throwIfAborted();
     const checked = validate(raw);
     if (checked.value) return { copy: checked.value, note: `written by AI, ${model.name}${attempt > 1 ? " on its second try" : ""}`, attempts: attempt, problems };
     problems.push(checked.problems);

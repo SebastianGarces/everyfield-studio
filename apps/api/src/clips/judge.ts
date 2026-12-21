@@ -224,6 +224,8 @@ export async function chooseClips(
       onError?.(err);
       return rules(`AI judge unavailable (${failureReason(err)}), so the rules picked`, attempt, problems);
     }
+    // Cancellation can arrive while metered() records a completed answer.
+    signal?.throwIfAborted();
     const checked = validateAnswer(raw, sentences, pick);
     if (checked.problems.length === 0 && checked.picks.length >= need) {
       return { picks: checked.picks, by: "judge", note: `chosen by AI judge, ${judge.name}${attempt > 1 ? " on its second try" : ""}`, attempts: attempt, problems };
