@@ -144,8 +144,8 @@ describe.skipIf(!tdb)("api + job queue (throwaway Postgres)", () => {
       // AI is on) instead of leaving the revision stuck on the placeholder description.
       expect(d.publishing.youtube.suggestion).toBeNull();
       expect(d.publishing.youtube.copyJob!.steps.map((s) => [s.status, s.detail])).toEqual([
-        ["skipped", "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)"],
-        ["skipped", "AI is off (STUDIO_AI=off, or the Claude CLI is not installed)"],
+        ["skipped", "AI is off (STUDIO_AI=off, or the selected AI CLI is not installed)"],
+        ["skipped", "AI is off (STUDIO_AI=off, or the selected AI CLI is not installed)"],
       ]);
       expect((await post(`/api/sermons/${id}/youtube/copy`, { editRevision: d.editRevision })).status).toBe(202);
       expect(await work()).toBe(1);

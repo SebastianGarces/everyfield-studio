@@ -22,7 +22,7 @@ import {
  * ends mid-sentence), checks it (30 s–3:00, no overlap, no swear words), asks the judge once more with the exact problems,
  * and falls back to the rule-based picker when the judge still fails ("AI judge unavailable").
  *
- * `ClipJudge` is the seam: `clipJudge(model)` builds one on any `AiModel` (today the local Claude Code CLI, see
+ * `ClipJudge` is the seam: `clipJudge(model)` builds one on any `AiModel` (Codex or Claude Code, see
  * `ai/model.ts`); an agent with its own tools could implement `ClipJudge` directly.
  */
 
@@ -224,6 +224,8 @@ export async function chooseClips(
       onError?.(err);
       return rules(`AI judge unavailable (${failureReason(err)}), so the rules picked`, attempt, problems);
     }
+    // Cancellation can arrive while metered() records a completed answer.
+    signal?.throwIfAborted();
     const checked = validateAnswer(raw, sentences, pick);
     if (checked.problems.length === 0 && checked.picks.length >= need) {
       return { picks: checked.picks, by: "judge", note: `chosen by AI judge, ${judge.name}${attempt > 1 ? " on its second try" : ""}`, attempts: attempt, problems };

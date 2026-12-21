@@ -12,6 +12,7 @@ import { aiUsageSummary, usageBySermon } from "../src/routes/ai-usage.ts";
 
 const args = process.argv.slice(2);
 const sermonId = args.find((a) => a.startsWith("--sermon="))?.slice("--sermon=".length) ?? null;
+if (!args.includes("--json")) console.log("Dollar totals include Claude API estimates only. Codex reports tokens only.");
 const { db, close } = createDb(undefined, { max: 1 });
 try {
   if (sermonId) {

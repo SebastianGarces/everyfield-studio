@@ -137,7 +137,7 @@ export function AiUsageCard({ s }: { s: SermonDetail }) {
       <p className="text-sm">
         All sermons: <span className="font-medium tabular-nums">{usd(data.all.costUsd)}</span> · {callCount(data.all.calls)}
       </p>
-      <p className="text-xs text-muted">What these calls would cost on the Claude API. The Claude subscription that runs them isn't charged per call.</p>
+      <p className="text-xs text-muted">Dollar totals show Claude’s estimated API cost. Codex reports token counts only.</p>
     </Card>
   );
 }

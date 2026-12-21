@@ -50,3 +50,57 @@ describe("AI model and effort from the environment", () => {
     expect(defaultTimeoutSeconds("haiku")).toBe(180);
   });
 });
+
+test("AC:AI-CODEX defaults to isolated Astra medium, meters the final answer and reports failures", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "studio-codex-test-"));
+  const bin = join(dir, "codex");
+  try {
+    const env = { STUDIO_CODEX_BIN: bin };
+    for (const mode of ["off", "unknown", "none", "false", "0"]) {
+      expect(await localAiBackend({ ...env, STUDIO_AI: mode })).toBeNull();
+    }
+    expect(await localAiBackend({ ...env, NODE_ENV: "test" })).toBeNull();
+    expect(await localAiBackend(env)).toBeNull();
+    await Bun.write(bin, `#!/bin/sh
+printf '%s\\n' "$@" > "${dir}/args"
+cat > "${dir}/stdin"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output-schema) cp "$2" "${dir}/schema" ;;
+    -o) echo '{"title":"Done"}' > "$2" ;;
+  esac
+  shift
+done
+echo '{"type":"turn.completed","usage":{"input_tokens":42,"cached_input_tokens":12,"output_tokens":8}}'
+`);
+    await chmod(bin, 0o755);
+    const backend = (await localAiBackend(env))!;
+    const rows: NewAiUsage[] = [];
+    const model = metered(backend, async r => void rows.push(r), { sermonId: null });
+    const input = { system: "Write copy", prompt: "sample transcript", schema: { type: "object" }, feature: "youtube_copy" } as const;
+    expect(await model.generate(input)).toEqual({ title: "Done" });
+    const args = (await Bun.file(join(dir, "args")).text()).trim().split("\n");
+    expect(args[0]).toBe("exec");
+    expect(args.at(-1)).toBe("-");
+    for (const arg of ["--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "model_reasoning_effort=medium", "approval_policy=never"]) expect(args).toContain(arg);
+    expect(args[args.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
+    expect(args[args.indexOf("-s") + 1]).toBe("read-only");
+    expect(await Bun.file(args[args.indexOf("-o") + 1]!).exists()).toBe(false);
+    expect(await Bun.file(join(dir, "schema")).json()).toEqual(input.schema);
+    expect(await Bun.file(join(dir, "stdin")).text()).toContain(input.prompt);
+    expect(rows[0]).toMatchObject({ model: "gpt-6.3-astra", inputTokens: 30, cacheReadTokens: 12, outputTokens: 8, costUsd: null });
+    expect((await localAiBackend({ ...env, STUDIO_AI: "chatgpt", STUDIO_AI_MODEL: "custom", STUDIO_AI_EFFORT: "high" }))?.name).toContain("custom, high");
+    for (const [script, reason] of [
+      [`echo '{"type":"turn.failed","error":{"message":"Sign in again"}}'; exit 1`, "Sign in again"],
+      ['while [ "$1" != "-o" ]; do shift; done; echo broken > "$2"', "not JSON"],
+      ["exec sleep 5", "timed out"],
+    ] as const) {
+      await Bun.write(bin, "#!/bin/sh\ncat >/dev/null\n" + script);
+      const selected = await localAiBackend({ ...env, STUDIO_AI: "codex", STUDIO_AI_TIMEOUT_SECONDS: "0.3" });
+      await expect(metered(selected!, async () => {}, { sermonId: null }).generate(input)).rejects.toThrow(reason);
+    }
+    await expect(model.generate(input, { signal: AbortSignal.timeout(50) })).rejects.toThrow(/timeout|timed out/i);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

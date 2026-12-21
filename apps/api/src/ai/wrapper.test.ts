@@ -21,7 +21,7 @@ export function bypasses(file: string, source: string): string[] {
   // Code only: a comment may name a flag or a function.
   const src = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
   // 1. Only the backend file talks to a provider: the CLI's print-mode flags, an SDK, or the HTTP API.
-  if (file !== BACKEND_FILE && /--output-format|--json-schema|@anthropic-ai\/|api\.anthropic\.com|\bspawn\w*\([^)]*["'`]claude["'`]/.test(src)) {
+  if (file !== BACKEND_FILE && /--output-format|--output-schema|--json-schema|api\.openai\.com|@anthropic-ai\/|api\.anthropic\.com|\bspawn\w*\([^)]*["'`](?:claude|codex)["'`]/.test(src)) {
     out.push(`${file} calls a language model directly; add a backend in ${BACKEND_FILE} and call it through metered()`);
   }
   // 2. Only the wrapper runs a backend.
@@ -29,7 +29,7 @@ export function bypasses(file: string, source: string): string[] {
   // 3. Only the wrapper makes an AiModel (an object with generate()).
   if (file !== WRAPPER_FILE && /(?<![.\w])generate\s*\(\s*\{|\bgenerate\s*:\s*(async\s*)?\(/.test(src)) out.push(`${file} defines its own AiModel; get one from metered()`);
   // 4. Code that builds a CLI backend hands it to metered() (the worker passes it to handlers, which do).
-  if (file !== BACKEND_FILE && /\bclaudeCli\(/.test(src) && !/\bmetered\(/.test(src)) out.push(`${file} builds a Claude CLI backend but never wraps it in metered()`);
+  if (file !== BACKEND_FILE && /\b(?:claudeCli|codexCli)\(/.test(src) && !/\bmetered\(/.test(src)) out.push(`${file} builds a CLI backend but never wraps it in metered()`);
   return out;
 }
 
@@ -48,6 +48,7 @@ describe("every AI call goes through the metered wrapper", () => {
   test("the scan catches each kind of bypass", () => {
     const f = "apps/api/src/clips/sneaky.ts";
     expect(bypasses(f, `Bun.spawn([bin, "-p", "--output-format", "json"])`)).toHaveLength(1);
+    expect(bypasses(f, `Bun.spawn(["codex", "exec", "-"])`)).toHaveLength(1);
     expect(bypasses(f, `import Anthropic from "@anthropic-ai/sdk";`)).toHaveLength(1);
     expect(bypasses(f, `const { output } = await backend.complete(input);`)).toHaveLength(1);
     expect(bypasses(f, `const m: AiModel = { name: "x", async generate({ prompt }) { return 1; } };`)).toHaveLength(1);

@@ -67,10 +67,15 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
   `~/.cache/everyfield-studio/aligner` (or `STUDIO_ALIGNER_HOME`); the first run takes about a minute. The API logs
   `caption aligner: …` at startup. Without it, Make clips times captions with whisper (several times less precise) and
   says so; a clip whose alignment fails falls back to whisper for that clip and logs it. See `apps/api/aligner/`.
-- **AI (on when the Claude Code CLI is installed):** Make clips uses the local Claude Code CLI (`claude -p`, your
-  signed-in subscription; `ANTHROPIC_API_KEY` is never passed to it) twice. `STUDIO_AI=off` turns it off; without the
-  CLI, the rule picker chooses and titles come from the sermon. `bun test` never runs the real CLI unless
-  `STUDIO_AI=claude`.
+- **AI** defaults to ChatGPT through the local Codex CLI (`gpt-6.3-astra`, medium effort). Sign in with
+  ChatGPT using `codex login` as the worker account. Keep Node on PATH when using the npm launcher.
+  The selected provider receives transcript text for sermon start, benediction, pause review, clips and copy.
+  Codex runs read-only and ephemeral with user config ignored. It still uses the login in `CODEX_HOME`.
+  - Set `STUDIO_AI=claude` to switch back to Claude Code (Opus, medium). Set `STUDIO_AI=codex` or
+    `STUDIO_AI=chatgpt` to return. Clear model and effort overrides when switching and restart the API and workers.
+    Check the startup line for the selected model. Both CLIs use local sign-in with API keys excluded.
+  - `STUDIO_AI=off`, an unknown provider or a missing selected CLI disables AI. Studio keeps rule-based
+    edits and existing titles. It never switches providers automatically. Tests default to AI off.
   - **Clip judge:** reads the transcript and chooses the 3–5 clips by complete idea (setup and payoff), not by length,
     with a one-line reason each. Code moves each clip's ends onto whole sentences, checks it (30 s to 3:00, the most
     YouTube Shorts and Instagram Reels take; no overlap, no swear words) and asks once more with the problems; if it still fails,
@@ -84,17 +89,17 @@ bun run worker           # a standalone job worker (extra capacity; `dev` alread
     and each changed word keeps whisper's text in `heard`. Existing clips: `bun scripts/correct-captions.ts
     --sermon=<id> [--dry-run]` (from `apps/api`, app running; one copy call; lines the pastor edited stay).
 
-  `STUDIO_AI_MODEL` (default `opus`; `haiku` is about 28× cheaper at API price, see PR #4), `STUDIO_AI_EFFORT`
-  (`low`, `medium`, `high`, `xhigh`, `max`; blank is `medium` for the default model, else that model's own default),
-  `STUDIO_CLAUDE_BIN`, `STUDIO_AI_TIMEOUT_SECONDS` (default 600 for opus, 180 otherwise). The API logs `AI: Claude opus, medium effort (local CLI)` (or `AI: off …`) at startup. Try both on a
-  cached transcript: `bun apps/api/scripts/clip-judge-eval.ts <words-rN.json> [--model=sonnet] [--effort=medium] [--church=…] [--markdown=out.md]`.
+  Override the binary with `STUDIO_CODEX_BIN` or `STUDIO_CLAUDE_BIN`. Set `STUDIO_AI_MODEL` and
+  `STUDIO_AI_EFFORT` to values supported by the selected CLI and model. Codex always gets an explicit effort.
+  `STUDIO_AI_TIMEOUT_SECONDS` defaults to 600 for Opus and 180 otherwise. Evaluate on a cached transcript with
+  `bun apps/api/scripts/clip-judge-eval.ts <words-rN.json> [--effort=medium] [--church=…] [--markdown=out.md]`.
 
   **Cost:** every model call goes through one wrapper (`apps/api/src/ai/metered.ts`; `ai/wrapper.test.ts` fails on a
   call that goes around it) and is recorded in the `ai_usage` table: feature, sermon, model, input/output/cache
-  tokens, the CLI's `total_cost_usd`, duration, and success or failure. The sermon page shows an "AI usage" panel
+  tokens, cost when reported, duration, and success or failure. The sermon page shows an "AI usage" panel
   (this sermon and all sermons); `bun apps/api/scripts/ai-usage.ts [--sermon=<id>] [--json]` prints the same per
-  sermon. The subscription is not billed per call: the figure is the API list-price equivalent, the number to plan a
-  move to the API with.
+  sermon. Dollar totals include only Claude’s API list-price estimates. Codex reports tokens and no price,
+  so its calls have null cost and contribute no dollars to totals.
 - **Podcast feed:** the API serves the feed, its episode MP3s and its cover on a second listener,
   `STUDIO_PUBLIC_PORT` (default 3002), and nothing else (`/api` and `/media` answer 404 there). Point the tunnel at
   that port, never at the API (3001) or the web app (3000), which both listen on localhost only and have no sign-in.
